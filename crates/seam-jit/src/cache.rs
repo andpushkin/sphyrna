@@ -62,6 +62,31 @@ impl Cache {
         c
     }
 
+    /// A copy of the code in memory of its own, for a new process.
+    pub fn copy(&self) -> i32 {
+        unsafe {
+            let fd = libc::memfd_create(c"seam-code".as_ptr(), libc::MFD_CLOEXEC);
+            assert!(fd >= 0 && libc::ftruncate(fd, SIZE as i64) == 0, "no memory for the code cache");
+            let (mut at, end) = (0, self.used * 4);
+            while at < end {
+                let n = libc::pwrite(fd, (self.rw as *const u8).add(at) as _, end - at, at as i64);
+                assert!(n > 0, "cannot copy the code cache");
+                at += n as usize;
+            }
+            fd
+        }
+    }
+    /// Use that copy, at the same addresses.
+    pub fn use_copy(&mut self, fd: i32) {
+        unsafe {
+            for (a, p) in [(self.rw as u64, libc::PROT_READ | libc::PROT_WRITE), (self.rx, libc::PROT_READ | libc::PROT_EXEC)] {
+                let r = libc::mmap(a as _, SIZE, p, libc::MAP_SHARED | libc::MAP_FIXED, fd, 0);
+                assert!(r != libc::MAP_FAILED, "cannot map the code cache");
+            }
+        }
+        self.sync(0, self.used);
+    }
+
     pub fn enter(&self) -> extern "C" fn(&mut Cpu, u64) { unsafe { std::mem::transmute(self.rx) } }
     pub fn contains(&self, pc: u64) -> bool { pc >= self.rx && pc < self.rx + self.used as u64 * 4 }
     fn addr(&self, at: usize) -> u64 { self.rx + at as u64 * 4 }

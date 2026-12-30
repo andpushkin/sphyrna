@@ -131,7 +131,7 @@ impl Tr {
         let size = if i.op_count() > 0 { Self::op_size(i, 0) } else { 0 };
         let (wide, sz) = (size == 8, if size.is_power_of_two() { log2(size) } else { 0 });
         match m {
-            Nop | Endbr64 | Pause | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Prefetchw | Prefetch => {}
+            Nop | Endbr64 | Pause | Rdsspd | Rdsspq | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Prefetchw | Prefetch => {}
             Lfence | Sfence if !self.ordered => {}
             Lfence | Mfence | Sfence => self.a.dmb_ish(),
             Mov | Movnti => {
@@ -390,7 +390,7 @@ impl Tr {
                 }
                 self.set(Flags::Saved);
             }
-            _ if i.condition_code() != ConditionCode::None => {
+            _ if i.condition_code() != ConditionCode::None && !(i.op0_kind() == OpKind::Register && i.op0_register().is_st()) => {
                 if i.op_count() == 1 {
                     // SETcc
                     let c = self.cond(i.condition_code());

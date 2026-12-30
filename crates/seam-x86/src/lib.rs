@@ -1,10 +1,14 @@
 //! The state of an x86-64 processor in user mode, and a slow interpreter that
 //! says what each instruction does. The translator is tested against it, and
 //! uses it for instructions it has no template for.
+mod f80;
 mod interp;
 mod sse;
+mod x87;
 
 pub use iced_x86;
+pub use f80::F80;
+pub use x87::{restore as restore_fp, save as save_fp, Fpu};
 pub use interp::{cond, cpuid, step, Trap};
 
 /// Flags are kept in the arm64 layout: N = SF, Z = ZF, C = CF, V = OF.
@@ -33,12 +37,13 @@ pub struct Cpu {
     pub jit: [u64; 8],
     pub xmm: [u128; 16],
     pub mxcsr: u32,
+    pub fpu: Fpu,
 }
 
 impl Default for Cpu {
     fn default() -> Self {
         Cpu { gpr: [0; 16], rip: 0, nzcv: 0, pf: 1, af: 0, fs: 0, gs: 0, df: 0, ordered: 0,
-              jit: [0; 8], xmm: [0; 16], mxcsr: 0x1f80 }
+              jit: [0; 8], xmm: [0; 16], mxcsr: 0x1f80, fpu: Fpu::default() }
     }
 }
 

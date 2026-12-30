@@ -7,14 +7,15 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 static INTERP: AtomicBool = AtomicBool::new(false);
 
-const USAGE: &str = "usage: seam [--interp] [--sysroot DIR] [--argv0 NAME] [--] PROGRAM [ARGUMENTS]";
+const USAGE: &str = "usage: seam [--interp] [--ordered] [--sysroot DIR] [--argv0 NAME] [--] PROGRAM [ARGUMENTS]";
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    let (mut interp, mut sysroot, mut argv0, mut program) = (false, None::<PathBuf>, None, None);
+    let (mut interp, mut ordered, mut sysroot, mut argv0, mut program) = (false, false, None::<PathBuf>, None, None);
     while let Some(a) = args.next() {
         match a.to_str() {
             Some("--interp") => { interp = true; INTERP.store(true, Relaxed) }
+            Some("--ordered") => ordered = true,
             Some("--sysroot") => sysroot = args.next().map(Into::into),
             Some("--argv0") => argv0 = args.next(),
             Some("--") => { program = args.next(); break }
@@ -31,10 +32,13 @@ fn main() {
 
     let mut again = vec!["seam".to_string()];
     if interp { again.push("--interp".into()) }
+    if ordered { again.push("--ordered".into()) }
     if let Some(s) = &sysroot { again.extend(["--sysroot".into(), s.display().to_string()]) }
-    seam_linux::init(seam_linux::Process { exe: path.clone(), sysroot, again, spawn });
+    seam_linux::init(seam_linux::Process { exe: path.clone(), sysroot, again, fork: seam_jit::fork, spawn });
     let env: Vec<_> = std::env::vars_os().collect();
     let mut cpu = seam_linux::load(&path, &argv, &env).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
+    // Without this, x86 ordering starts with the first thread or shared mapping.
+    cpu.ordered = ordered as u64;
     run(&mut cpu);
     // The main thread ended alone; the others go on.
     seam_linux::thread_ended(0);
@@ -71,7 +75,7 @@ fn run(c: &mut Cpu) {
                 }
                 Flow::CodeChanged(at, len) => seam_jit::changed(at, len),
             },
-            t => fail(&format!("{t:?} at {:#x}", c.rip)),
+            t => fail(&format!("{t:?} at {:#x}: {}", c.rip, seam_jit::decode(c.rip))),
         }
     }
 }

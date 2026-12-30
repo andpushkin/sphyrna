@@ -9,6 +9,7 @@ mod cache;
 mod int;
 mod sse;
 
+pub use cache::decode;
 use cache::Cache;
 use seam_x86::iced_x86::Instruction;
 use seam_x86::{Cpu, Trap};
@@ -86,6 +87,18 @@ impl Drop for Thread {
 
 /// The guest changed its memory map or its code there.
 pub fn changed(from: u64, len: u64) { cache().lock().unwrap().invalidate(from, len) }
+
+/// `fork`, after which parent and child do not write into the same code cache.
+pub fn fork() -> i32 {
+    let Some(c) = CACHE.get() else { return unsafe { libc::fork() } };
+    // Held across the fork, so that no other thread is in the middle of a change.
+    let mut k = c.lock().unwrap();
+    let fd = k.copy();
+    let r = unsafe { libc::fork() };
+    if r == 0 { k.use_copy(fd) }
+    unsafe { libc::close(fd) };
+    r
+}
 
 /// Called from translated code for an instruction without a template.
 extern "C" fn step(c: &mut Cpu, i: &Instruction) -> u64 {

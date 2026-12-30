@@ -343,7 +343,7 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
     let m = i.mnemonic();
     let size = if i.op_count() > 0 { op_size(i, 0) } else { 0 };
     match m {
-        Nop | Endbr64 | Pause | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Prefetchw | Prefetch => {}
+        Nop | Endbr64 | Pause | Rdsspd | Rdsspq | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Prefetchw | Prefetch => {}
         Lfence | Mfence | Sfence => fence(SeqCst),
         Mov | Movnti => { let v = get(c, i, 1); put(c, i, 0, v) }
         Movzx => { let v = get(c, i, 1); put(c, i, 0, v) }
@@ -600,8 +600,13 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
         Int3 => return Err(Trap::Breakpoint),
         Ud2 | INVALID => return Err(Trap::Undefined),
         Hlt | Cli | Sti | In | Out => return Err(Trap::Privileged),
+        // Their conditions are not those of `condition_code`.
+        Fcmovb | Fcmove | Fcmovbe | Fcmovu | Fcmovnb | Fcmovne | Fcmovnbe | Fcmovnu => crate::x87::step(c, i)?,
         _ => match i.condition_code() {
-            ConditionCode::None => crate::sse::step(c, i)?,
+            ConditionCode::None => match crate::sse::step(c, i) {
+                Err(Trap::Unsupported) => crate::x87::step(c, i)?,
+                r => r?,
+            },
             cc => {
                 let yes = cond(c, cc);
                 if i.is_jcc_short_or_near() {

@@ -60,6 +60,7 @@ fn codes() -> Vec<Code> {
     Code::values().filter(|c| {
         let o = c.op_code();
         if !o.is_instruction() || !o.mode64() || c.encoding() != EncodingKind::Legacy || o.must_be_cpl0() { return false }
+        if c.op_code().is_fpu_like() { return false }
         let old = c.cpuid_features().iter().all(|f| matches!(f, CpuidFeature::INTEL8086 | CpuidFeature::INTEL186
             | CpuidFeature::INTEL386 | CpuidFeature::INTEL486 | CpuidFeature::X64 | CpuidFeature::CMOV
             | CpuidFeature::SSE | CpuidFeature::SSE2 | CpuidFeature::CX8));
@@ -168,6 +169,36 @@ fn nans(a: u64, b: u64) -> bool {
     let n = |v: u32| f32::from_bits(v).is_nan();
     let half = |s: u32| { let (a, b) = ((a >> s) as u32, (b >> s) as u32); a == b || n(a) && n(b) };
     f64::from_bits(a).is_nan() && f64::from_bits(b).is_nan() || half(0) && half(32)
+}
+
+/// Two values onto the x87 stack, one operation, everything back to memory.
+fn x87_case(r: &mut Rng) -> Case {
+    use Code::*;
+    let at = |k: i64| MemoryOperand::with_base_displ(Register::R15, k);
+    let mut code = vec![Instruction::with(Fninit)];
+    for _ in 0..2 {
+        let c = r.pick(&[Fld_m64fp, Fld_m64fp, Fld_m32fp, Fild_m16int, Fild_m32int, Fild_m64int, Fldpi, Fldln2]);
+        code.push(if matches!(c, Fldpi | Fldln2) { Instruction::with(c) } else { Instruction::with1(c, at(r.below(12) as i64 * 8)).unwrap() });
+    }
+    let (s0, s1) = (Register::ST0, Register::ST1);
+    let mut compared = false;
+    for _ in 0..1 + r.below(2) {
+        let c = r.pick(&[Fadd_st0_sti, Fsub_st0_sti, Fsubr_st0_sti, Fmul_st0_sti, Fdiv_st0_sti, Fdivr_st0_sti, Fdiv_sti_st0, Fsub_sti_st0,
+            Fchs, Fabs, Fsqrt, Frndint, Fxch_st0_sti, Fcom_st0_sti, Fucom_st0_sti, Fcomi_st0_sti, Fxam, Ftst, Fscale]);
+        compared = matches!(c, Fcom_st0_sti | Fucom_st0_sti | Fxam | Ftst);
+        code.push(match c {
+            Fdiv_sti_st0 | Fsub_sti_st0 => Instruction::with2(c, s1, s0).unwrap(),
+            _ if c.op_code().op_count() == 2 => Instruction::with2(c, s0, s1).unwrap(),
+            _ => Instruction::with(c),
+        });
+    }
+    // The bits for conditions only; the rest of the status word reports exceptions.
+    code.push(Instruction::with1(Fnstsw_AX, Register::AX).unwrap());
+    code.push(Instruction::with2(And_AX_imm16, Register::AX, if compared { 0x7d00u32 } else { 0x3800 }).unwrap());
+    let big = r.below(2) == 0;
+    code.push(Instruction::with1(if big { Fstp_m80fp } else { r.pick(&[Fstp_m64fp, Fstp_m32fp, Fistp_m64int, Fistp_m32int, Fistp_m16int, Fisttp_m32int]) }, at(128)).unwrap());
+    code.push(Instruction::with1(Fstp_m80fp, at(144)).unwrap());
+    Case { code, undefined: RflagsBits::OF | RflagsBits::SF | RflagsBits::AF }
 }
 
 struct Case { code: Vec<Instruction>, undefined: u32 }
@@ -292,13 +323,14 @@ fn build(cases: &[Case], r: &mut Rng) -> (Vec<u8>, Vec<u8>) {
 }
 
 fn main() {
-    let (mut list, mut any_nan) = (false, false);
+    let (mut list, mut any_nan, mut x87) = (false, false, false);
     let (mut seed, mut count, mut len, mut only, mut engines, mut keep) = (1, 2000, 1, None, vec![], None);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next().unwrap_or_else(|| { eprintln!("{a} needs a value"); exit(2) });
         match a.as_str() {
             "--any-nan" => any_nan = true,
+            "--x87" => x87 = true,
             "--list" => list = true,
             "--seed" => seed = v().parse().unwrap(),
             "--cases" => count = v().parse().unwrap(),
@@ -322,7 +354,7 @@ fn main() {
     }
     if list { for m in all.keys() { println!("{}", format!("{m:?}").to_lowercase()) } return }
     let mut r = Rng(seed);
-    let cases: Vec<_> = (0..count).map(|_| case(&mut r, &all, &only, len)).collect();
+    let cases: Vec<_> = (0..count).map(|_| if x87 { x87_case(&mut r) } else { case(&mut r, &all, &only, len) }).collect();
     let (elf, input) = build(&cases, &mut r);
     let path = keep.clone().map(Into::into).unwrap_or(std::env::temp_dir().join(format!("seam-fuzz-{}", std::process::id())));
     std::fs::write(&path, elf).unwrap();
@@ -378,7 +410,8 @@ impl Case {
             .iter().filter(|(f, _)| self.undefined & f != 0).fold(0, |r, (_, b)| r | b)
     }
 }
-trait Jcc { fn is_jcc_like(&self) -> bool; }
+trait Jcc { fn is_jcc_like(&self) -> bool; fn is_fpu_like(&self) -> bool; }
 impl Jcc for OpCodeInfo {
+    fn is_fpu_like(&self) -> bool { self.code().cpuid_features().iter().any(|f| format!("{f:?}").starts_with("FPU")) }
     fn is_jcc_like(&self) -> bool { (0..self.op_count()).any(|k| matches!(self.op_kind(k), OpCodeOperandKind::br64_1 | OpCodeOperandKind::br64_4 | OpCodeOperandKind::br16_1 | OpCodeOperandKind::br16_2 | OpCodeOperandKind::br32_1 | OpCodeOperandKind::br32_4 | OpCodeOperandKind::xbegin_2 | OpCodeOperandKind::xbegin_4)) }
 }
