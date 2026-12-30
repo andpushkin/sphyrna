@@ -5,6 +5,7 @@
 //! What each function takes comes from tables made from the C headers, see `tools/thunks.py`.
 mod callback;
 mod elf;
+mod helper;
 mod overlay;
 
 pub use callback::{around_fork, call_guest, callback_code, to_guest, to_host, universal_callback, NESTED};
@@ -78,6 +79,8 @@ pub struct Native {
     pub sig: &'static Sig,
     /// Which argument has the name of the function that the result points to.
     named: Option<usize>,
+    /// It makes threads that call the guest.
+    threads: bool,
 }
 static NATIVE: Mutex<Vec<&'static Native>> = Mutex::new(Vec::new());
 pub fn native(n: u32) -> Option<&'static Native> { NATIVE.lock().unwrap().get(n as usize).copied() }
@@ -88,8 +91,10 @@ pub(crate) fn register(name: &str, host: u64, sig: &'static Sig) -> u32 {
         "vkGetInstanceProcAddr" | "vkGetDeviceProcAddr" | "SDL_LoadFunction" => Some(1),
         _ => None,
     };
+    let threads = ["SDL_Init", "SDL_InitSubSystem", "SDL_AudioInit", "SDL_AddTimer", "SDL_OpenAudio", "SDL_OpenAudioDevice", "SDL_CreateThread",
+        "SDL_CreateThreadWithStackSize"].contains(&name);
     let mut l = NATIVE.lock().unwrap();
-    l.push(Box::leak(Box::new(Native { name: name.into(), host, sig, named })));
+    l.push(Box::leak(Box::new(Native { name: name.into(), host, sig, named, threads })));
     l.len() as u32 - 1
 }
 
@@ -156,6 +161,7 @@ pub const INT: [usize; 6] = [7, 6, 2, 1, 8, 9];
 /// Before a call: turn pointers to the guest's functions into pointers that native code can call.
 /// The guest does not expect the registers and stack slots of its arguments to stay.
 pub extern "C" fn prepare(c: &mut Cpu, n: &Native) {
+    if n.threads { helper::start(c) }
     for (k, a) in n.sig.args.iter().enumerate() {
         if let Kind::Function(s) = a { unsafe { let p = int_arg(c, n.sig, k); *p = to_host(*p, s) } }
     }
@@ -172,7 +178,7 @@ pub extern "C" fn finish(c: &mut Cpu, n: &Native) {
         }
     } else if let Kind::Function(s) = n.sig.result { c.gpr[0] = to_guest(c.gpr[0], s, "") }
 }
-impl Native { pub fn plain(&self) -> bool { self.named.is_none() && self.sig.plain() && self.name != "SDL_Vulkan_GetVkGetInstanceProcAddr" } }
+impl Native { pub fn plain(&self) -> bool { !self.threads && self.named.is_none() && self.sig.plain() && self.name != "SDL_Vulkan_GetVkGetInstanceProcAddr" } }
 pub(crate) fn trace() -> bool { std::env::var_os("SEAM_TRACE").is_some() }
 
 #[cfg(test)]

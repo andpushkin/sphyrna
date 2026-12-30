@@ -41,13 +41,14 @@ fn find(fd: i32, at: u64, offset: u64) -> Option<Vec<(u64, Patch)>> {
     let tag = |t: u64| d.chunks(16).find(|e| num(e, 0, 8) == Some(t)).and_then(|e| num(e, 8, 8));
     let strings = read(file(tag(5)?)?, tag(10)? as usize)?;
     let text = |at: u64| strings.get(at as usize..).and_then(|s| CStr::from_bytes_until_nul(s).ok()).and_then(|s| s.to_str().ok());
-    let math = match text(tag(14)?)? { "libc.so.6" if wanted("c") => false, "libm.so.6" if wanted("m") => true, _ => return None };
+    let libc = text(tag(14)?)? == "libc.so.6";
+    let math = match text(tag(14)?)? { "libc.so.6" => false, "libm.so.6" if wanted("m") => true, _ => return None };
     // The string table comes after the symbols, as every linker does it.
     let symbols = read(file(tag(6)?)?, (tag(5)? - tag(6)?) as usize)?;
     let base = at - loads.iter().find(|(o, ..)| o & !4095 == offset)?.1 / 4096 * 4096;
     let own = if math { open(&["libm.so.6"])? } else { std::ptr::null_mut() };
     static WANTED: OnceLock<HashMap<&str, (&str, &'static Sig)>> = OnceLock::new();
-    let wanted = WANTED.get_or_init(|| {
+    let table = WANTED.get_or_init(|| {
         let sig = |s: &str| &*Box::leak(Box::new(Sig::parse(s.as_bytes(), &mut 0).unwrap()));
         let mut m: HashMap<_, _> = lines(include_str!("../tables/m.txt")).map(|(n, s)| (n, (n, sig(s)))).collect();
         for (n, to) in MEMORY { m.insert(n, (to, sig("i:iii"))); }
@@ -57,7 +58,9 @@ fn find(fd: i32, at: u64, offset: u64) -> Option<Vec<(u64, Patch)>> {
     for s in symbols.chunks_exact(24) {
         let (kind, section, value) = (s[4] & 15, num(s, 6, 2)?, num(s, 8, 8)?);
         if section == 0 || !(kind == 2 || kind == 10) { continue }
-        let Some((to, sig)) = text(num(s, 0, 4)?).and_then(|n| wanted.get(n)) else { continue };
+        if libc && text(num(s, 0, 4)?) == Some("pthread_create") { crate::helper::PTHREAD_CREATE.store(base + value, std::sync::atomic::Ordering::Relaxed) }
+        if libc && !wanted("c") { continue }
+        let Some((to, sig)) = text(num(s, 0, 4)?).and_then(|n| table.get(n)) else { continue };
         if math == MEMORY.iter().any(|m| m.1 == *to) { continue }
         let host = symbol(own, to);
         if host == 0 { continue }

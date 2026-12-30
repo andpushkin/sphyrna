@@ -33,17 +33,10 @@ fn callback(guest: u64, sig: &'static Sig) -> &'static Callback {
 }
 
 #[no_mangle]
-unsafe extern "C" fn seam_callback(cb: &Callback, regs: *mut u64, stack: *const u64) {
+pub(crate) unsafe extern "C" fn seam_callback(cb: &'static Callback, regs: *mut u64, stack: *const u64) {
     let c = ME.get();
     let (ints, floats) = (regs, regs.add(8));
-    if c.is_null() {
-        // A thread that a native library made. It has no thread-local data of the guest.
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| eprintln!("seam: a native library called the program from a thread of its own; that is not supported yet"));
-        *ints = 0;
-        *floats = 0;
-        return;
-    }
+    if c.is_null() { return crate::helper::ask(cb, regs, stack) }
     let c = &mut *c;
     let (gpr, rip, jit, outside, nzcv, pf, af, df) = (c.gpr, c.rip, c.jit, c.outside, c.nzcv, c.pf, c.af, c.df);
     // Arguments, from where arm64 has them to where x86-64 has them.
@@ -122,16 +115,18 @@ pub fn around_fork(f: impl FnOnce() -> i32) -> i32 {
     })
 }
 
-/// Call a function of the guest that takes nothing.
-pub fn call_guest(c: &mut Cpu, f: u64) -> u64 {
-    let (gpr, rip, jit, df) = (c.gpr, c.rip, c.jit, c.df);
+/// Call a function of the guest with up to six arguments.
+pub fn call_guest(c: &mut Cpu, f: u64, args: &[u64]) -> u64 {
+    let (gpr, rip, jit, df, outside) = (c.gpr, c.rip, c.jit, c.df, c.outside);
+    for (k, a) in args.iter().enumerate() { c.gpr[INT[k]] = *a }
+    c.outside = 0;
     let sp = (c.gpr[4] - 256 & !15) - 8;
     unsafe { (sp as *mut u64).write(return_stub()) }
     c.gpr[4] = sp;
     c.rip = f;
     NESTED.get().expect("set at the start")(c);
     let r = c.gpr[0];
-    (c.gpr, c.rip, c.jit, c.df) = (gpr, rip, jit, df);
+    (c.gpr, c.rip, c.jit, c.df, c.outside) = (gpr, rip, jit, df, outside);
     r
 }
 

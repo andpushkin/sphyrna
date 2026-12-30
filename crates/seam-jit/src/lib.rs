@@ -196,7 +196,7 @@ fn resolve(c: &mut Cpu, p: Patch) {
     let Patch::Resolver(n, number) = p else { unreachable!() };
     let at = c.rip;
     cache().lock().unwrap().patch_at(at, None);
-    let f = seam_thunk::call_guest(c, at);
+    let f = seam_thunk::call_guest(c, at, &[]);
     cache().lock().unwrap().patch_at(f, Some(if number { Patch::Number(n) } else { Patch::Always(n) }));
     c.gpr[0] = f;
     c.rip = unsafe { (c.gpr[4] as *const u64).read_unaligned() };
@@ -266,7 +266,7 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
         // In the interpreter or a native library, on behalf of the guest: drop its frames and leave the same way.
         let cpu = ME.get();
         // Or native code calls a function of the guest that it found in some structure.
-        if !cpu.is_null() && (*cpu).outside != 0 && m.pc == addr && addr < 1 << 47 && page_readable(addr) {
+        if (cpu.is_null() || (*cpu).outside != 0) && m.pc == addr && addr < 1 << 47 && page_readable(addr) {
             m.regs[17] = seam_thunk::universal_callback(addr);
             m.pc = seam_thunk::callback_code();
             return;
