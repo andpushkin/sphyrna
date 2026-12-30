@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+exclude = ["experiments"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+seam-x86 = { path = "crates/seam-x86" }
+seam-a64 = { path = "crates/seam-a64" }
+seam-jit = { path = "crates/seam-jit" }
+seam-linux = { path = "crates/seam-linux" }
+iced-x86 = { version = "1", default-features = false, features = ["std", "decoder", "instr_info", "intel", "encoder", "op_code_info"] }
+libc = "0.2"
+
+[profile.release]
+debug = 1
+
+[profile.dev]
+opt-level = 1

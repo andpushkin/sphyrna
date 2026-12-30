@@ -1,0 +1,656 @@
+use crate::{Cpu, C, N, V, Z};
+use iced_x86::{Code, ConditionCode, Instruction, Mnemonic, OpKind, Register};
+use std::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::SeqCst};
+
+/// Why an instruction did not simply finish. `rip` is after a system call and
+/// at the instruction for everything else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trap {
+    Syscall,
+    Breakpoint,
+    Undefined,
+    Divide,
+    Privileged,
+    /// A gap in this program, not a fault of the guest.
+    Unsupported,
+}
+
+pub(crate) fn mask(size: usize) -> u64 {
+    if size >= 8 { u64::MAX } else { (1 << (size * 8)) - 1 }
+}
+fn sext(v: u64, size: usize) -> i64 {
+    let s = 64 - size as u32 * 8;
+    ((v << s) as i64) >> s
+}
+
+// Guest memory is host memory at the same address, so a bad guest pointer
+// faults on the host, and the signal handler deals with it.
+pub(crate) fn load(c: &Cpu, a: u64, size: usize) -> u64 {
+    let v = unsafe {
+        match size {
+            1 => (a as *const u8).read_volatile() as u64,
+            2 => (a as *const u16).read_unaligned() as u64,
+            4 => (a as *const u32).read_unaligned() as u64,
+            _ => (a as *const u64).read_unaligned(),
+        }
+    };
+    if c.ordered != 0 { fence(SeqCst) }
+    v
+}
+pub(crate) fn store(c: &Cpu, a: u64, size: usize, v: u64) {
+    if c.ordered != 0 { fence(SeqCst) }
+    unsafe {
+        match size {
+            1 => (a as *mut u8).write_volatile(v as u8),
+            2 => (a as *mut u16).write_unaligned(v as u16),
+            4 => (a as *mut u32).write_unaligned(v as u32),
+            _ => (a as *mut u64).write_unaligned(v),
+        }
+    }
+}
+
+pub(crate) fn reg(c: &Cpu, r: Register) -> u64 {
+    match r {
+        Register::None => 0,
+        Register::AH | Register::CH | Register::DH | Register::BH =>
+            c.gpr[r as usize - Register::AH as usize] >> 8 & 0xff,
+        Register::FS => c.fs,
+        Register::GS => c.gs,
+        _ if r.is_gpr() => c.gpr[r.full_register().number()] & mask(r.size()),
+        _ => 0,
+    }
+}
+pub(crate) fn set_reg(c: &mut Cpu, r: Register, v: u64) {
+    if let Register::AH | Register::CH | Register::DH | Register::BH = r {
+        let g = &mut c.gpr[r as usize - Register::AH as usize];
+        *g = *g & !0xff00 | (v & 0xff) << 8;
+        return;
+    }
+    let g = &mut c.gpr[r.full_register().number()];
+    *g = match r.size() {
+        8 => v,
+        4 => v & 0xffff_ffff,
+        s => *g & !mask(s) | v & mask(s),
+    };
+}
+
+pub(crate) fn address(c: &Cpu, i: &Instruction) -> u64 {
+    let base = i.memory_base();
+    let a = if base == Register::RIP || base == Register::EIP {
+        i.memory_displacement64()
+    } else {
+        reg(c, base)
+            .wrapping_add(reg(c, i.memory_index()).wrapping_mul(i.memory_index_scale() as u64))
+            .wrapping_add(i.memory_displacement64())
+    };
+    let short = base.size() == 4 && base != Register::None
+        || i.memory_index().size() == 4 && i.memory_index() != Register::None
+        || base == Register::None && i.memory_index() == Register::None && i.memory_displ_size() == 4;
+    let a = if short && !(base == Register::None && i.memory_index() == Register::None) { a & 0xffff_ffff } else { a };
+    a.wrapping_add(match i.memory_segment() {
+        Register::FS => c.fs,
+        Register::GS => c.gs,
+        _ => 0,
+    })
+}
+
+pub(crate) fn op_size(i: &Instruction, n: u32) -> usize {
+    match i.op_kind(n) {
+        OpKind::Register => i.op_register(n).size(),
+        OpKind::Memory => i.memory_size().size(),
+        _ => 8,
+    }
+}
+fn get(c: &Cpu, i: &Instruction, n: u32) -> u64 {
+    match i.op_kind(n) {
+        OpKind::Register => reg(c, i.op_register(n)),
+        OpKind::Memory => load(c, address(c, i), i.memory_size().size()),
+        _ => i.immediate(n),
+    }
+}
+fn put(c: &mut Cpu, i: &Instruction, n: u32, v: u64) {
+    match i.op_kind(n) {
+        OpKind::Register => set_reg(c, i.op_register(n), v),
+        _ => store(c, address(c, i), i.memory_size().size(), v),
+    }
+}
+
+fn set_result(c: &mut Cpu, r: u64, size: usize) {
+    c.set_flag(Z, r & mask(size) == 0);
+    c.set_flag(N, sext(r, size) < 0);
+    c.pf = r & 0xff;
+}
+fn add(c: &mut Cpu, a: u64, b: u64, carry: u64, size: usize) -> u64 {
+    let (a, b) = (a & mask(size), b & mask(size));
+    let wide = a as u128 + b as u128 + carry as u128;
+    let r = wide as u64 & mask(size);
+    set_result(c, r, size);
+    c.set_flag(C, wide >> (size * 8) != 0);
+    c.set_flag(V, sext((a ^ r) & (b ^ r), size) < 0);
+    c.af = (a ^ b ^ r) & 0x10;
+    r
+}
+fn sub(c: &mut Cpu, a: u64, b: u64, borrow: u64, size: usize) -> u64 {
+    let (a, b) = (a & mask(size), b & mask(size));
+    let r = a.wrapping_sub(b).wrapping_sub(borrow) & mask(size);
+    set_result(c, r, size);
+    c.set_flag(C, (a as u128) < b as u128 + borrow as u128);
+    c.set_flag(V, sext((a ^ b) & (a ^ r), size) < 0);
+    c.af = (a ^ b ^ r) & 0x10;
+    r
+}
+fn logic(c: &mut Cpu, r: u64, size: usize) -> u64 {
+    set_result(c, r, size);
+    c.set_flag(C, false);
+    c.set_flag(V, false);
+    c.af = 0;
+    r & mask(size)
+}
+
+pub fn cond(c: &Cpu, cc: ConditionCode) -> bool {
+    use ConditionCode::*;
+    match cc {
+        None => true,
+        o => c.of(),
+        no => !c.of(),
+        b => c.cf(),
+        ae => !c.cf(),
+        e => c.zf(),
+        ne => !c.zf(),
+        be => c.cf() || c.zf(),
+        a => !c.cf() && !c.zf(),
+        s => c.sf(),
+        ns => !c.sf(),
+        p => c.parity(),
+        np => !c.parity(),
+        l => c.sf() != c.of(),
+        ge => c.sf() == c.of(),
+        le => c.zf() || c.sf() != c.of(),
+        g => !c.zf() && c.sf() == c.of(),
+    }
+}
+
+fn shift(c: &mut Cpu, m: Mnemonic, a: u64, count: u64, size: usize) -> u64 {
+    let bits = size as u64 * 8;
+    let n = count & if size == 8 { 63 } else { 31 };
+    let a = a & mask(size);
+    if n == 0 { return a }
+    let top = |v: u64| v >> (bits - 1) & 1 != 0;
+    match m {
+        Mnemonic::Shl | Mnemonic::Sal => {
+            let r = if n < bits { a << n } else { 0 } & mask(size);
+            set_result(c, r, size);
+            let cf = n <= bits && a >> (bits - n) & 1 != 0;
+            c.set_flag(C, cf);
+            c.set_flag(V, top(r) != cf);
+            c.af = 0;
+            r
+        }
+        Mnemonic::Shr => {
+            let r = if n < bits { a >> n } else { 0 };
+            set_result(c, r, size);
+            c.set_flag(C, n <= bits && a >> (n - 1) & 1 != 0);
+            c.set_flag(V, top(a));
+            c.af = 0;
+            r
+        }
+        Mnemonic::Sar => {
+            let s = sext(a, size);
+            let r = (s >> n.min(63)) as u64 & mask(size);
+            set_result(c, r, size);
+            c.set_flag(C, s >> (n - 1).min(63) & 1 != 0);
+            c.set_flag(V, false);
+            c.af = 0;
+            r
+        }
+        Mnemonic::Rol | Mnemonic::Ror => {
+            let left = if m == Mnemonic::Rol { n % bits } else { (bits - n % bits) % bits };
+            let r = if left == 0 { a } else { (a << left | a >> (bits - left)) & mask(size) };
+            if m == Mnemonic::Rol {
+                c.set_flag(C, r & 1 != 0);
+                c.set_flag(V, top(r) != (r & 1 != 0));
+            } else {
+                c.set_flag(C, top(r));
+                c.set_flag(V, top(r) != top(r << 1));
+            }
+            r
+        }
+        _ => {
+            // RCL and RCR rotate through the carry: one bit at a time is enough here.
+            let n = n % (bits + 1);
+            let mut r = a;
+            for _ in 0..n {
+                let cf = c.cf();
+                if m == Mnemonic::Rcl {
+                    c.set_flag(C, top(r));
+                    r = (r << 1 | cf as u64) & mask(size);
+                } else {
+                    c.set_flag(C, r & 1 != 0);
+                    r = r >> 1 | (cf as u64) << (bits - 1);
+                }
+            }
+            if n != 0 {
+                let of = if m == Mnemonic::Rcl { top(r) != c.cf() } else { top(r) != top(r << 1) };
+                c.set_flag(V, of);
+            }
+            r
+        }
+    }
+}
+
+/// Read, change and write memory as one step, for `lock` and `xchg`.
+/// Unaligned locked accesses are not atomic; arm64 has no way to do them.
+fn locked(c: &mut Cpu, a: u64, size: usize, mut f: impl FnMut(&mut Cpu, u64) -> u64) -> u64 {
+    if a & (size as u64 - 1) != 0 {
+        fence(SeqCst);
+        let old = load(c, a, size);
+        let new = f(c, old);
+        store(c, a, size, new);
+        fence(SeqCst);
+        return old;
+    }
+    macro_rules! go { ($t:ty, $p:ty) => { unsafe {
+        let p = &*(a as *const $t);
+        let mut old = p.load(SeqCst);
+        loop {
+            let new = f(c, old as u64) as $p;
+            match p.compare_exchange(old, new, SeqCst, SeqCst) { Ok(_) => break old as u64, Err(v) => old = v }
+        }
+    } } }
+    match size {
+        1 => go!(AtomicU8, u8),
+        2 => go!(AtomicU16, u16),
+        4 => go!(AtomicU32, u32),
+        _ => go!(AtomicU64, u64),
+    }
+}
+
+/// `op0 = f(op0)`, atomic if locked. Gives back the old value.
+fn modify(c: &mut Cpu, i: &Instruction, mut f: impl FnMut(&mut Cpu, u64) -> u64) -> u64 {
+    if i.op0_kind() == OpKind::Memory {
+        let (a, size) = (address(c, i), i.memory_size().size());
+        if i.has_lock_prefix() || i.mnemonic() == Mnemonic::Xchg { return locked(c, a, size, f) }
+        let old = load(c, a, size);
+        let new = f(c, old);
+        store(c, a, size, new);
+        old
+    } else {
+        let old = get(c, i, 0);
+        let new = f(c, old);
+        put(c, i, 0, new);
+        old
+    }
+}
+
+fn push(c: &mut Cpu, v: u64) {
+    store(c, c.gpr[4].wrapping_sub(8), 8, v);
+    c.gpr[4] = c.gpr[4].wrapping_sub(8);
+}
+fn pop(c: &mut Cpu) -> u64 {
+    let v = load(c, c.gpr[4], 8);
+    c.gpr[4] = c.gpr[4].wrapping_add(8);
+    v
+}
+
+fn string(c: &mut Cpu, i: &Instruction, m: Mnemonic, size: usize) {
+    use Mnemonic::*;
+    let step = if c.df & 1 != 0 { (size as u64).wrapping_neg() } else { size as u64 };
+    let rep = i.has_rep_prefix() || i.has_repne_prefix();
+    loop {
+        if rep && c.gpr[1] == 0 { return }
+        let (si, di) = (c.gpr[6], c.gpr[7]);
+        match m {
+            Movsb => { let v = load(c, si, size); store(c, di, size, v) }
+            Stosb => store(c, di, size, c.gpr[0]),
+            Lodsb => { let v = load(c, si, size); set_reg(c, [Register::AL, Register::AX, Register::EAX, Register::RAX][size.trailing_zeros() as usize], v) }
+            Scasb => { let v = load(c, di, size); sub(c, c.gpr[0], v, 0, size); }
+            _ => { let (a, b) = (load(c, si, size), load(c, di, size)); sub(c, a, b, 0, size); }
+        }
+        if m != Stosb && m != Scasb { c.gpr[6] = si.wrapping_add(step) }
+        if m != Lodsb { c.gpr[7] = di.wrapping_add(step) }
+        if !rep { return }
+        c.gpr[1] -= 1;
+        if matches!(m, Scasb | Cmpsb) && c.zf() != i.has_rep_prefix() { return }
+    }
+}
+
+/// An x86-64-v1 processor: SSE2 and nothing newer except `cmpxchg16b`.
+pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] {
+    match leaf {
+        0 => [7, 0x756e_6547, 0x6c65_746e, 0x4965_6e69], // GenuineIntel
+        1 => [0x0006_0f01, 0x0001_0800, 1 << 13, 0x0780_8111 | 1 << 13 | 1 << 19],
+        2 => [0x0000_ff01, 0, 0, 0],
+        // L1d 32K, L1i 32K, L2 1M, L3 4M: 64-byte lines.
+        4 => match sub {
+            0 => [0x121, 7 << 22 | 63, 63, 0],
+            1 => [0x122, 7 << 22 | 63, 63, 0],
+            2 => [0x143, 15 << 22 | 63, 1023, 0],
+            3 => [0x163, 15 << 22 | 63, 4095, 0],
+            _ => [0; 4],
+        },
+        0x8000_0000 => [0x8000_0008, 0, 0, 0],
+        0x8000_0001 => [0, 0, 1, 1 << 11 | 1 << 20 | 1 << 29],
+        0x8000_0002 => [u32::from_le_bytes(*b"seam"), 0, 0, 0],
+        0x8000_0008 => [0x3030, 0, 0, 0],
+        _ => [0; 4],
+    }
+}
+
+/// Run one instruction. `i` was decoded at `c.rip`.
+pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
+    use Mnemonic::*;
+    let next = i.next_ip();
+    let m = i.mnemonic();
+    let size = if i.op_count() > 0 { op_size(i, 0) } else { 0 };
+    match m {
+        Nop | Endbr64 | Pause | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Prefetchw | Prefetch => {}
+        Lfence | Mfence | Sfence => fence(SeqCst),
+        Mov | Movnti => { let v = get(c, i, 1); put(c, i, 0, v) }
+        Movzx => { let v = get(c, i, 1); put(c, i, 0, v) }
+        Movsx | Movsxd => { let v = sext(get(c, i, 1), op_size(i, 1)); put(c, i, 0, v as u64) }
+        Lea => {
+            // The segment does not take part.
+            let mut j = *i;
+            j.set_segment_prefix(Register::None);
+            let a = address(c, &j);
+            put(c, i, 0, a)
+        }
+        Push => {
+            let v = get(c, i, 0);
+            let s = -i.stack_pointer_increment() as u64;
+            store(c, c.gpr[4].wrapping_sub(s), s as usize, v);
+            c.gpr[4] = c.gpr[4].wrapping_sub(s)
+        }
+        Pop => {
+            let s = i.stack_pointer_increment() as u64;
+            let v = load(c, c.gpr[4], s as usize);
+            c.gpr[4] = c.gpr[4].wrapping_add(s);
+            put(c, i, 0, v)
+        }
+        Add => { let b = get(c, i, 1); modify(c, i, |c, a| add(c, a, b, 0, size)); }
+        Adc => { let b = get(c, i, 1); let cf = c.cf() as u64; modify(c, i, |c, a| add(c, a, b, cf, size)); }
+        Sub => { let b = get(c, i, 1); modify(c, i, |c, a| sub(c, a, b, 0, size)); }
+        Sbb => { let b = get(c, i, 1); let cf = c.cf() as u64; modify(c, i, |c, a| sub(c, a, b, cf, size)); }
+        And => { let b = get(c, i, 1); modify(c, i, |c, a| logic(c, a & b, size)); }
+        Or => { let b = get(c, i, 1); modify(c, i, |c, a| logic(c, a | b, size)); }
+        Xor => { let b = get(c, i, 1); modify(c, i, |c, a| logic(c, a ^ b, size)); }
+        Cmp => { let (a, b) = (get(c, i, 0), get(c, i, 1)); sub(c, a, b, 0, size); }
+        Test => { let (a, b) = (get(c, i, 0), get(c, i, 1)); logic(c, a & b, size); }
+        Inc | Dec => {
+            let cf = c.cf();
+            modify(c, i, |c, a| if m == Inc { add(c, a, 1, 0, size) } else { sub(c, a, 1, 0, size) });
+            c.set_flag(C, cf);
+        }
+        Neg => { modify(c, i, |c, a| sub(c, 0, a, 0, size)); }
+        Not => { modify(c, i, |_, a| !a & mask(size)); }
+        Shl | Sal | Shr | Sar | Rol | Ror | Rcl | Rcr => {
+            let n = get(c, i, 1);
+            modify(c, i, |c, a| shift(c, m, a, n, size));
+        }
+        Shld | Shrd => {
+            let bits = size as u32 * 8;
+            let n = get(c, i, 2) as u32 & if size == 8 { 63 } else { 31 };
+            let b = get(c, i, 1);
+            if n != 0 && n <= bits {
+                modify(c, i, |c, a| {
+                    let (r, cf) = if m == Shld {
+                        (a << (n - 1) << 1 | b >> (bits - n), a >> (bits - n) & 1)
+                    } else {
+                        (a >> (n - 1) >> 1 | if n == bits { b } else { b << (bits - n) }, a >> (n - 1) & 1)
+                    };
+                    let r = r & mask(size);
+                    set_result(c, r, size);
+                    c.set_flag(C, cf != 0);
+                    c.set_flag(V, sext(r ^ a, size) < 0);
+                    c.af = 0;
+                    r
+                });
+            } else if size == 4 && i.op0_kind() == OpKind::Register {
+                let v = get(c, i, 0);
+                put(c, i, 0, v)
+            }
+        }
+        Mul => {
+            let (a, b) = (c.gpr[0] & mask(size), get(c, i, 0));
+            let r = a as u128 * b as u128;
+            wide_result(c, r, size);
+            let over = r >> (size * 8) != 0;
+            set_mul_flags(c, r as u64, over, size);
+        }
+        Imul if i.op_count() == 1 => {
+            let r = sext(c.gpr[0], size) as i128 * sext(get(c, i, 0), size) as i128;
+            wide_result(c, r as u128, size);
+            set_mul_flags(c, r as u64, r != sext(r as u64, size) as i128, size);
+        }
+        Imul => {
+            let (x, y) = if i.op_count() == 2 { (0, 1) } else { (1, 2) };
+            let r = sext(get(c, i, x), size) as i128 * sext(get(c, i, y), size) as i128;
+            put(c, i, 0, r as u64);
+            set_mul_flags(c, r as u64, r != sext(r as u64, size) as i128, size);
+        }
+        Div | Idiv => {
+            let d = get(c, i, 0);
+            let bits = size * 8;
+            let n = if size == 1 { c.gpr[0] as u128 & 0xffff } else {
+                ((c.gpr[2] & mask(size)) as u128) << bits | (c.gpr[0] & mask(size)) as u128
+            };
+            if d == 0 { return Err(Trap::Divide) }
+            let (q, r) = if m == Div {
+                let (q, r) = (n / d as u128, n % d as u128);
+                if q >> bits != 0 { return Err(Trap::Divide) }
+                (q as u64, r as u64)
+            } else {
+                let s = 128 - 2 * bits as u32;
+                let n = ((n << s) as i128) >> s;
+                let d = sext(d, size) as i128;
+                let q = n.checked_div(d).ok_or(Trap::Divide)?;
+                if q != sext(q as u64, size) as i128 { return Err(Trap::Divide) }
+                (q as u64, (n % d) as u64)
+            };
+            if size == 1 { set_reg(c, Register::AX, (r & 0xff) << 8 | q & 0xff) } else {
+                set_reg(c, sized(0, size), q);
+                set_reg(c, sized(2, size), r);
+            }
+        }
+        Cbw => set_reg(c, Register::AX, c.gpr[0] as i8 as u64),
+        Cwde => set_reg(c, Register::EAX, c.gpr[0] as i16 as u64),
+        Cdqe => c.gpr[0] = c.gpr[0] as i32 as u64,
+        Cwd => set_reg(c, Register::DX, ((c.gpr[0] as i16) >> 15) as u64),
+        Cdq => set_reg(c, Register::EDX, ((c.gpr[0] as i32) >> 31) as u64),
+        Cqo => c.gpr[2] = ((c.gpr[0] as i64) >> 63) as u64,
+        Bswap => { let v = get(c, i, 0); put(c, i, 0, if size == 8 { v.swap_bytes() } else { (v as u32).swap_bytes() as u64 }) }
+        Xchg => {
+            // The register operand is read before it is written.
+            let b = get(c, i, 1);
+            let a = modify(c, i, |_, _| b);
+            put(c, i, 1, a)
+        }
+        Xadd => {
+            let b = get(c, i, 1);
+            let a = modify(c, i, |c, a| add(c, a, b, 0, size));
+            if i.op1_register() != i.op0_register() || i.op0_kind() == OpKind::Memory { put(c, i, 1, a) }
+        }
+        Cmpxchg => {
+            let b = get(c, i, 1);
+            let expected = c.gpr[0] & mask(size);
+            // A 32-bit register is left whole, with its upper half, if the comparison fails.
+            let a = if i.op0_kind() == OpKind::Register {
+                let a = get(c, i, 0);
+                if a == expected { put(c, i, 0, b) }
+                a
+            } else { modify(c, i, |_, a| if a == expected { b } else { a }) };
+            sub(c, expected, a, 0, size);
+            if a != expected { set_reg(c, sized(0, size), a) }
+        }
+        Cmpxchg8b | Cmpxchg16b => {
+            let half = size / 2;
+            let a = address(c, i);
+            let ok = if half == 4 {
+                let want = c.gpr[2] << 32 | c.gpr[0] & 0xffff_ffff;
+                let new = c.gpr[1] << 32 | c.gpr[3] & 0xffff_ffff;
+                let old = locked(c, a, 8, |_, v| if v == want { new } else { v });
+                if old != want {
+                    set_reg(c, Register::EAX, old);
+                    set_reg(c, Register::EDX, old >> 32);
+                }
+                old == want
+            } else {
+                if a & 15 != 0 { return Err(Trap::Privileged) }
+                let (lo, hi, ok) = cas16(a, c.gpr[0], c.gpr[2], c.gpr[3], c.gpr[1]);
+                if !ok { (c.gpr[0], c.gpr[2]) = (lo, hi) }
+                ok
+            };
+            c.set_flag(Z, ok);
+        }
+        Bt | Bts | Btr | Btc => {
+            let bits = size as u64 * 8;
+            let n = get(c, i, 1);
+            let flip = move |a: u64| {
+                let b = 1u64 << (n & (bits - 1));
+                match m { Bts => a | b, Btr => a & !b, Btc => a ^ b, _ => a }
+            };
+            let old = if i.op0_kind() == OpKind::Memory {
+                // A register can point far outside the operand.
+                let far = if i.op1_kind() == OpKind::Register { sext(n, size) >> bits.trailing_zeros() } else { 0 };
+                let a = address(c, i).wrapping_add((far * size as i64) as u64);
+                if m == Bt { load(c, a, size) }
+                else if i.has_lock_prefix() { locked(c, a, size, |_, v| flip(v)) }
+                else { let v = load(c, a, size); store(c, a, size, flip(v)); v }
+            } else {
+                let v = get(c, i, 0);
+                if m != Bt { put(c, i, 0, flip(v)) }
+                v
+            };
+            c.set_flag(C, old >> (n & (bits - 1)) & 1 != 0);
+        }
+        // Without BMI1 in cpuid, the prefix of `tzcnt` is ignored, as on old processors.
+        Bsf | Tzcnt | Bsr | Lzcnt => {
+            let v = get(c, i, 1);
+            c.set_flag(Z, v == 0);
+            if v != 0 {
+                let r = if matches!(m, Bsf | Tzcnt) { v.trailing_zeros() } else { 63 - v.leading_zeros() };
+                put(c, i, 0, r as u64)
+            } else if size == 4 { let v = get(c, i, 0); put(c, i, 0, v) }
+        }
+        Jmp => {
+            c.rip = if i.is_jmp_near_indirect() { get(c, i, 0) } else { i.near_branch_target() };
+            return Ok(());
+        }
+        Call => {
+            let to = if i.is_call_near_indirect() { get(c, i, 0) } else { i.near_branch_target() };
+            push(c, next);
+            c.rip = to;
+            return Ok(());
+        }
+        Ret => {
+            let to = pop(c);
+            if i.op_count() == 1 { c.gpr[4] = c.gpr[4].wrapping_add(i.immediate(0)) }
+            c.rip = to;
+            return Ok(());
+        }
+        Leave => { let v = load(c, c.gpr[5], 8); c.gpr[4] = c.gpr[5].wrapping_add(8); c.gpr[5] = v }
+        Jrcxz | Jecxz => {
+            let v = if m == Jrcxz { c.gpr[1] } else { c.gpr[1] & 0xffff_ffff };
+            c.rip = if v == 0 { i.near_branch_target() } else { next };
+            return Ok(());
+        }
+        Loop | Loope | Loopne => {
+            c.gpr[1] = c.gpr[1].wrapping_sub(1);
+            let go = c.gpr[1] != 0 && match m { Loope => c.zf(), Loopne => !c.zf(), _ => true };
+            c.rip = if go { i.near_branch_target() } else { next };
+            return Ok(());
+        }
+        Movsb | Movsw | Movsq | Stosb | Stosw | Stosd | Stosq | Lodsb | Lodsw | Lodsd | Lodsq
+        | Scasb | Scasw | Scasd | Scasq | Cmpsb | Cmpsw | Cmpsq => {
+            let (m, s) = match m {
+                Movsb => (Movsb, 1), Movsw => (Movsb, 2), Movsq => (Movsb, 8),
+                Stosb => (Stosb, 1), Stosw => (Stosb, 2), Stosd => (Stosb, 4), Stosq => (Stosb, 8),
+                Lodsb => (Lodsb, 1), Lodsw => (Lodsb, 2), Lodsd => (Lodsb, 4), Lodsq => (Lodsb, 8),
+                Scasb => (Scasb, 1), Scasw => (Scasb, 2), Scasd => (Scasb, 4), Scasq => (Scasb, 8),
+                Cmpsb => (Cmpsb, 1), Cmpsw => (Cmpsb, 2), _ => (Cmpsb, 8),
+            };
+            string(c, i, m, s)
+        }
+        Movsd if i.code() == Code::Movsd_m32_m32 => string(c, i, Movsb, 4),
+        Cmpsd if i.code() == Code::Cmpsd_m32_m32 => string(c, i, Cmpsb, 4),
+        Cld => c.df = 0,
+        Std => c.df = 1,
+        Clc => c.set_flag(C, false),
+        Stc => c.set_flag(C, true),
+        Cmc => c.nzcv ^= C,
+        Lahf => { let f = c.rflags() & 0xd5 | 2; set_reg(c, Register::AH, f) }
+        Sahf => { let f = c.rflags() & !0xd5 | c.gpr[0] >> 8 & 0xd5; c.set_rflags(f) }
+        Pushfq => { let f = c.rflags(); push(c, f) }
+        Popfq => { let f = pop(c); c.set_rflags(f) }
+        Cpuid => {
+            let r = cpuid(c.gpr[0] as u32, c.gpr[1] as u32);
+            for (g, v) in [0, 3, 1, 2].into_iter().zip(r) { c.gpr[g] = v as u64 }
+        }
+        Rdtsc => {
+            let t = ticks();
+            c.gpr[0] = t & 0xffff_ffff;
+            c.gpr[2] = t >> 32;
+        }
+        Syscall => {
+            c.rip = next;
+            c.gpr[1] = next;
+            c.gpr[11] = c.rflags();
+            return Err(Trap::Syscall);
+        }
+        Int3 => return Err(Trap::Breakpoint),
+        Ud2 | INVALID => return Err(Trap::Undefined),
+        Hlt | Cli | Sti | In | Out => return Err(Trap::Privileged),
+        _ => match i.condition_code() {
+            ConditionCode::None => crate::sse::step(c, i)?,
+            cc => {
+                let yes = cond(c, cc);
+                if i.is_jcc_short_or_near() {
+                    c.rip = if yes { i.near_branch_target() } else { next };
+                    return Ok(());
+                } else if i.op_count() == 1 { // SETcc
+                    put(c, i, 0, yes as u64)
+                } else {
+                    // CMOVcc reads its source, and clears the upper half, in any case.
+                    let (old, new) = (get(c, i, 0), get(c, i, 1));
+                    put(c, i, 0, if yes { new } else { old })
+                }
+            }
+        },
+    }
+    c.rip = next;
+    Ok(())
+}
+
+fn sized(n: usize, size: usize) -> Register {
+    let base = match size { 1 => Register::AL, 2 => Register::AX, 4 => Register::EAX, _ => Register::RAX };
+    base + n as u32
+}
+fn wide_result(c: &mut Cpu, r: u128, size: usize) {
+    if size == 1 { set_reg(c, Register::AX, r as u64) } else {
+        set_reg(c, sized(0, size), r as u64);
+        set_reg(c, sized(2, size), (r >> (size * 8)) as u64);
+    }
+}
+/// SF, ZF, AF and PF are undefined after a multiplication; ZF and AF are cleared here.
+fn set_mul_flags(c: &mut Cpu, r: u64, over: bool, size: usize) {
+    set_result(c, r, size);
+    c.set_flag(C, over);
+    c.set_flag(V, over);
+    c.af = 0;
+}
+
+#[cfg(target_arch = "aarch64")]
+fn cas16(a: u64, lo: u64, hi: u64, new_lo: u64, new_hi: u64) -> (u64, u64, bool) {
+    let (old_lo, old_hi): (u64, u64);
+    unsafe {
+        std::arch::asm!(".arch_extension lse", "caspal x0, x1, x2, x3, [{a}]", a = in(reg) a,
+            inout("x0") lo => old_lo, inout("x1") hi => old_hi, in("x2") new_lo, in("x3") new_hi);
+    }
+    (old_lo, old_hi, old_lo == lo && old_hi == hi)
+}
+#[cfg(target_arch = "aarch64")]
+fn ticks() -> u64 {
+    let t: u64;
+    unsafe { std::arch::asm!("mrs {t}, cntvct_el0", t = out(reg) t) }
+    t
+}

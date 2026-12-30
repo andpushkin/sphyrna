@@ -1,0 +1,368 @@
+//! Compares engines on random instructions.
+//!
+//! It writes one static x86-64 program with many cases. Each case loads a state,
+//! runs a few random instructions and stores the state. The program then writes
+//! all states to its output, so any engine that runs programs can be compared:
+//!
+//!     seam-fuzz --cases 3000 --len 1 --seed 1 "qemu-x86_64" "seam --interp" "seam"
+//!
+//! The first engine is the reference. Flags that x86 leaves undefined are ignored.
+use iced_x86::*;
+use std::collections::BTreeMap;
+use std::process::{Command, exit};
+
+const CASE: usize = 128 + 16 + 256 + 256;
+const BUF: i64 = 400;
+const CODE_AT: u64 = 0x1000_0000;
+const DATA_AT: u64 = 0x2000_0000;
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.0 ^ self.0 >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ z >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ z >> 31
+    }
+    fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
+    fn pick<T: Copy>(&mut self, v: &[T]) -> T { v[self.below(v.len())] }
+    fn int(&mut self) -> u64 {
+        match self.below(6) {
+            0 => self.pick(&[0, 1, 2, 0x7f, 0x80, 0xff, 0x7fff, 0x8000, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff,
+                0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, u64::MAX]),
+            1 => self.next() & 0xff,
+            2 => self.next() as i32 as u64,
+            _ => self.next(),
+        }
+    }
+    fn vector(&mut self) -> u128 {
+        const F: [f64; 14] = [0.0, -0.0, 1.0, -1.5, 3.25, 1e10, -1e20, 2147483647.0, 2147483648.0, -2147483648.5, 0.5, 2.5,
+            f64::INFINITY, f64::NEG_INFINITY];
+        let mut d = |r: &mut Rng| match r.below(8) {
+            0 => 0x7ff8_0000_0000_0001,
+            1 => (r.next() as i32 as f64 / 64.0).to_bits(),
+            _ => r.pick(&F).to_bits(),
+        };
+        match self.below(3) {
+            0 => d(self) as u128 | (d(self) as u128) << 64,
+            1 => (0..4).fold(0, |v, k| {
+                let f = if self.below(10) == 0 { 0x7fc0_0001 } else { (self.pick(&F) as f32).to_bits() };
+                v | (f as u128) << (32 * k)
+            }),
+            _ => self.int() as u128 | (self.int() as u128) << 64,
+        }
+    }
+}
+
+/// Instructions that the generator knows how to use.
+fn codes() -> Vec<Code> {
+    use Mnemonic::*;
+    Code::values().filter(|c| {
+        let o = c.op_code();
+        if !o.is_instruction() || !o.mode64() || c.encoding() != EncodingKind::Legacy || o.must_be_cpl0() { return false }
+        let old = c.cpuid_features().iter().all(|f| matches!(f, CpuidFeature::INTEL8086 | CpuidFeature::INTEL186
+            | CpuidFeature::INTEL386 | CpuidFeature::INTEL486 | CpuidFeature::X64 | CpuidFeature::CMOV
+            | CpuidFeature::SSE | CpuidFeature::SSE2 | CpuidFeature::CX8));
+        let skip = matches!(c.mnemonic(), Sti | Cli | Leave | Enter | Pushf | Popf | Popfq | Pushfq | Rdtsc | Cpuid | Hlt | Syscall | Ret | Retf | Iretq | Iret | Iretd
+            | Int | Int1 | Int3 | Into | Ud0 | Ud1 | Ud2 | Wait | Xlatb | Sysenter | Sysexit | Std | Maskmovdqu | Rcpps | Rcpss | Rsqrtps
+            | Rsqrtss | Movdq2q | Movq2dq | Fxsave | Fxsave64 | Fxrstor | Fxrstor64 | Ldmxcsr | Stmxcsr | Clflush | Mov | Reservednop
+            | Loop | Loope | Loopne | Jrcxz | Jecxz | Call | Jmp | Insb | Outsb | Smsw | Lar | Lsl | Verr | Verw | Sldt | Str | Sgdt | Sidt
+            | In | Out | Cmpxchg8b | Bound);
+        let mov = c.mnemonic() == Mov && !(0..c.op_code().op_count()).any(|k| matches!(c.op_code().op_kind(k),
+            OpCodeOperandKind::seg_reg | OpCodeOperandKind::cr_reg | OpCodeOperandKind::dr_reg | OpCodeOperandKind::mem_offs));
+        // What these do is undefined, or they are second encodings that some engines refuse.
+        let odd = matches!(c, Code::Bswap_r16) || matches!(c.mnemonic(), Shld | Shrd) && o.operand_size() == 16
+            || format!("{c:?}").contains("_F6r1") || format!("{c:?}").contains("_F7r1") || matches!(c.mnemonic(), Lfs | Lgs | Lss);
+        old && !odd && (!skip || mov)
+    }).collect()
+}
+
+fn gpr(r: &mut Rng, base: Register) -> Register {
+    // R13 is an index, R14 and R15 hold addresses, RSP is the stack.
+    let n = r.pick(&[0u32, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12]);
+    if base == Register::AL {
+        if n < 4 && r.below(6) == 0 { return Register::AH + n }
+        return if n < 4 { Register::AL + n } else { Register::SPL + (n - 4) };
+    }
+    base + n
+}
+
+fn memory(r: &mut Rng, size: usize, push: bool) -> MemoryOperand {
+    let slot = r.below(if push { 64 } else { 200 }) as i64;
+    let mut disp = slot & !15;
+    if size < 16 && r.below(4) != 0 { disp = slot & !(size.max(1) as i64 - 1) } else if size < 16 { disp = slot }
+    if r.below(3) == 0 {
+        MemoryOperand::with_base_index_scale_displ_size(Register::R15, Register::R13, 1, disp, 8)
+    } else { MemoryOperand::with_base_displ(Register::R15, disp) }
+}
+
+/// One random instruction, or nothing if this kind has an operand we cannot make.
+fn random(r: &mut Rng, code: Code) -> Option<Instruction> {
+    use std::option::Option::None;
+    use OpCodeOperandKind::*;
+    let o = code.op_code();
+    let mut i = Instruction::new();
+    i.set_code(code);
+    let mut has_mem = false;
+    for k in 0..o.op_count() {
+        let kind = o.op_kind(k);
+        // Two spellings: a register or memory.
+        let (reg, may_mem) = match kind {
+            r8_reg | r8_opcode => (Some(Register::AL), false),
+            r16_reg | r16_opcode | r16_rm | r16_reg_mem => (Some(Register::AX), false),
+            r32_reg | r32_opcode | r32_rm | r32_reg_mem => (Some(Register::EAX), false),
+            r64_reg | r64_opcode | r64_rm | r64_reg_mem => (Some(Register::RAX), false),
+            r8_or_mem => (Some(Register::AL), true),
+            r16_or_mem => (Some(Register::AX), true),
+            r32_or_mem => (Some(Register::EAX), true),
+            r64_or_mem => (Some(Register::RAX), true),
+            xmm_reg | xmm_rm => (Some(Register::XMM0), false),
+            xmm_or_mem => (Some(Register::XMM0), true),
+            OpCodeOperandKind::mem => (None, true),
+            _ => (None, false),
+        };
+        if let (true, true) = (may_mem, reg.is_none() || r.below(3) == 0) {
+            if has_mem { return None }
+            has_mem = true;
+            i.set_op_kind(k, OpKind::Memory);
+            let size = i.memory_size().size();
+            if size > 16 || size == 0 && code.mnemonic() != Mnemonic::Lea { return None }
+            // `bt [mem], reg` can point anywhere.
+            if matches!(code.mnemonic(), Mnemonic::Bt | Mnemonic::Bts | Mnemonic::Btr | Mnemonic::Btc) && !matches!(o.op_kind(1), imm8) { return None }
+            let m = memory(r, size, false);
+            i.set_memory_base(m.base);
+            i.set_memory_index(m.index);
+            i.set_memory_index_scale(m.scale);
+            i.set_memory_displacement64(m.displacement as u64);
+            i.set_memory_displ_size(8);
+        } else if let Some(b) = reg {
+            i.set_op_kind(k, OpKind::Register);
+            i.set_op_register(k, if b == Register::XMM0 { b + r.below(16) as u32 } else { gpr(r, b) });
+        } else {
+            let v = r.int();
+            match kind {
+                al => i.set_op_register(k, Register::AL),
+                cl => i.set_op_register(k, Register::CL),
+                ax => i.set_op_register(k, Register::AX),
+                eax => i.set_op_register(k, Register::EAX),
+                rax => i.set_op_register(k, Register::RAX),
+                imm8 => { i.set_op_kind(k, OpKind::Immediate8); i.set_immediate8(v as u8) }
+                imm8_const_1 => { i.set_op_kind(k, OpKind::Immediate8); i.set_immediate8(1) }
+                imm8sex16 => { i.set_op_kind(k, OpKind::Immediate8to16); i.set_immediate8to16(v as i8 as i16) }
+                imm8sex32 => { i.set_op_kind(k, OpKind::Immediate8to32); i.set_immediate8to32(v as i8 as i32) }
+                imm8sex64 => { i.set_op_kind(k, OpKind::Immediate8to64); i.set_immediate8to64(v as i8 as i64) }
+                imm16 => { i.set_op_kind(k, OpKind::Immediate16); i.set_immediate16(v as u16) }
+                imm32 => { i.set_op_kind(k, OpKind::Immediate32); i.set_immediate32(v as u32) }
+                imm32sex64 => { i.set_op_kind(k, OpKind::Immediate32to64); i.set_immediate32to64(v as i32 as i64) }
+                imm64 => { i.set_op_kind(k, OpKind::Immediate64); i.set_immediate64(v) }
+                _ => return None,
+            }
+            if matches!(kind, al | cl | ax | eax | rax) { i.set_op_kind(k, OpKind::Register) }
+        }
+    }
+    Some(i)
+}
+
+struct Case { code: Vec<Instruction>, undefined: u32 }
+
+fn case(r: &mut Rng, all: &BTreeMap<Mnemonic, Vec<Code>>, only: &Option<String>, len: usize) -> Case {
+    let names: Vec<_> = all.keys().copied().filter(|m| only.as_ref().map_or(true, |o| o.split(',').any(|o| format!("{m:?}").to_lowercase() == o))).collect();
+    if names.is_empty() { eprintln!("no such instruction"); exit(2) }
+    let mut c = Case { code: vec![], undefined: 0 };
+    let mut tries = 0;
+    let mut left = len;
+    while left > 0 {
+        tries += 1;
+        if tries > 10_000 { eprintln!("cannot make that instruction"); exit(2) }
+        let m = r.pick(&names);
+        let code = r.pick(&all[&m]);
+        let mut enc = Encoder::new(64);
+        let mut push = |c: &mut Case, i: Instruction| -> bool {
+            if i.rflags_read() & c.undefined != 0 { return false }
+            let n = match enc.encode(&i, CODE_AT) { Ok(n) => n, Err(e) => { if tries > 9_990 { eprintln!("{i}: {e}") } return false } };
+            let b = enc.take_buffer();
+            // What the bytes mean is what counts.
+            let d = Decoder::with_ip(64, &b, CODE_AT, 0).decode();
+            if d.is_invalid() || d.len() != n || d.mnemonic() != i.mnemonic() { return false }
+            // A shift by zero leaves undefined flags as they are.
+            c.undefined = c.undefined & !(if matches!(i.mnemonic(), Mnemonic::Shl | Mnemonic::Sal | Mnemonic::Shr | Mnemonic::Sar | Mnemonic::Shld | Mnemonic::Shrd)
+                { 0 } else { i.rflags_written() | i.rflags_cleared() | i.rflags_set() }) | i.rflags_undefined();
+            c.code.push(i);
+            true
+        };
+        let Some(mut i) = random(r, code) else { continue };
+        // Jumps skip nothing: they go to the next instruction, taken or not.
+        if i.is_jcc_short_or_near() { continue }
+        if matches!(m, Mnemonic::Div | Mnemonic::Idiv) {
+            let size = code.op_code().operand_size().max(8);
+            if i.op0_kind() == OpKind::Memory { continue }
+            let d = i.op0_register();
+            if d.full_register() == Register::RAX || d.full_register() == Register::RDX { continue }
+            let s = d.size();
+            let a = match s { 1 => Register::AL, 2 => Register::AX, 4 => Register::EAX, _ => Register::RAX };
+            let or = match s { 1 => Code::Or_rm8_imm8, 2 => Code::Or_rm16_imm8, 4 => Code::Or_rm32_imm8, _ => Code::Or_rm64_imm8 };
+            let shr = match s { 1 => Code::Shr_rm8_imm8, 2 => Code::Shr_rm16_imm8, 4 => Code::Shr_rm32_imm8, _ => Code::Shr_rm64_imm8 };
+            let _ = size;
+            push(&mut c, Instruction::with2(Code::Xor_rm32_r32, Register::EDX, Register::EDX).unwrap());
+            if s == 1 { push(&mut c, Instruction::with2(Code::Movzx_r32_rm8, Register::EAX, Register::AL).unwrap()); }
+            push(&mut c, Instruction::with2(or, d, 1).unwrap());
+            push(&mut c, Instruction::with2(shr, a, 1).unwrap());
+        }
+        if i.is_string_instruction() {
+            let lea = |d, off| Instruction::with2(Code::Lea_r64_m, d, MemoryOperand::with_base_displ(Register::R15, off)).unwrap();
+            push(&mut c, lea(Register::RSI, r.below(64) as i64));
+            push(&mut c, lea(Register::RDI, 64 + r.below(64) as i64));
+            push(&mut c, Instruction::with2(Code::Mov_r32_imm32, Register::ECX, r.below(8) as u32).unwrap());
+            match r.below(3) {
+                0 => {}
+                1 => i.set_has_rep_prefix(true),
+                _ if matches!(m, Mnemonic::Cmpsb | Mnemonic::Cmpsw | Mnemonic::Cmpsd | Mnemonic::Cmpsq | Mnemonic::Scasb | Mnemonic::Scasw | Mnemonic::Scasd | Mnemonic::Scasq) => i.set_has_repne_prefix(true),
+                _ => {}
+            }
+            // With a count of zero nothing changes, and undefined flags stay so.
+        }
+        // `lock` only with memory and where it is allowed.
+        if i.op_count() > 0 && i.op0_kind() == OpKind::Memory && code.op_code().can_use_lock_prefix() && r.below(3) == 0 { i.set_has_lock_prefix(true) }
+        if push(&mut c, i) { left -= 1 }
+    }
+    c
+}
+
+fn build(cases: &[Case], r: &mut Rng) -> (Vec<u8>, Vec<u8>) {
+    let mut list = Vec::new();
+    let mut data = Vec::new();
+    let at = |d: i64| MemoryOperand::with_base_displ(Register::R14, d);
+    for (n, c) in cases.iter().enumerate() {
+        let base = DATA_AT + (n * CASE) as u64;
+        for g in 0..16 {
+            let v = match g { 4 => base + BUF as u64 + 128, 13 => r.below(4) as u64 * 16, 14 => base, 15 => base + BUF as u64, _ => r.int() };
+            data.extend(v.to_le_bytes());
+        }
+        data.extend((r.next() & 0x8d5 | 0x202).to_le_bytes());
+        data.extend([0; 8]);
+        for _ in 0..16 { data.extend(r.vector().to_le_bytes()) }
+        for _ in 0..16 { data.extend(r.vector().to_le_bytes()) }
+
+        list.push(Instruction::with2(Code::Mov_r32_imm32, Register::R14D, base as u32).unwrap());
+        list.push(Instruction::with2(Code::Lea_r64_m, Register::RSP, at(128)).unwrap());
+        list.push(Instruction::with(Code::Popfq));
+        for x in 0..16u32 { list.push(Instruction::with2(Code::Movups_xmm_xmmm128, Register::XMM0 + x, at(144 + 16 * x as i64)).unwrap()) }
+        for g in 0..16u32 { if g != 14 { list.push(Instruction::with2(Code::Mov_r64_rm64, Register::RAX + g, at(8 * g as i64)).unwrap()) } }
+        list.extend(&c.code);
+        for g in 0..16u32 { list.push(Instruction::with2(Code::Mov_rm64_r64, at(8 * g as i64), Register::RAX + g).unwrap()) }
+        list.push(Instruction::with2(Code::Lea_r64_m, Register::RSP, at(136)).unwrap());
+        list.push(Instruction::with(Code::Pushfq));
+        for x in 0..16u32 { list.push(Instruction::with2(Code::Movups_xmmm128_xmm, at(144 + 16 * x as i64), Register::XMM0 + x).unwrap()) }
+    }
+    // write(1, data, len) until all is written, then exit(0).
+    let mov = |r, v: u32| Instruction::with2(Code::Mov_r32_imm32, r, v).unwrap();
+    list.extend([mov(Register::ESI, DATA_AT as u32), mov(Register::EDX, data.len() as u32), mov(Register::EDI, 1), mov(Register::EAX, 1),
+        Instruction::with(Code::Syscall), mov(Register::EDI, 0), mov(Register::EAX, 231), Instruction::with(Code::Syscall)]);
+    let mut enc = Encoder::new(64);
+    let mut ip = CODE_AT;
+    for i in &list { ip += enc.encode(i, ip).unwrap_or_else(|e| panic!("{i}: {e}")) as u64 }
+    let code = enc.take_buffer();
+
+    let mut elf = vec![0u8; 0x1000];
+    let mut put = |at: usize, b: &[u8]| elf[at..at + b.len()].copy_from_slice(b);
+    put(0, b"\x7fELF\x02\x01\x01");
+    for (at, v) in [(16, 2u16), (18, 62), (52, 64), (54, 56), (56, 2)] { put(at, &v.to_le_bytes()) }
+    put(20, &1u32.to_le_bytes());
+    put(24, &CODE_AT.to_le_bytes());
+    put(32, &64u64.to_le_bytes());
+    let data_off = 0x1000 + code.len().next_multiple_of(0x1000);
+    for (k, (flags, off, va, len)) in [(5u32, 0x1000, CODE_AT, code.len()), (6, data_off, DATA_AT, data.len())].into_iter().enumerate() {
+        let p = 64 + 56 * k;
+        put(p, &1u32.to_le_bytes());
+        put(p + 4, &flags.to_le_bytes());
+        for (j, v) in [off as u64, va, va, len as u64, len as u64, 0x1000].into_iter().enumerate() { put(p + 8 + 8 * j, &v.to_le_bytes()) }
+    }
+    elf.extend(&code);
+    elf.resize(data_off, 0);
+    elf.extend(&data);
+    (elf, data)
+}
+
+fn main() {
+    let mut list = false;
+    let (mut seed, mut count, mut len, mut only, mut engines, mut keep) = (1, 2000, 1, None, vec![], None);
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        let mut v = || args.next().unwrap_or_else(|| { eprintln!("{a} needs a value"); exit(2) });
+        match a.as_str() {
+            "--list" => list = true,
+            "--seed" => seed = v().parse().unwrap(),
+            "--cases" => count = v().parse().unwrap(),
+            "--len" => len = v().parse().unwrap(),
+            "--only" => only = Some(v()),
+            "--keep" => keep = Some(v()),
+            _ => engines.push(a),
+        }
+    }
+    let mut all: BTreeMap<Mnemonic, Vec<Code>> = BTreeMap::new();
+    for c in codes() { all.entry(c.mnemonic()).or_default().push(c) }
+    // Drop what `random` cannot build.
+    let mut r = Rng(0);
+    all.retain(|_, v| { v.retain(|c| !c.op_code().is_jcc_like() && (0..50).any(|_| random(&mut r, *c).is_some())); !v.is_empty() });
+    if list { for m in all.keys() { println!("{}", format!("{m:?}").to_lowercase()) } return }
+    let mut r = Rng(seed);
+    let cases: Vec<_> = (0..count).map(|_| case(&mut r, &all, &only, len)).collect();
+    let (elf, input) = build(&cases, &mut r);
+    let path = keep.clone().map(Into::into).unwrap_or(std::env::temp_dir().join(format!("seam-fuzz-{}", std::process::id())));
+    std::fs::write(&path, elf).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    println!("{} kinds of instructions, {count} cases of {len}, seed {seed}", all.len());
+
+    let outputs: Vec<_> = engines.iter().map(|e| {
+        let mut w = e.split_whitespace();
+        let o = Command::new(w.next().unwrap()).args(w).arg(&path).output().unwrap_or_else(|x| { eprintln!("{e}: {x}"); exit(2) });
+        if !o.status.success() || o.stdout.len() != input.len() {
+            println!("{e}: {} and {} of {} bytes\n{}", o.status, o.stdout.len(), input.len(), String::from_utf8_lossy(&o.stderr));
+            exit(1)
+        }
+        o.stdout
+    }).collect();
+    if keep.is_none() { let _ = std::fs::remove_file(&path); }
+
+    let mut wrong = 0;
+    for (k, o) in outputs.iter().enumerate().skip(1) {
+        let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+        for (n, c) in cases.iter().enumerate() {
+            let at = n * CASE..(n + 1) * CASE;
+            let (a, b, inp) = (&outputs[0][at.clone()], &o[at.clone()], &input[at]);
+            let mask = !c.undefined_bits() as u64;
+            let word = |s: &[u8], w: usize| u64::from_le_bytes(s[w * 8..w * 8 + 8].try_into().unwrap());
+            let diff: Vec<usize> = (0..CASE / 8).filter(|w| {
+                let m = if *w == 16 { mask & 0xcd5 } else { u64::MAX };
+                word(a, *w) & m != word(b, *w) & m
+            }).collect();
+            if diff.is_empty() { continue }
+            wrong += 1;
+            let key = c.code.iter().map(|i| format!("{:?}", i.mnemonic())).last().unwrap();
+            let seen = kinds.entry(key).or_default();
+            *seen += 1;
+            if *seen > 1 || kinds.len() > 12 { continue }
+            println!("\n{}: case {n}", engines[k]);
+            for i in &c.code { println!("    {i}") }
+            for w in diff.iter().take(4) {
+                let name = match w { 0..=15 => format!("{:?}", Register::RAX + *w as u32), 16 => "flags".into(), 18..=49 => format!("xmm{}.{}", (w - 18) / 2, w % 2), _ => format!("buf+{}", w * 8 - 400) };
+                println!("    {name}: before {:016x}, expected {:016x}, got {:016x}", word(inp, *w), word(a, *w), word(b, *w));
+            }
+        }
+        if !kinds.is_empty() { println!("\n{}: {:?}", engines[k], kinds) }
+    }
+    println!("{}", if wrong == 0 { "all the same".to_string() } else { format!("{wrong} differences") });
+    exit((wrong != 0) as i32)
+}
+
+impl Case {
+    fn undefined_bits(&self) -> u32 {
+        [(RflagsBits::CF, 1), (RflagsBits::PF, 4), (RflagsBits::AF, 0x10), (RflagsBits::ZF, 0x40), (RflagsBits::SF, 0x80), (RflagsBits::OF, 0x800)]
+            .iter().filter(|(f, _)| self.undefined & f != 0).fold(0, |r, (_, b)| r | b)
+    }
+}
+trait Jcc { fn is_jcc_like(&self) -> bool; }
+impl Jcc for OpCodeInfo {
+    fn is_jcc_like(&self) -> bool { (0..self.op_count()).any(|k| matches!(self.op_kind(k), OpCodeOperandKind::br64_1 | OpCodeOperandKind::br64_4 | OpCodeOperandKind::br16_1 | OpCodeOperandKind::br16_2 | OpCodeOperandKind::br32_1 | OpCodeOperandKind::br32_4 | OpCodeOperandKind::xbegin_2 | OpCodeOperandKind::xbegin_4)) }
+}
