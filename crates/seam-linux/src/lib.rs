@@ -2,9 +2,11 @@
 //! system calls. Guest addresses are host addresses.
 mod load;
 mod mem;
+mod signal;
 mod syscall;
 
 pub use load::load;
+pub use signal::{attach, deliver, die, fault};
 pub use syscall::{syscall, thread_ended, Flow};
 
 use std::path::{Path, PathBuf};

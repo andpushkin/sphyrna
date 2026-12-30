@@ -72,7 +72,7 @@ pub struct Tr {
     /// The flags are also in NZCV.
     pub saved: bool,
     exits: Vec<(Fix, Option<Fix>, u64)>,
-    bails: Vec<(Fix, u64)>,
+    bails: Vec<(Fix, u64, u64)>,
     atomics: Vec<(u32, u64)>,
     step: usize,
     exit: usize,
@@ -179,6 +179,9 @@ pub fn lookup(a: &mut Asm, call: bool, miss: usize, base: usize) {
     if let Some(f) = after { a.fix(f) }
 }
 
+/// The guest instruction that the code at `at` belongs to.
+fn pc_of(places: &[(u32, u64)], at: usize) -> u64 { places[places.partition_point(|(o, _)| *o as usize <= at) - 1].1 }
+
 pub fn translate(k: &mut Cache, base: usize, pc: u64, ordered: bool) -> (Vec<u32>, Block) {
     let (list, end) = collect(k, pc);
     let mut t = Tr { a: Asm::default(), base, ordered, live_in: 0, live_out: 0, flags: Flags::Saved, saved: true,
@@ -195,13 +198,19 @@ pub fn translate(k: &mut Cache, base: usize, pc: u64, ordered: bool) -> (Vec<u32
     if let End::Jump(to) = end {
         t.live_in = list.last().unwrap().live_out;
         t.save_flags(t.live_in);
+        if to <= list.last().unwrap().i.ip() { t.poll(to) }
         t.go(to)
     }
     // Rarely used code comes after the block.
     let mut exits = Vec::new();
     for (site, cond, to) in std::mem::take(&mut t.exits) {
         // A condition leads to a jump, which leads to the dispatcher until it is linked.
-        let site = if let Some(c) = cond { t.a.fix(c); t.a.b() } else { site };
+        let back = cond.is_some() && to <= pc_of(&places, site.0);
+        // A way back goes through the poll each time, so its condition is never linked directly.
+        let (site, cond) = if let Some(c) = cond {
+            t.a.fix(c);
+            if back { t.poll(to); (t.a.b(), None) } else { (t.a.b(), Some(c)) }
+        } else { (site, None) };
         t.a.fix(site);
         let f = t.a.adr(1);
         t.a.fix_to(f, site.0);
@@ -210,9 +219,9 @@ pub fn translate(k: &mut Cache, base: usize, pc: u64, ordered: bool) -> (Vec<u32
         t.b_abs(t.exit);
         exits.push((site.0, cond.map(|c| c.0), to));
     }
-    for (f, at) in std::mem::take(&mut t.bails) {
+    for (f, at, why) in std::mem::take(&mut t.bails) {
         t.a.fix(f);
-        t.leave(at, 1);
+        t.leave(at, why);
     }
     let mut atomics = Vec::new();
     for (site, at) in std::mem::take(&mut t.atomics) {
@@ -234,6 +243,12 @@ impl Tr {
         self.a.imm(1, why);
         self.a.imm(2, 0);
         self.b_abs(self.exit);
+    }
+    /// Every loop goes back somewhere: look there whether a signal waits.
+    fn poll(&mut self, to: u64) {
+        self.a.mem_i(true, 2, 1, CPU, crate::PENDING);
+        let f = self.a.cbnz(false, 1);
+        self.bails.push((f, to, 0));
     }
     fn go(&mut self, to: u64) { let f = self.a.b(); self.exits.push((f, None, to)) }
 
@@ -306,7 +321,7 @@ impl Tr {
 
     // Ways out.
     /// Leave if the condition holds, to interpret this instruction. Flags must be saved.
-    pub fn bail(&mut self, f: Fix, pc: u64) { self.bails.push((f, pc)) }
+    pub fn bail(&mut self, f: Fix, pc: u64) { self.bails.push((f, pc, 1)) }
 
     /// Before an atomic instruction, which must come before any change of the guest's state.
     pub fn atomic_next(&mut self, pc: u64) {

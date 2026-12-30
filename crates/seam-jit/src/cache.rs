@@ -5,7 +5,7 @@ use seam_x86::iced_x86::{Decoder, DecoderOptions};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Jumps reach 128 MiB, so the cache is not larger.
-const SIZE: usize = 128 << 20;
+pub const SIZE: usize = 128 << 20;
 
 pub struct Cache {
     // The same memory twice: written through one address, run through the other.
@@ -13,6 +13,7 @@ pub struct Cache {
     rx: u64,
     /// In instructions, as are all positions here.
     used: usize,
+    enter_step: usize,
     pub(crate) exit: usize,
     pub(crate) step: usize,
     pub(crate) ret_miss: usize,
@@ -54,8 +55,9 @@ impl Cache {
             libc::close(fd);
             r
         };
-        let mut c = Cache { rw: rw as _, rx: rx as u64, used: 0, exit: 0, step: 0, ret_miss: 0, live: HashMap::new(),
+        let mut c = Cache { rw: rw as _, rx: rx as u64, used: 0, enter_step: 0, exit: 0, step: 0, ret_miss: 0, live: HashMap::new(),
             by_place: BTreeMap::new(), pages: BTreeMap::new(), readable: HashSet::new(), links: 0 };
+        RX.store(rx as u64, Relaxed);
         let mut a = Asm::default();
         runtime(&mut a, &mut c);
         c.write(&a.code);
@@ -87,8 +89,11 @@ impl Cache {
         self.sync(0, self.used);
     }
 
+    /// Interpret one instruction in a way that a fault can leave.
+    pub fn enter_step(&self) -> extern "C" fn(&mut Cpu, &Instruction) { unsafe { std::mem::transmute(self.addr(self.enter_step)) } }
+    pub fn rx_exit(&self) -> u64 { self.addr(self.exit) }
+
     pub fn enter(&self) -> extern "C" fn(&mut Cpu, u64) { unsafe { std::mem::transmute(self.rx) } }
-    pub fn contains(&self, pc: u64) -> bool { pc >= self.rx && pc < self.rx + self.used as u64 * 4 }
     fn addr(&self, at: usize) -> u64 { self.rx + at as u64 * 4 }
 
     fn write(&mut self, code: &[u32]) -> usize {
@@ -182,7 +187,15 @@ impl Cache {
             Some(pc)
         } else if w & 0x3fff_fc00 == 0x089f_fc00 {
             self.patch(at - 1, 0xd503_3bbf);
+            // Another thread can be between the two: past the old `nop`, and about to do a store that
+            // no longer orders itself. This is a barrier in all of them.
+            barrier_everywhere();
             self.patch(at, 0x3900_0000 | size << 30 | regs);
+            Some(pc - 4)
+        } else if w & 0x3fff_fc00 == 0x3940_0000 {
+            // Another thread came here first and has done it.
+            Some(pc)
+        } else if w & 0x3fff_fc00 == 0x3900_0000 && self.read(at - 1) == 0xd503_3bbf {
             Some(pc - 4)
         } else {
             // No other instruction can do an atomic operation there: interpret it.
@@ -210,6 +223,16 @@ impl Cache {
     }
 }
 
+fn barrier_everywhere() {
+    const EXPEDITED: i32 = 1 << 3;
+    const REGISTER: i32 = 1 << 4;
+    static KNOWN: std::sync::Once = std::sync::Once::new();
+    unsafe {
+        KNOWN.call_once(|| { libc::syscall(libc::SYS_membarrier, REGISTER, 0, 0); });
+        if libc::syscall(libc::SYS_membarrier, EXPEDITED, 0, 0) != 0 { libc::syscall(libc::SYS_membarrier, 1, 0, 0); }
+    }
+}
+
 /// The code around all blocks.
 fn runtime(a: &mut Asm, c: &mut Cache) {
     use block::{gpr, AF, CPU, LUT, NZCV, PF, RAS};
@@ -224,11 +247,14 @@ fn runtime(a: &mut Asm, c: &mut Cache) {
         a.mem_i(load, 3, RAS, CPU, jit(SHADOW) as i64);
         if load { a.mem_i(true, 3, LUT, CPU, jit(LOOKUP) as i64); }
     };
+    let begin = |a: &mut Asm| {
+        a.pair(false, 3, 29, 30, SP, -96);
+        a.mov_sp(29, SP);
+        for k in 0..5 { a.pair(false, 2, 19 + 2 * k, 20 + 2 * k, SP, 16 + 16 * k as i32) }
+        a.mov(true, CPU, 0);
+    };
     // enter(cpu, host)
-    a.pair(false, 3, 29, 30, SP, -96);
-    a.mov_sp(29, SP);
-    for k in 0..5 { a.pair(false, 2, 19 + 2 * k, 20 + 2 * k, SP, 16 + 16 * k as i32) }
-    a.mov(true, CPU, 0);
+    begin(a);
     a.mov(true, 30, 1);
     state(a, true);
     a.br(30);
@@ -240,6 +266,7 @@ fn runtime(a: &mut Asm, c: &mut Cache) {
     a.mem_i(false, 3, 2, CPU, jit(COND) as i64);
     state(a, false);
     let leave = a.here();
+    LEAVE.store(c.rx + leave as u64 * 4, Relaxed);
     for k in 0..5 { a.pair(true, 2, 19 + 2 * k, 20 + 2 * k, SP, 16 + 16 * k as i32) }
     a.pair(true, 1, 29, 30, SP, 96);
     a.ret(30);
@@ -251,12 +278,22 @@ fn runtime(a: &mut Asm, c: &mut Cache) {
     state(a, false);
     a.mov(true, 0, CPU);
     a.mem_i(true, 3, 2, CPU, jit(STEP) as i64);
+    a.mov_sp(3, SP);
+    a.mem_i(false, 3, 3, CPU, jit(STACK) as i64);
     a.blr(2);
     let bad = a.cbnz(true, 0);
     state(a, true);
     a.mem_i(true, 3, 30, CPU, jit(RETURN) as i64);
     a.ret(30);
     a.fix(bad);
+    a.b_to(leave);
+
+    c.enter_step = a.here();
+    begin(a);
+    a.mem_i(true, 3, 2, CPU, jit(STEP) as i64);
+    a.mov_sp(3, SP);
+    a.mem_i(false, 3, 3, CPU, jit(STACK) as i64);
+    a.blr(2);
     a.b_to(leave);
 
     // A return to an address (x0) that no call expected.

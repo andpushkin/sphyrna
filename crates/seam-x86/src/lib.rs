@@ -37,13 +37,15 @@ pub struct Cpu {
     pub jit: [u64; 8],
     pub xmm: [u128; 16],
     pub mxcsr: u32,
+    /// Set from outside when translated code should come back soon.
+    pub pending: u64,
     pub fpu: Fpu,
 }
 
 impl Default for Cpu {
     fn default() -> Self {
         Cpu { gpr: [0; 16], rip: 0, nzcv: 0, pf: 1, af: 0, fs: 0, gs: 0, df: 0, ordered: 0,
-              jit: [0; 8], xmm: [0; 16], mxcsr: 0x1f80, fpu: Fpu::default() }
+              jit: [0; 8], xmm: [0; 16], mxcsr: 0x1f80, pending: 0, fpu: Fpu::default() }
     }
 }
 
@@ -87,6 +89,7 @@ mod tests {
         assert_eq!(offset_of!(Cpu, fs), 160);
         assert_eq!(offset_of!(Cpu, jit), 192);
         assert_eq!(offset_of!(Cpu, xmm), 256);
+        assert_eq!(offset_of!(Cpu, pending), 520);
     }
 
     #[test]

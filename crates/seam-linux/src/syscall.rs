@@ -1,7 +1,7 @@
 //! x86-64 Linux system calls. Most have the same arguments on arm64 under
 //! another number. The rest differ in flags, structures or argument order.
-use crate::mem::{errno, map, up, PAGE};
-use crate::{host_path, process};
+use crate::mem::{errno, map, up};
+use crate::{host_path, process, signal};
 use libc::*;
 use seam_x86::Cpu;
 use std::cell::Cell;
@@ -174,6 +174,20 @@ fn execve(p: u64, argv: u64, envp: u64) -> i64 {
     -(errno() as i64)
 }
 
+fn six(a: &[u64]) -> [u64; 6] {
+    let mut r = [0; 6];
+    r[..a.len()].copy_from_slice(a);
+    r
+}
+/// What can be an argument of a system call.
+trait Arg { fn arg(self) -> u64; }
+impl Arg for u64 { fn arg(self) -> u64 { self } }
+impl Arg for i64 { fn arg(self) -> u64 { self as u64 } }
+impl Arg for i32 { fn arg(self) -> u64 { self as i64 as u64 } }
+impl Arg for usize { fn arg(self) -> u64 { self as u64 } }
+impl<T> Arg for *const T { fn arg(self) -> u64 { self as u64 } }
+impl<T> Arg for *mut T { fn arg(self) -> u64 { self as u64 } }
+
 fn name(n: u64) -> String { format!("system call {n}") }
 
 /// Do the system call in `c`, whose `rip` is already after it.
@@ -182,11 +196,9 @@ pub fn syscall(c: &mut Cpu) -> Flow {
     let [a, b, d, e, f, g] = [c.gpr[7], c.gpr[6], c.gpr[2], c.gpr[10], c.gpr[8], c.gpr[9]];
     let mut flow = Flow::Next;
     // SAFETY: the guest has the rights of this process; see section 8 of the design.
+    // One expression, so that a path made for an argument lives until the call is over.
     macro_rules! host {
-        ($nr:expr $(, $x:expr)*) => {{
-            let r = unsafe { libc::syscall($nr $(, $x)*) };
-            if r == -1 { -(errno() as i64) } else { r as i64 }
-        }};
+        ($nr:expr $(, $x:expr)*) => { signal::svc($nr, six(&[$(Arg::arg($x)),*])) };
     }
     const CWD: i64 = AT_FDCWD as i64;
     let r: i64 = match n {
@@ -224,12 +236,9 @@ pub fn syscall(c: &mut Cpu) -> Flow {
         }
         11 => { flow = Flow::CodeChanged(a, up(b)); host!(SYS_munmap, a, b) }
         12 => brk(a) as i64,
-        // Signals are recorded nowhere yet: handlers are never called.
-        13 => {
-            if d != 0 { unsafe { std::ptr::write_bytes(d as *mut u8, 0, 32) } }
-            0
-        }
-        14 => host!(SYS_rt_sigprocmask, a, b, d, e),
+        13 => signal::sigaction(a, b, d),
+        14 => signal::sigprocmask(a, b, d),
+        15 => { signal::sigreturn(c); return Flow::Next }
         16 => host!(SYS_ioctl, a, b, d),
         17 => host!(SYS_pread64, a, b, d, e),
         18 => host!(SYS_pwrite64, a, b, d, e),
@@ -360,7 +369,7 @@ pub fn syscall(c: &mut Cpu) -> Flow {
         127 => host!(SYS_rt_sigpending, a, b),
         128 => host!(SYS_rt_sigtimedwait, a, b, d, e),
         130 => host!(SYS_rt_sigsuspend, a, b),
-        131 => 0,
+        131 => signal::sigaltstack(c, a, b),
         137 => host!(SYS_statfs, path(a).as_ptr(), b),
         138 => host!(SYS_fstatfs, a, b),
         140 => host!(SYS_getpriority, a, b),
@@ -421,7 +430,10 @@ pub fn syscall(c: &mut Cpu) -> Flow {
         270 => host!(SYS_pselect6, a, b, d, e, f, g),
         271 => host!(SYS_ppoll, a, b, d, e, f),
         273 => 0,
-        280 => host!(SYS_utimensat, a as i32 as i64, if b == 0 { std::ptr::null() } else { path(b).into_raw() as *const _ }, d, e),
+        280 => {
+            let p = path(b);
+            host!(SYS_utimensat, a as i32 as i64, if b == 0 { std::ptr::null() } else { p.as_ptr() }, d, e)
+        }
         284 => host!(SYS_eventfd2, a, 0),
         285 => host!(SYS_fallocate, a, b, d, e),
         288 => host!(SYS_accept4, a, b, d, e),
@@ -445,7 +457,7 @@ pub fn syscall(c: &mut Cpu) -> Flow {
             -(ENOSYS as i64)
         }
     };
-    let _ = PAGE;
     c.gpr[0] = r as u64;
+    if c.pending != 0 { signal::deliver(c, (r == -(EINTR as i64)).then_some(n)) }
     flow
 }
