@@ -1,0 +1,241 @@
+use crate::block::{self, Block, N_GPR};
+use crate::*;
+use seam_a64::Asm;
+use seam_x86::iced_x86::{Decoder, DecoderOptions};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Jumps reach 128 MiB, so the cache is not larger.
+const SIZE: usize = 128 << 20;
+
+pub struct Cache {
+    // The same memory twice: written through one address, run through the other.
+    rw: *mut u32,
+    rx: u64,
+    /// In instructions, as are all positions here.
+    used: usize,
+    pub(crate) exit: usize,
+    pub(crate) step: usize,
+    pub(crate) ret_miss: usize,
+    live: HashMap<u64, usize>,
+    by_place: BTreeMap<usize, Block>,
+    /// Guest pages with translated code, and the blocks there.
+    pages: BTreeMap<u64, Vec<usize>>,
+    readable: HashSet<u64>,
+    links: usize,
+}
+// SAFETY: the pointers are to the cache's own mapping, used under its lock.
+unsafe impl Send for Cache {}
+
+/// The bytes at `pc` that can be read, up to 15.
+pub fn decode(pc: u64) -> Instruction {
+    let here = 4096 - (pc & 4095) as usize;
+    let mut buf = [0u8; 15];
+    let n = if here >= 15 || page_readable(pc + here as u64) { 15 } else { here };
+    unsafe { std::ptr::copy_nonoverlapping(pc as *const u8, buf.as_mut_ptr(), n) }
+    Decoder::with_ip(64, &buf[..n], pc, DecoderOptions::NONE).decode()
+}
+
+/// Asks the kernel, so that a wild address is no fault.
+pub fn page_readable(a: u64) -> bool {
+    let mut b = 0u8;
+    let to = libc::iovec { iov_base: &mut b as *mut u8 as _, iov_len: 1 };
+    let from = libc::iovec { iov_base: a as _, iov_len: 1 };
+    unsafe { libc::process_vm_readv(libc::getpid(), &to, 1, &from, 1, 0) == 1 }
+}
+
+impl Cache {
+    pub fn new() -> Self {
+        let (rw, rx) = unsafe {
+            let fd = libc::memfd_create(c"seam-code".as_ptr(), libc::MFD_CLOEXEC);
+            assert!(fd >= 0 && libc::ftruncate(fd, SIZE as i64) == 0, "no memory for the code cache");
+            let map = |p| libc::mmap(std::ptr::null_mut(), SIZE, p, libc::MAP_SHARED, fd, 0);
+            let r = (map(libc::PROT_READ | libc::PROT_WRITE), map(libc::PROT_READ | libc::PROT_EXEC));
+            assert!(r.0 != libc::MAP_FAILED && r.1 != libc::MAP_FAILED, "cannot map the code cache");
+            libc::close(fd);
+            r
+        };
+        let mut c = Cache { rw: rw as _, rx: rx as u64, used: 0, exit: 0, step: 0, ret_miss: 0, live: HashMap::new(),
+            by_place: BTreeMap::new(), pages: BTreeMap::new(), readable: HashSet::new(), links: 0 };
+        let mut a = Asm::default();
+        runtime(&mut a, &mut c);
+        c.write(&a.code);
+        c
+    }
+
+    pub fn enter(&self) -> extern "C" fn(&mut Cpu, u64) { unsafe { std::mem::transmute(self.rx) } }
+    pub fn contains(&self, pc: u64) -> bool { pc >= self.rx && pc < self.rx + self.used as u64 * 4 }
+    fn addr(&self, at: usize) -> u64 { self.rx + at as u64 * 4 }
+
+    fn write(&mut self, code: &[u32]) -> usize {
+        let at = self.used;
+        assert!(at + code.len() <= SIZE / 4, "the code cache is full");
+        unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), self.rw.add(at), code.len()) }
+        self.used += code.len();
+        self.sync(at, code.len());
+        at
+    }
+    /// Make written instructions visible to the instruction fetch of all cores.
+    fn sync(&self, at: usize, n: usize) {
+        unsafe {
+            let (w, x) = (self.rw.add(at) as u64, self.addr(at));
+            let len = n as u64 * 4;
+            use std::arch::asm;
+            let mut a = w & !15;
+            while a < w + len { asm!("dc cvau, {a}", a = in(reg) a); a += 16 }
+            asm!("dsb ish");
+            let mut a = x & !15;
+            while a < x + len { asm!("ic ivau, {a}", a = in(reg) a); a += 16 }
+            asm!("dsb ish", "isb");
+        }
+    }
+    fn patch(&self, at: usize, v: u32) {
+        unsafe { (*(self.rw.add(at) as *const std::sync::atomic::AtomicU32)).store(v, std::sync::atomic::Ordering::Release) }
+        self.sync(at, 1);
+    }
+    fn read(&self, at: usize) -> u32 { unsafe { self.rw.add(at).read() } }
+
+    /// Can code be decoded there without a fault?
+    pub fn can_read(&mut self, pc: u64) -> bool {
+        let p = pc >> 12;
+        self.readable.contains(&p) || page_readable(pc) && self.readable.insert(p)
+    }
+
+    pub fn find(&mut self, pc: u64, ordered: bool) -> u64 {
+        if let Some(at) = self.live.get(&pc) { return self.addr(*at) }
+        let (code, mut b) = block::translate(self, self.used, pc, ordered);
+        let at = self.write(&code);
+        b.len = code.len();
+        self.live.insert(pc, at);
+        for p in &b.pages { self.pages.entry(*p).or_default().push(at) }
+        for (site, cond, to) in std::mem::take(&mut b.exits) {
+            if let Some(t) = self.live.get(&to) { self.link(self.addr(at + site), cond.map_or(0, |c| self.addr(at + c)), self.addr(*t)) }
+        }
+        self.by_place.insert(at, b);
+        self.addr(at)
+    }
+
+    /// Let the jump at `site` go to `host` directly.
+    pub fn link(&mut self, site: u64, cond: u64, host: u64) {
+        self.links += 1;
+        let at = ((site - self.rx) / 4) as usize;
+        let d = (host as i64 - site as i64) / 4;
+        self.patch(at, self.read(at) & 0xfc00_0000 | d as u32 & 0x03ff_ffff);
+        if cond != 0 {
+            let d = (host as i64 - cond as i64) / 4;
+            if d.abs() < 1 << 18 {
+                let at = ((cond - self.rx) / 4) as usize;
+                self.patch(at, self.read(at) & !(0x7ffff << 5) | (d as u32 & 0x7ffff) << 5);
+            }
+        }
+    }
+
+    pub fn invalidate(&mut self, from: u64, len: u64) {
+        let (first, last) = (from >> 12, from.saturating_add(len - (len != 0) as u64) >> 12);
+        if len > 1 << 32 { self.readable.clear() } else { for p in first..=last { self.readable.remove(&p); } }
+        let hit: Vec<u64> = self.pages.range(first..=last).map(|(p, _)| *p).collect();
+        for p in hit {
+            for at in self.pages.remove(&p).unwrap() {
+                let b = &self.by_place[&at];
+                if self.live.get(&b.pc) == Some(&at) {
+                    let d = b.again as i64;
+                    self.live.remove(&b.pc);
+                    self.patch(at, 0x1400_0000 | d as u32 & 0x03ff_ffff);
+                }
+            }
+        }
+    }
+
+    /// The access at host address `pc` was not aligned, which `ldapr` and `stlr` do not allow.
+    /// Change it to a plain one with a fence, for good. Gives the address to go on at.
+    pub fn fence_unaligned(&mut self, pc: u64) -> Option<u64> {
+        let at = ((pc - self.rx) / 4) as usize;
+        let w = self.read(at);
+        let (size, regs) = (w >> 30, w & 0x3ff);
+        if w & 0x3fff_fc00 == 0x38bf_c000 {
+            self.patch(at + 1, 0xd503_39bf);
+            self.patch(at, 0x3940_0000 | size << 30 | regs);
+            Some(pc)
+        } else if w & 0x3fff_fc00 == 0x089f_fc00 {
+            self.patch(at - 1, 0xd503_3bbf);
+            self.patch(at, 0x3900_0000 | size << 30 | regs);
+            Some(pc - 4)
+        } else {
+            // No other instruction can do an atomic operation there: interpret it.
+            let (start, b) = self.by_place.range(..=at).next_back()?;
+            b.atomics.iter().find(|(s, _)| *s as usize == at - start).map(|(_, to)| self.addr(start + *to as usize))
+        }
+    }
+
+    pub fn guest_pc(&self, host: u64) -> Option<u64> {
+        let at = ((host - self.rx) / 4) as usize;
+        let (start, b) = self.by_place.range(..=at).next_back()?;
+        let off = (at - start) as u32;
+        let k = b.places.partition_point(|(o, _)| *o <= off);
+        k.checked_sub(1).map(|k| b.places[k].1)
+    }
+
+    pub fn stats(&self) -> String {
+        let guest: usize = self.by_place.values().map(|b| b.places.len()).sum();
+        let mut left: HashMap<&str, usize> = HashMap::new();
+        for b in self.by_place.values() { for n in &b.interpreted { *left.entry(n).or_default() += 1 } }
+        let mut left: Vec<_> = left.into_iter().collect();
+        left.sort_by_key(|x| std::cmp::Reverse(x.1));
+        left.truncate(30);
+        format!("{} blocks, {guest} instructions to {}, {} jumps linked, interpreted: {left:?}", self.by_place.len(), self.used, self.links)
+    }
+}
+
+/// The code around all blocks.
+fn runtime(a: &mut Asm, c: &mut Cache) {
+    use block::{gpr, AF, CPU, LUT, NZCV, PF, RAS};
+    use seam_a64::SP;
+    let jit = |k: usize| 192 + 8 * k as i32;
+    let state = |a: &mut Asm, load: bool| {
+        for k in (0..N_GPR).step_by(2) { a.pair(load, 2, gpr(k), gpr(k + 1), CPU, 8 * k as i32) }
+        a.pair(load, 2, NZCV, PF, CPU, 136);
+        a.mem_i(load, 3, AF, CPU, 152);
+        a.add_i(true, 4, CPU, 256);
+        for k in (0..16).step_by(2) { a.vpair(load, 2, 16 + k, 17 + k, 4, 16 * k as i32) }
+        a.mem_i(load, 3, RAS, CPU, jit(SHADOW) as i64);
+        if load { a.mem_i(true, 3, LUT, CPU, jit(LOOKUP) as i64); }
+    };
+    // enter(cpu, host)
+    a.pair(false, 3, 29, 30, SP, -96);
+    a.mov_sp(29, SP);
+    for k in 0..5 { a.pair(false, 2, 19 + 2 * k, 20 + 2 * k, SP, 16 + 16 * k as i32) }
+    a.mov(true, CPU, 0);
+    a.mov(true, 30, 1);
+    state(a, true);
+    a.br(30);
+
+    // x0: guest address to go on at, x1: why, x2: the conditional jump.
+    c.exit = a.here();
+    a.mem_i(false, 3, 0, CPU, 128);
+    a.pair(false, 2, 1, RAS, CPU, jit(WHY)); // RETURN is free here
+    a.mem_i(false, 3, 2, CPU, jit(COND) as i64);
+    state(a, false);
+    let leave = a.here();
+    for k in 0..5 { a.pair(true, 2, 19 + 2 * k, 20 + 2 * k, SP, 16 + 16 * k as i32) }
+    a.pair(true, 1, 29, 30, SP, 96);
+    a.ret(30);
+
+    // Interpret the instruction at x0 (a pointer to it decoded), then return to x30.
+    c.step = a.here();
+    a.mem_i(false, 3, 30, CPU, jit(RETURN) as i64);
+    a.mov(true, 1, 0);
+    state(a, false);
+    a.mov(true, 0, CPU);
+    a.mem_i(true, 3, 2, CPU, jit(STEP) as i64);
+    a.blr(2);
+    let bad = a.cbnz(true, 0);
+    state(a, true);
+    a.mem_i(true, 3, 30, CPU, jit(RETURN) as i64);
+    a.ret(30);
+    a.fix(bad);
+    a.b_to(leave);
+
+    // A return to an address (x0) that no call expected.
+    c.ret_miss = a.here();
+    a.mem_i(true, 3, RAS, CPU, jit(SHADOW_TOP) as i64);
+    block::lookup(a, false, c.exit, 0);
+}

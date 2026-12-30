@@ -3,6 +3,9 @@ use seam_x86::iced_x86::{Decoder, DecoderOptions};
 use seam_x86::{Cpu, Trap};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+static INTERP: AtomicBool = AtomicBool::new(false);
 
 const USAGE: &str = "usage: seam [--interp] [--sysroot DIR] [--argv0 NAME] [--] PROGRAM [ARGUMENTS]";
 
@@ -11,7 +14,7 @@ fn main() {
     let (mut interp, mut sysroot, mut argv0, mut program) = (false, None::<PathBuf>, None, None);
     while let Some(a) = args.next() {
         match a.to_str() {
-            Some("--interp") => interp = true,
+            Some("--interp") => { interp = true; INTERP.store(true, Relaxed) }
             Some("--sysroot") => sysroot = args.next().map(Into::into),
             Some("--argv0") => argv0 = args.next(),
             Some("--") => { program = args.next(); break }
@@ -55,6 +58,25 @@ fn spawn(mut cpu: Cpu, clear_tid: u64) -> i32 {
 
 /// Run until the thread ends.
 fn run(c: &mut Cpu) {
+    if INTERP.load(Relaxed) { return interpret(c) }
+    let mut t = seam_jit::Thread::new();
+    loop {
+        match t.run(c) {
+            Trap::Syscall => match seam_linux::syscall(c) {
+                Flow::Next => {}
+                Flow::ThreadExit => return,
+                Flow::Exit(n) => {
+                    if std::env::var_os("SEAM_STATS").is_some() { eprintln!("seam: {}", seam_jit::stats()) }
+                    unsafe { libc::_exit(n) }
+                }
+                Flow::CodeChanged(at, len) => seam_jit::changed(at, len),
+            },
+            t => fail(&format!("{t:?} at {:#x}", c.rip)),
+        }
+    }
+}
+
+fn interpret(c: &mut Cpu) {
     let mut decoded = HashMap::new();
     loop {
         let i = *decoded.entry(c.rip).or_insert_with(|| {

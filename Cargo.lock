@@ -28,6 +28,7 @@ name = "seam"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "seam-jit",
  "seam-linux",
  "seam-x86",
 ]
@@ -46,6 +47,12 @@ dependencies = [
 [[package]]
 name = "seam-jit"
 version = "0.0.0"
+dependencies = [
+ "iced-x86",
+ "libc",
+ "seam-a64",
+ "seam-x86",
+]
 
 [[package]]
 name = "seam-linux"

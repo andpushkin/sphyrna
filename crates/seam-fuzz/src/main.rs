@@ -163,6 +163,13 @@ fn random(r: &mut Rng, code: Code) -> Option<Instruction> {
     Some(i)
 }
 
+/// The same, but for the sign and payload of NaNs.
+fn nans(a: u64, b: u64) -> bool {
+    let n = |v: u32| f32::from_bits(v).is_nan();
+    let half = |s: u32| { let (a, b) = ((a >> s) as u32, (b >> s) as u32); a == b || n(a) && n(b) };
+    f64::from_bits(a).is_nan() && f64::from_bits(b).is_nan() || half(0) && half(32)
+}
+
 struct Case { code: Vec<Instruction>, undefined: u32 }
 
 fn case(r: &mut Rng, all: &BTreeMap<Mnemonic, Vec<Code>>, only: &Option<String>, len: usize) -> Case {
@@ -185,7 +192,8 @@ fn case(r: &mut Rng, all: &BTreeMap<Mnemonic, Vec<Code>>, only: &Option<String>,
             let d = Decoder::with_ip(64, &b, CODE_AT, 0).decode();
             if d.is_invalid() || d.len() != n || d.mnemonic() != i.mnemonic() { return false }
             // A shift by zero leaves undefined flags as they are.
-            c.undefined = c.undefined & !(if matches!(i.mnemonic(), Mnemonic::Shl | Mnemonic::Sal | Mnemonic::Shr | Mnemonic::Sar | Mnemonic::Shld | Mnemonic::Shrd)
+            c.undefined = c.undefined & !(if matches!(i.mnemonic(), Mnemonic::Shl | Mnemonic::Sal | Mnemonic::Shr | Mnemonic::Sar | Mnemonic::Shld | Mnemonic::Shrd
+                | Mnemonic::Rol | Mnemonic::Ror | Mnemonic::Rcl | Mnemonic::Rcr)
                 { 0 } else { i.rflags_written() | i.rflags_cleared() | i.rflags_set() }) | i.rflags_undefined();
             c.code.push(i);
             true
@@ -284,12 +292,13 @@ fn build(cases: &[Case], r: &mut Rng) -> (Vec<u8>, Vec<u8>) {
 }
 
 fn main() {
-    let mut list = false;
+    let (mut list, mut any_nan) = (false, false);
     let (mut seed, mut count, mut len, mut only, mut engines, mut keep) = (1, 2000, 1, None, vec![], None);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next().unwrap_or_else(|| { eprintln!("{a} needs a value"); exit(2) });
         match a.as_str() {
+            "--any-nan" => any_nan = true,
             "--list" => list = true,
             "--seed" => seed = v().parse().unwrap(),
             "--cases" => count = v().parse().unwrap(),
@@ -304,6 +313,13 @@ fn main() {
     // Drop what `random` cannot build.
     let mut r = Rng(0);
     all.retain(|_, v| { v.retain(|c| !c.op_code().is_jcc_like() && (0..50).any(|_| random(&mut r, *c).is_some())); !v.is_empty() });
+    // One NaN of the other sign would show up in everything that follows.
+    if any_nan && len > 1 {
+        all.retain(|m, _| {
+            let n = format!("{m:?}").to_lowercase();
+            !(["ss", "sd", "ps", "pd"].iter().any(|e| n.ends_with(e)) && ["add", "sub", "mul", "div", "sqrt", "cvt"].iter().any(|b| n.starts_with(b)))
+        });
+    }
     if list { for m in all.keys() { println!("{}", format!("{m:?}").to_lowercase()) } return }
     let mut r = Rng(seed);
     let cases: Vec<_> = (0..count).map(|_| case(&mut r, &all, &only, len)).collect();
@@ -335,7 +351,7 @@ fn main() {
             let word = |s: &[u8], w: usize| u64::from_le_bytes(s[w * 8..w * 8 + 8].try_into().unwrap());
             let diff: Vec<usize> = (0..CASE / 8).filter(|w| {
                 let m = if *w == 16 { mask & 0xcd5 } else { u64::MAX };
-                word(a, *w) & m != word(b, *w) & m
+                word(a, *w) & m != word(b, *w) & m && !(any_nan && *w >= 18 && nans(word(a, *w), word(b, *w)))
             }).collect();
             if diff.is_empty() { continue }
             wrong += 1;
