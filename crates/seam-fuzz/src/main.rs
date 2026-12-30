@@ -38,7 +38,7 @@ impl Rng {
     fn vector(&mut self) -> u128 {
         const F: [f64; 14] = [0.0, -0.0, 1.0, -1.5, 3.25, 1e10, -1e20, 2147483647.0, 2147483648.0, -2147483648.5, 0.5, 2.5,
             f64::INFINITY, f64::NEG_INFINITY];
-        let mut d = |r: &mut Rng| match r.below(8) {
+        let d = |r: &mut Rng| match r.below(8) {
             0 => 0x7ff8_0000_0000_0001,
             1 => (r.next() as i32 as f64 / 64.0).to_bits(),
             _ => r.pick(&F).to_bits(),

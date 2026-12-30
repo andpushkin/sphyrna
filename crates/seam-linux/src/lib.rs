@@ -21,6 +21,8 @@ pub struct Process {
     /// How to start this program again, for `execve` of another x86-64 program.
     pub again: Vec<String>,
     pub fork: fn() -> i32,
+    /// Lift the write protection of translated code. Says if there was any.
+    pub unguard: fn() -> bool,
     /// Starts a thread of the guest and gives back its id.
     pub spawn: fn(seam_x86::Cpu, clear_tid: u64) -> i32,
 }

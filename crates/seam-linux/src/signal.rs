@@ -38,7 +38,11 @@ thread_local! {
 }
 
 /// Tell the signal handler where this thread's state is.
-pub fn attach(c: &mut Cpu) { CPU.set(c) }
+pub fn attach(c: &mut Cpu) {
+    CPU.set(c);
+    // One can have come while the thread started.
+    if CAME.with(|p| p.load(SeqCst)) != 0 { c.pending = 1 }
+}
 
 // A signal that comes after the last look at `pending` and before the kernel is
 // entered must still end the call. The handler sees that from the address.
@@ -68,7 +72,10 @@ pub(crate) fn svc(nr: i64, args: [u64; 6]) -> i64 {
     static NEVER: u64 = 0;
     let c = CPU.get();
     let p = if c.is_null() { &NEVER as *const u64 } else { unsafe { &raw const (*c).pending } };
-    unsafe { seam_svc(&args, nr, p) }
+    let r = unsafe { seam_svc(&args, nr, p) };
+    // The kernel does not write to a page that is protected because code there is translated.
+    if r == -(libc::EFAULT as i64) && (crate::process().unguard)() { return unsafe { seam_svc(&args, nr, p) } }
+    r
 }
 
 extern "C" fn on_signal(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {

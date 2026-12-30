@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// Jumps reach 128 MiB, so the cache is not larger.
 pub const SIZE: usize = 128 << 20;
 
+thread_local! { static RETRY: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+
 pub struct Cache {
     // The same memory twice: written through one address, run through the other.
     rw: *mut u32,
@@ -22,6 +24,10 @@ pub struct Cache {
     /// Guest pages with translated code, and the blocks there.
     pages: BTreeMap<u64, Vec<usize>>,
     readable: HashSet<u64>,
+    /// Ranges (from, to) that the guest can both write and run.
+    writable: Vec<(u64, u64)>,
+    /// Pages there that are write-protected for now.
+    guarded: HashSet<u64>,
     links: usize,
 }
 // SAFETY: the pointers are to the cache's own mapping, used under its lock.
@@ -56,7 +62,7 @@ impl Cache {
             r
         };
         let mut c = Cache { rw: rw as _, rx: rx as u64, used: 0, enter_step: 0, exit: 0, step: 0, ret_miss: 0, live: HashMap::new(),
-            by_place: BTreeMap::new(), pages: BTreeMap::new(), readable: HashSet::new(), links: 0 };
+            by_place: BTreeMap::new(), pages: BTreeMap::new(), readable: HashSet::new(), writable: Vec::new(), guarded: HashSet::new(), links: 0 };
         RX.store(rx as u64, Relaxed);
         let mut a = Asm::default();
         runtime(&mut a, &mut c);
@@ -128,6 +134,42 @@ impl Cache {
     pub fn can_read(&mut self, pc: u64) -> bool {
         let p = pc >> 12;
         self.readable.contains(&p) || page_readable(pc) && self.readable.insert(p)
+    }
+
+    pub fn set_writable(&mut self, from: u64, len: u64, yes: bool) {
+        let to = from + len;
+        self.writable = self.writable.iter().flat_map(|&(a, b)| [(a, b.min(from)), (a.max(to), b)]).filter(|(a, b)| a < b).collect();
+        if yes { self.writable.push((from, to)) }
+        // The system call that brought us here has set the protection anew.
+        self.guarded.retain(|p| !(from..to).contains(&(p << 12)));
+        GUARDED.store(self.guarded.len() as u64, Relaxed);
+    }
+    pub fn is_writable(&self, pc: u64) -> bool { self.writable.iter().any(|(a, b)| (*a..*b).contains(&pc)) }
+    /// Before code at `pc` is read for translation: the next write to it must be seen.
+    pub fn guard(&mut self, pc: u64) {
+        if self.writable.is_empty() { return }
+        for a in [pc, pc + 14] {
+            if self.is_writable(a) && self.guarded.insert(a >> 12) {
+                GUARDED.store(self.guarded.len() as u64, Relaxed);
+                unsafe { libc::mprotect((a & !4095) as _, 4096, libc::PROT_READ) };
+            }
+        }
+    }
+    pub fn unguard(&mut self, a: u64) -> bool {
+        if !self.guarded.remove(&(a >> 12)) {
+            // Another thread can have lifted it since the fault. If not, the next fault finds this.
+            return self.is_writable(a) && RETRY.replace(a) != a;
+        }
+        RETRY.set(0);
+        self.invalidate(a & !4095, 4096);
+        GUARDED.store(self.guarded.len() as u64, Relaxed);
+        unsafe { libc::mprotect((a & !4095) as _, 4096, libc::PROT_READ | libc::PROT_WRITE) };
+        true
+    }
+    pub fn unguard_all(&mut self) -> bool {
+        let all: Vec<u64> = self.guarded.iter().copied().collect();
+        for p in &all { self.unguard(p << 12); }
+        !all.is_empty()
     }
 
     pub fn find(&mut self, pc: u64, ordered: bool) -> u64 {

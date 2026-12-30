@@ -4,7 +4,7 @@ use crate::block::*;
 use seam_a64::{cc, Asm, Sh, R, ZR};
 use seam_x86::iced_x86::{ConditionCode, Instruction, Mnemonic, OpKind, Register};
 use seam_x86::C as BIT_C;
-use Sh::{Asr, Lsl, Lsr};
+use Sh::Lsl;
 
 #[derive(Clone, Copy)]
 pub enum Addr { Off(R, i64), Index(R, R, bool) }

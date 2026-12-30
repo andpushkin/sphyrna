@@ -13,6 +13,7 @@ pub use cache::decode;
 use cache::Cache;
 use seam_x86::iced_x86::{Instruction, Mnemonic};
 use seam_x86::{Cpu, Trap};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
@@ -37,6 +38,10 @@ const SHADOW_SIZE: usize = 1 << 20;
 
 /// Where translated code runs, for the signal handler.
 static RX: AtomicU64 = AtomicU64::new(u64::MAX);
+/// How many pages are protected because there is translated code.
+static GUARDED: AtomicU64 = AtomicU64::new(0);
+/// Counts changes of the memory map.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
 static LEAVE: AtomicU64 = AtomicU64::new(0);
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 fn cache() -> &'static Mutex<Cache> { CACHE.get_or_init(|| Mutex::new(Cache::new())) }
@@ -57,12 +62,18 @@ thread_local! {
 }
 
 /// What one thread of the guest needs to run translated code.
-pub struct Thread { lookup: Vec<[u64; 2]>, shadow: *mut u8, started: bool }
-
-impl Default for Thread { fn default() -> Self { Self::new() } }
+pub struct Thread {
+    lookup: Vec<[u64; 2]>,
+    shadow: *mut u8,
+    started: bool,
+    /// Only interpret, with instructions kept while nothing changes.
+    interpret: bool,
+    decoded: HashMap<u64, Instruction>,
+    version: u64,
+}
 
 impl Thread {
-    pub fn new() -> Self {
+    pub fn new(interpret: bool) -> Self {
         install_handlers();
         // [guard page][the stack, growing down][a page of zeros]
         let shadow = unsafe {
@@ -73,7 +84,7 @@ impl Thread {
             p as *mut u8
         };
         // Key 1 in slot 0 matches no address, as address 1 belongs to slot 1.
-        Thread { lookup: vec![[1, 0]; 1 << LOOKUP_BITS], shadow, started: false }
+        Thread { lookup: vec![[1, 0]; 1 << LOOKUP_BITS], shadow, started: false, interpret, decoded: HashMap::new(), version: 0 }
     }
 
     /// Run until something needs help from outside: a system call or a fault.
@@ -84,14 +95,14 @@ impl Thread {
         // The state may be a copy of another thread's, with a pointer to its stack.
         if !self.started { c.jit[SHADOW] = top; self.started = true }
         c.jit[STEP] = step as *const () as u64;
-        c.jit[WHY] = 0;
+        c.jit[WHY] = self.interpret as u64;
         let (enter, enter_step) = { let k = cache().lock().unwrap(); (k.enter(), k.enter_step()) };
         loop {
             if c.jit[WHY] == 2 { let (s, code, a) = FAULT.get(); return Exit::Fault(s, code, a) }
             if c.pending != 0 { return Exit::Pending }
             if c.jit[WHY] == 1 {
                 // Not worth translating, or it cannot be.
-                let i = cache::decode(c.rip);
+                let i = match self.decode(c.rip) { Some(i) => i, None => return Exit::Fault(libc::SIGSEGV, 1, c.rip) };
                 if matches!(i.mnemonic(), Mnemonic::Syscall) {
                     let _ = seam_x86::step(c, &i);
                     return Exit::Trap(Trap::Syscall);
@@ -103,9 +114,11 @@ impl Thread {
                     2 => continue,
                     _ => {}
                 }
+                if self.interpret { c.jit[WHY] = 1; continue }
             }
             let host = {
                 let mut k = cache().lock().unwrap();
+                if !k.can_read(c.rip) { return Exit::Fault(libc::SIGSEGV, 1, c.rip) }
                 let host = k.find(c.rip, c.ordered != 0);
                 if c.jit[WHY] > 1 { k.link(c.jit[WHY], c.jit[COND], host) }
                 host
@@ -114,13 +127,34 @@ impl Thread {
             enter(c, host);
         }
     }
+
+    /// The instruction at `pc`, if there is memory.
+    fn decode(&mut self, pc: u64) -> Option<Instruction> {
+        if !self.interpret { return cache().lock().unwrap().can_read(pc).then(|| cache::decode(pc)) }
+        let v = CHANGES.load(Relaxed);
+        if v != self.version { self.decoded.clear(); self.version = v }
+        if let Some(i) = self.decoded.get(&pc) { return Some(*i) }
+        let mut k = cache().lock().unwrap();
+        if !k.can_read(pc) { return None }
+        let i = cache::decode(pc);
+        if !k.is_writable(pc) { self.decoded.insert(pc, i); }
+        Some(i)
+    }
 }
 impl Drop for Thread {
     fn drop(&mut self) { unsafe { libc::munmap(self.shadow as _, SHADOW_SIZE + 8192); } }
 }
 
 /// The guest changed its memory map or its code there.
-pub fn changed(from: u64, len: u64) { cache().lock().unwrap().invalidate(from, len) }
+/// `writable`: the guest can write there as well as run what is there, so watch for that.
+pub fn changed(from: u64, len: u64, writable: bool) {
+    let mut k = cache().lock().unwrap();
+    k.invalidate(from, len);
+    CHANGES.fetch_add(1, Relaxed);
+    if len != u64::MAX { k.set_writable(from, len, writable) }
+}
+/// Let the kernel write to all pages of the guest again. Says if there was anything to do.
+pub fn unguard() -> bool { GUARDED.load(Relaxed) != 0 && cache().lock().unwrap().unguard_all() }
 
 /// `fork`, after which parent and child do not write into the same code cache.
 pub fn fork() -> i32 {
@@ -164,7 +198,9 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
         let addr = (*info).si_addr() as u64;
         // Translated code never runs under the lock, so waiting for it is safe there.
         let inside = m.pc.wrapping_sub(RX.load(Relaxed)) < cache::SIZE as u64;
-        let mut k = if inside { cache().lock().ok() } else { None };
+        let mut k = if inside || sig == libc::SIGSEGV && GUARDED.load(Relaxed) != 0 { cache().lock().ok() } else { None };
+        // The guest writes over its code.
+        if sig == libc::SIGSEGV && k.as_mut().is_some_and(|k| k.unguard(addr)) { return }
         if inside {
             let cpu = &mut *(m.regs[28] as *mut Cpu);
             // The stack of return addresses is full: start again. Old entries are only hints.

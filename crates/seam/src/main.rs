@@ -1,8 +1,6 @@
 use seam_jit::Exit;
 use seam_linux::Flow;
-use seam_x86::iced_x86::{Decoder, DecoderOptions};
 use seam_x86::{Cpu, Trap};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -37,9 +35,10 @@ fn main() {
     if interp { again.push("--interp".into()) }
     if ordered { again.push("--ordered".into()) }
     if let Some(s) = &sysroot { again.extend(["--sysroot".into(), s.display().to_string()]) }
-    seam_linux::init(seam_linux::Process { exe: path.clone(), sysroot, again, fork: seam_jit::fork, spawn });
+    seam_linux::init(seam_linux::Process { exe: path.clone(), sysroot, again, fork: seam_jit::fork, spawn, unguard: seam_jit::unguard });
     let env: Vec<_> = std::env::vars_os().collect();
-    let mut cpu = seam_linux::load(&path, &argv, &env).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
+    let (mut cpu, wx) = seam_linux::load(&path, &argv, &env).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
+    for (at, len) in wx { seam_jit::changed(at, len, true) }
     // Without this, x86 ordering starts with the first thread or shared mapping.
     cpu.ordered = ordered as u64;
     run(&mut cpu);
@@ -65,8 +64,7 @@ fn spawn(mut cpu: Cpu, clear_tid: u64) -> i32 {
 
 /// Run until the thread ends.
 fn run(c: &mut Cpu) {
-    if INTERP.load(Relaxed) { return interpret(c) }
-    let mut t = seam_jit::Thread::new();
+    let mut t = seam_jit::Thread::new(INTERP.load(Relaxed));
     seam_linux::attach(c);
     loop {
         match t.run(c) {
@@ -77,7 +75,7 @@ fn run(c: &mut Cpu) {
                     if std::env::var_os("SEAM_STATS").is_some() { eprintln!("seam: {}", seam_jit::stats()) }
                     unsafe { libc::_exit(n) }
                 }
-                Flow::CodeChanged(at, len) => seam_jit::changed(at, len),
+                Flow::CodeChanged(at, len, wx) => seam_jit::changed(at, len, wx),
             },
             Exit::Pending => seam_linux::deliver(c, None),
             Exit::Fault(sig, code, at) => fault(c, sig, code, at),
@@ -100,27 +98,5 @@ fn trap(c: &mut Cpu, t: Trap) {
         Trap::Privileged => fault(c, libc::SIGSEGV, 128, 0),
         Trap::Breakpoint => { c.rip += 1; fault(c, libc::SIGTRAP, 128, 0) }
         t => fail(&format!("{t:?} at {at:#x}: {}", seam_jit::decode(at))),
-    }
-}
-
-fn interpret(c: &mut Cpu) {
-    let mut decoded = HashMap::new();
-    seam_linux::attach(c);
-    loop {
-        if c.pending != 0 { seam_linux::deliver(c, None) }
-        let i = *decoded.entry(c.rip).or_insert_with(|| {
-            let bytes = unsafe { std::slice::from_raw_parts(c.rip as *const u8, 15) };
-            Decoder::with_ip(64, bytes, c.rip, DecoderOptions::NONE).decode()
-        });
-        match seam_x86::step(c, &i) {
-            Ok(()) => {}
-            Err(Trap::Syscall) => match seam_linux::syscall(c) {
-                Flow::Next => {}
-                Flow::ThreadExit => return,
-                Flow::Exit(n) => unsafe { libc::_exit(n) },
-                Flow::CodeChanged(..) => decoded.clear(),
-            },
-            Err(t) => trap(c, t),
-        }
     }
 }

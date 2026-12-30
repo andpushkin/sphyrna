@@ -104,7 +104,8 @@ fn read(i: &Instruction) -> u32 {
 fn live_at(k: &mut Cache, mut pc: u64, depth: u32) -> u32 {
     let (mut open, mut live) = (FLAGS, 0);
     for _ in 0..16 {
-        if !k.can_read(pc) || !k.can_read(pc + 14) { return live | open }
+        // What is there now can be replaced without this block being thrown away.
+        if !k.can_read(pc) || !k.can_read(pc + 14) || k.is_writable(pc) { return live | open }
         let i = decode(pc);
         if i.is_invalid() { return live | open }
         live |= read(&i) & open;
@@ -132,6 +133,7 @@ fn collect(k: &mut Cache, start: u64) -> (Vec<Ins>, End) {
         if v.len() == MAX { break End::Jump(pc) }
         // Only the first instruction must be there: the guest is about to run it.
         if !v.is_empty() && !k.can_read(pc) { break End::Jump(pc) }
+        k.guard(pc);
         let i = decode(pc);
         if i.is_jmp_short_or_near() {
             let to = i.near_branch_target();

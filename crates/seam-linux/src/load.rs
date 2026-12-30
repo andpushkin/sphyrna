@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::{ffi::OsStrExt, fs::FileExt};
 use std::path::Path;
 
-struct Image { entry: u64, base: u64, phdr: u64, phnum: u64, end: u64, interp: Option<String> }
+struct Image { entry: u64, base: u64, phdr: u64, phnum: u64, end: u64, interp: Option<String>, wx: Vec<(u64, u64)>, stack_x: bool }
 
 fn bad(m: &str) -> Error { Error::new(ErrorKind::InvalidData, m) }
 fn num(b: &[u8], at: usize, n: usize) -> u64 {
@@ -37,7 +37,7 @@ fn map_elf(path: &Path, base_for_pie: u64) -> Result<Image> {
     if at < 0 { return Err(Error::from_raw_os_error(-at as i32)) }
     let base = at as u64 - low;
 
-    let mut image = Image { entry: base + entry, base, phdr: 0, phnum, end: base + high, interp: None };
+    let mut image = Image { entry: base + entry, base, phdr: 0, phnum, end: base + high, interp: None, wx: Vec::new(), stack_x: false };
     for k in 0..phnum as usize {
         let (kind, flags, off, va, filesz, memsz) = (field(k, 0, 4), field(k, 4, 4), field(k, 8, 8),
             base + field(k, 16, 8), field(k, 32, 8), field(k, 40, 8));
@@ -47,11 +47,13 @@ fn map_elf(path: &Path, base_for_pie: u64) -> Result<Image> {
             s.pop();
             image.interp = Some(String::from_utf8_lossy(&s).into_owned());
         }
+        if kind == 0x6474_e551 { image.stack_x = flags & 1 != 0 }
         if kind != 1 { continue }
         if (off..off + filesz).contains(&phoff) { image.phdr = va - off + phoff }
         let prot = (flags >> 2 & 1) as i32 | (flags & 2) as i32 | (flags & 1) as i32 * libc::PROT_EXEC;
         let start = va & !(PAGE - 1);
         let file_end = va + filesz;
+        if flags & 3 == 3 { image.wx.push((start, up(va + memsz) - start)) }
         if filesz != 0 {
             let r = map(start, up(file_end) - start, prot, libc::MAP_PRIVATE | libc::MAP_FIXED, f.as_raw_fd(), (off - (va - start)) as i64);
             if r < 0 { return Err(Error::from_raw_os_error(-r as i32)) }
@@ -71,7 +73,8 @@ fn map_elf(path: &Path, base_for_pie: u64) -> Result<Image> {
 }
 
 /// Load the program and its dynamic linker, and build the first stack.
-pub fn load(path: &Path, args: &[impl AsRef<OsStr>], env: &[(impl AsRef<OsStr>, impl AsRef<OsStr>)]) -> Result<Cpu> {
+/// Also gives the ranges (address, length) that can be both written and run.
+pub fn load(path: &Path, args: &[impl AsRef<OsStr>], env: &[(impl AsRef<OsStr>, impl AsRef<OsStr>)]) -> Result<(Cpu, Vec<(u64, u64)>)> {
     let main = map_elf(path, 0x5555_5555_4000)?;
     let linker = match &main.interp {
         Some(p) => Some(map_elf(&crate::host_path(Path::new(p)), 0)
@@ -118,7 +121,10 @@ pub fn load(path: &Path, args: &[impl AsRef<OsStr>], env: &[(impl AsRef<OsStr>, 
     let sp = (sp - words.len() as u64 * 8) & !15;
     unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), sp as *mut u64, words.len()) }
 
+    let mut wx = main.wx;
+    if let Some(l) = &linker { wx.extend(&l.wx) }
+    if main.stack_x { wx.push((s as u64, STACK)) }
     let mut cpu = Cpu { rip: linker.map_or(main.entry, |l| l.entry), ..Cpu::default() };
     cpu.gpr[4] = sp;
-    Ok(cpu)
+    Ok((cpu, wx))
 }

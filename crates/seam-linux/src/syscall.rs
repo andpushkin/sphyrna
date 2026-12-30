@@ -17,7 +17,8 @@ pub enum Flow {
     ThreadExit,
     Exit(i32),
     /// Translations of this range are not valid any more.
-    CodeChanged(u64, u64),
+    /// Memory was mapped or changed: address, length, can it be both written and run?
+    CodeChanged(u64, u64, bool),
 }
 
 thread_local!(static CLEAR_TID: Cell<u64> = const { Cell::new(0) });
@@ -201,6 +202,7 @@ pub fn syscall(c: &mut Cpu) -> Flow {
         ($nr:expr $(, $x:expr)*) => { signal::svc($nr, six(&[$(Arg::arg($x)),*])) };
     }
     const CWD: i64 = AT_FDCWD as i64;
+    let wx = |prot: u64| prot as i32 & (PROT_WRITE | PROT_EXEC) == PROT_WRITE | PROT_EXEC;
     let r: i64 = match n {
         0 => host!(SYS_read, a, b, d),
         1 => host!(SYS_write, a, b, d),
@@ -225,16 +227,16 @@ pub fn syscall(c: &mut Cpu) -> Flow {
             if e as i32 & MAP_SHARED != 0 && d as i32 & PROT_WRITE != 0 && c.ordered == 0 && r > 0 {
                 // Another process may share it.
                 c.ordered = 1;
-                flow = Flow::CodeChanged(0, u64::MAX);
-            } else if r > 0 { flow = Flow::CodeChanged(r as u64, up(b)) }
+                flow = Flow::CodeChanged(0, u64::MAX, false);
+            } else if r > 0 { flow = Flow::CodeChanged(r as u64, up(b), wx(d)) }
             r
         }
         10 => {
             let p = if d as i32 & PROT_EXEC != 0 { d as i32 & !PROT_EXEC | PROT_READ } else { d as i32 };
-            flow = Flow::CodeChanged(a, up(b));
+            flow = Flow::CodeChanged(a, up(b), wx(d));
             host!(SYS_mprotect, a, b, p)
         }
-        11 => { flow = Flow::CodeChanged(a, up(b)); host!(SYS_munmap, a, b) }
+        11 => { flow = Flow::CodeChanged(a, up(b), false); host!(SYS_munmap, a, b) }
         12 => brk(a) as i64,
         13 => signal::sigaction(a, b, d),
         14 => signal::sigprocmask(a, b, d),
@@ -253,7 +255,7 @@ pub fn syscall(c: &mut Cpu) -> Flow {
         }
         24 => host!(SYS_sched_yield),
         25 => {
-            flow = Flow::CodeChanged(a, up(b));
+            flow = Flow::CodeChanged(a, up(b), false);
             if e as i32 & (MREMAP_MAYMOVE | MREMAP_FIXED) == MREMAP_MAYMOVE && up(d) > up(b) {
                 // Grow in place, or choose the new place ourselves, below 2^47.
                 match host!(SYS_mremap, a, b, d, 0) {
@@ -296,7 +298,7 @@ pub fn syscall(c: &mut Cpu) -> Flow {
         56 => {
             let was = c.ordered;
             let r = clone(c, a, b, d, e, f);
-            if c.ordered != was { flow = Flow::CodeChanged(0, u64::MAX) }
+            if c.ordered != was { flow = Flow::CodeChanged(0, u64::MAX, false) }
             r
         }
         57 | 58 => clone(c, 0, 0, 0, 0, 0),
