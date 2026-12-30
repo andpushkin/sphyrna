@@ -13,6 +13,8 @@ pub use cache::decode;
 use cache::Cache;
 use seam_x86::iced_x86::{Instruction, Mnemonic};
 use seam_x86::{Cpu, Trap};
+use cache::{page_readable, Special};
+use seam_thunk::{Patch, ME};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
@@ -34,6 +36,8 @@ const STACK: usize = 7;
 const LOOKUP_BITS: u32 = 14;
 /// `Cpu::pending`
 const PENDING: i64 = 520;
+/// `Cpu::outside`
+const OUTSIDE: i64 = 528;
 const SHADOW_SIZE: usize = 1 << 20;
 
 /// Where translated code runs, for the signal handler.
@@ -54,11 +58,12 @@ pub enum Exit {
     Fault(i32, i32, u64),
     /// `Cpu::pending` is set.
     Pending,
+    /// A callback of a native function is over.
+    Return,
 }
 thread_local! {
+    static CURRENT: std::cell::Cell<*mut Thread> = const { std::cell::Cell::new(std::ptr::null_mut()) };
     static FAULT: std::cell::Cell<(i32, i32, u64)> = const { std::cell::Cell::new((0, 0, 0)) };
-    /// The state, while the interpreter runs for translated code.
-    static STEPPING: std::cell::Cell<*mut Cpu> = const { std::cell::Cell::new(std::ptr::null_mut()) };
 }
 
 /// What one thread of the guest needs to run translated code.
@@ -97,10 +102,21 @@ impl Thread {
         c.jit[STEP] = step as *const () as u64;
         c.jit[WHY] = self.interpret as u64;
         let (enter, enter_step) = { let k = cache().lock().unwrap(); (k.enter(), k.enter_step()) };
+        ME.set(c);
+        CURRENT.set(self);
         loop {
+            if self.interpret && c.jit[WHY] != 2 { c.jit[WHY] = 1 }
             if c.jit[WHY] == 2 { let (s, code, a) = FAULT.get(); return Exit::Fault(s, code, a) }
             if c.pending != 0 { return Exit::Pending }
-            if c.jit[WHY] == 1 {
+            // The lock must be free again before a resolver runs.
+            let what = if c.jit[WHY] == 1 { cache().lock().unwrap().special(c.rip) } else { Special::No };
+            let special = match what {
+                Special::No => false,
+                Special::Native => true,
+                Special::Return => return Exit::Return,
+                Special::Resolver(p) => { resolve(c, p); continue }
+            };
+            if c.jit[WHY] == 1 && !special {
                 // Not worth translating, or it cannot be.
                 let i = match self.decode(c.rip) { Some(i) => i, None => return Exit::Fault(libc::SIGSEGV, 1, c.rip) };
                 if matches!(i.mnemonic(), Mnemonic::Syscall) {
@@ -162,19 +178,42 @@ pub fn fork() -> i32 {
     // Held across the fork, so that no other thread is in the middle of a change.
     let mut k = c.lock().unwrap();
     let fd = k.copy();
-    let r = unsafe { libc::fork() };
+    let r = seam_thunk::around_fork(|| unsafe { libc::fork() });
     if r == 0 { k.use_copy(fd) }
     unsafe { libc::close(fd) };
     r
 }
 
+/// A file with code was mapped. `patch`: put native functions in place of some of its own.
+pub fn mapped(at: u64, len: u64, fd: i32, offset: u64) {
+    changed(at, len, false);
+    let mut k = cache().lock().unwrap();
+    k.patches.extend(seam_thunk::in_file(fd, at, offset).into_iter().filter(|(a, _)| (at..at + len).contains(a)));
+}
+
+/// At the start of a resolver: let the guest choose its function, and put the native one in its place.
+fn resolve(c: &mut Cpu, p: Patch) {
+    let Patch::Resolver(n, number) = p else { unreachable!() };
+    let at = c.rip;
+    cache().lock().unwrap().patch_at(at, None);
+    let f = seam_thunk::call_guest(c, at);
+    cache().lock().unwrap().patch_at(f, Some(if number { Patch::Number(n) } else { Patch::Always(n) }));
+    c.gpr[0] = f;
+    c.rip = unsafe { (c.gpr[4] as *const u64).read_unaligned() };
+    c.gpr[4] += 8;
+    c.jit[WHY] = 0;
+}
+
+/// The guest's thread that runs here, for callbacks.
+pub fn current() -> *mut Thread { CURRENT.get() }
+
 /// Called from translated code for an instruction without a template.
 extern "C" fn step(c: &mut Cpu, i: &Instruction) -> u64 {
     c.rip = i.ip();
     // On a fault the state is untouched, and the dispatcher runs it again to report it.
-    STEPPING.set(c);
+    c.outside = i.ip();
     let r = seam_x86::step(c, i);
-    STEPPING.set(std::ptr::null_mut());
+    c.outside = 0;
     if r.is_err() { c.rip = i.ip(); c.jit[WHY] = 1; 1 } else { 0 }
 }
 
@@ -224,10 +263,17 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
                 return;
             }
         }
-        // In the interpreter, on behalf of the guest: drop its frames and leave the same way.
-        let cpu = STEPPING.get();
-        if !cpu.is_null() {
-            STEPPING.set(std::ptr::null_mut());
+        // In the interpreter or a native library, on behalf of the guest: drop its frames and leave the same way.
+        let cpu = ME.get();
+        // Or native code calls a function of the guest that it found in some structure.
+        if !cpu.is_null() && (*cpu).outside != 0 && m.pc == addr && addr < 1 << 47 && page_readable(addr) {
+            m.regs[17] = seam_thunk::universal_callback(addr);
+            m.pc = seam_thunk::callback_code();
+            return;
+        }
+        if !cpu.is_null() && (*cpu).outside != 0 {
+            (*cpu).rip = (*cpu).outside;
+            (*cpu).outside = 0;
             (*cpu).jit[WHY] = 2;
             m.regs[28] = cpu as u64;
             m.sp = (*cpu).jit[STACK];

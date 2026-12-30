@@ -19,6 +19,8 @@ pub enum Flow {
     /// Translations of this range are not valid any more.
     /// Memory was mapped or changed: address, length, can it be both written and run?
     CodeChanged(u64, u64, bool),
+    /// Code was mapped from a file: address, length, file, offset.
+    Mapped(u64, u64, i32, u64),
 }
 
 thread_local!(static CLEAR_TID: Cell<u64> = const { Cell::new(0) });
@@ -58,6 +60,18 @@ fn open_flags(f: u64, to_host: bool) -> u64 {
 }
 
 /// A path of the guest, changed if the file is in the sysroot.
+/// Open a library that only exists in memory.
+fn library(p: u64, flags: u64) -> Option<i64> {
+    if p == 0 { return None }
+    let b = (process().library)(Path::new(OsStr::from_bytes(unsafe { CStr::from_ptr(p as _) }.to_bytes())))?;
+    unsafe {
+        let fd = memfd_create(c"native library".as_ptr(), if flags as i32 & O_CLOEXEC != 0 { MFD_CLOEXEC } else { 0 });
+        if fd < 0 || write(fd, b.as_ptr() as _, b.len()) != b.len() as isize { return Some(-(errno() as i64)) }
+        lseek(fd, 0, SEEK_SET);
+        Some(fd as i64)
+    }
+}
+
 fn path(p: u64) -> CString {
     if p == 0 { return CString::default() }
     let s = unsafe { CStr::from_ptr(p as _) };
@@ -206,7 +220,7 @@ pub fn syscall(c: &mut Cpu) -> Flow {
     let r: i64 = match n {
         0 => host!(SYS_read, a, b, d),
         1 => host!(SYS_write, a, b, d),
-        2 => host!(SYS_openat, CWD, path(a).as_ptr(), open_flags(b, true), d),
+        2 => library(a, b).unwrap_or_else(|| host!(SYS_openat, CWD, path(a).as_ptr(), open_flags(b, true), d)),
         3 => host!(SYS_close, a),
         4 | 6 | 5 | 262 => unsafe {
             let mut s: stat = std::mem::zeroed();
@@ -228,6 +242,7 @@ pub fn syscall(c: &mut Cpu) -> Flow {
                 // Another process may share it.
                 c.ordered = 1;
                 flow = Flow::CodeChanged(0, u64::MAX, false);
+            } else if r > 0 && d as i32 & (PROT_EXEC | PROT_WRITE) == PROT_EXEC && f as i32 >= 0 { flow = Flow::Mapped(r as u64, up(b), f as i32, g)
             } else if r > 0 { flow = Flow::CodeChanged(r as u64, up(b), wx(d)) }
             r
         }
@@ -420,7 +435,7 @@ pub fn syscall(c: &mut Cpu) -> Flow {
             host!(SYS_epoll_ctl, a, b, d, &ev as *const _)
         }
         234 => host!(SYS_tgkill, a, b, d),
-        257 => host!(SYS_openat, a as i32 as i64, path(b).as_ptr(), open_flags(d, true), e),
+        257 => library(b, d).unwrap_or_else(|| host!(SYS_openat, a as i32 as i64, path(b).as_ptr(), open_flags(d, true), e)),
         258 => host!(SYS_mkdirat, a as i32 as i64, path(b).as_ptr(), d),
         260 => host!(SYS_fchownat, a as i32 as i64, path(b).as_ptr(), d, e, f),
         263 => host!(SYS_unlinkat, a as i32 as i64, path(b).as_ptr(), d),

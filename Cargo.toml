@@ -12,6 +12,7 @@ publish = false
 seam-x86 = { path = "crates/seam-x86" }
 seam-a64 = { path = "crates/seam-a64" }
 seam-jit = { path = "crates/seam-jit" }
+seam-thunk = { path = "crates/seam-thunk" }
 seam-linux = { path = "crates/seam-linux" }
 iced-x86 = { version = "1", default-features = false, features = ["std", "decoder", "instr_info", "intel", "encoder", "op_code_info"] }
 libc = "0.2"

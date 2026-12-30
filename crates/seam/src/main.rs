@@ -6,17 +6,18 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 static INTERP: AtomicBool = AtomicBool::new(false);
 
-const USAGE: &str = "usage: seam [--interp] [--ordered] [--sysroot DIR] [--argv0 NAME] [--] PROGRAM [ARGUMENTS]";
+const USAGE: &str = "usage: seam [--interp] [--ordered] [--native LIST] [--sysroot DIR] [--argv0 NAME] [--] PROGRAM [ARGUMENTS]";
 
 fn main() {
     // Rust ignores it, and the guest would inherit that.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     let mut args = std::env::args_os().skip(1);
-    let (mut interp, mut ordered, mut sysroot, mut argv0, mut program) = (false, false, None::<PathBuf>, None, None);
+    let (mut interp, mut ordered, mut sysroot, mut argv0, mut program, mut native) = (false, false, None::<PathBuf>, None, None, None::<String>);
     while let Some(a) = args.next() {
         match a.to_str() {
             Some("--interp") => { interp = true; INTERP.store(true, Relaxed) }
             Some("--ordered") => ordered = true,
+            Some("--native") => native = args.next().and_then(|s| s.into_string().ok()),
             Some("--sysroot") => sysroot = args.next().map(Into::into),
             Some("--argv0") => argv0 = args.next(),
             Some("--") => { program = args.next(); break }
@@ -34,8 +35,13 @@ fn main() {
     let mut again = vec!["seam".to_string()];
     if interp { again.push("--interp".into()) }
     if ordered { again.push("--ordered".into()) }
+    if let Some(l) = native {
+        seam_thunk::only(l.split(',').map(Into::into).collect());
+        again.extend(["--native".into(), l]);
+    }
+    let _ = seam_thunk::NESTED.set(nested);
     if let Some(s) = &sysroot { again.extend(["--sysroot".into(), s.display().to_string()]) }
-    seam_linux::init(seam_linux::Process { exe: path.clone(), sysroot, again, fork: seam_jit::fork, spawn, unguard: seam_jit::unguard });
+    seam_linux::init(seam_linux::Process { exe: path.clone(), sysroot, again, fork: seam_jit::fork, spawn, unguard: seam_jit::unguard, library: seam_thunk::library });
     let env: Vec<_> = std::env::vars_os().collect();
     let (mut cpu, wx) = seam_linux::load(&path, &argv, &env).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
     for (at, len) in wx { seam_jit::changed(at, len, true) }
@@ -54,11 +60,13 @@ fn fail(m: &str) -> ! {
 
 fn spawn(mut cpu: Cpu, clear_tid: u64) -> i32 {
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    // As much stack as a native thread would have: native libraries use it.
+    let thread = std::thread::Builder::new().stack_size(8 << 20).spawn(move || {
         tx.send(unsafe { libc::gettid() }).unwrap();
         run(&mut cpu);
         seam_linux::thread_ended(clear_tid);
     });
+    if thread.is_err() { return -libc::EAGAIN }
     rx.recv().unwrap_or(-libc::EAGAIN)
 }
 
@@ -66,17 +74,29 @@ fn spawn(mut cpu: Cpu, clear_tid: u64) -> i32 {
 fn run(c: &mut Cpu) {
     let mut t = seam_jit::Thread::new(INTERP.load(Relaxed));
     seam_linux::attach(c);
+    if go(&mut t, c) { fail("a callback ended that never began") }
+}
+
+/// A callback from native code, in the middle of `go`.
+fn nested(c: &mut Cpu) {
+    if !go(unsafe { &mut *seam_jit::current() }, c) { fail("a thread ended inside a callback from native code") }
+}
+
+/// True at the end of a callback, false at the end of the thread.
+fn go(t: &mut seam_jit::Thread, c: &mut Cpu) -> bool {
     loop {
         match t.run(c) {
             Exit::Trap(Trap::Syscall) => match seam_linux::syscall(c) {
                 Flow::Next => {}
-                Flow::ThreadExit => return,
+                Flow::ThreadExit => return false,
                 Flow::Exit(n) => {
                     if std::env::var_os("SEAM_STATS").is_some() { eprintln!("seam: {}", seam_jit::stats()) }
                     unsafe { libc::_exit(n) }
                 }
                 Flow::CodeChanged(at, len, wx) => seam_jit::changed(at, len, wx),
+                Flow::Mapped(at, len, fd, offset) => seam_jit::mapped(at, len, fd, offset),
             },
+            Exit::Return => return true,
             Exit::Pending => seam_linux::deliver(c, None),
             Exit::Fault(sig, code, at) => fault(c, sig, code, at),
             Exit::Trap(t) => trap(c, t),

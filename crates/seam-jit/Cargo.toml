@@ -8,4 +8,5 @@ publish.workspace = true
 iced-x86.workspace = true
 seam-x86.workspace = true
 seam-a64.workspace = true
+seam-thunk.workspace = true
 libc.workspace = true

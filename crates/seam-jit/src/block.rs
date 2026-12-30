@@ -1,8 +1,10 @@
 //! From guest code to a block: what belongs to it, which flags are read later,
 //! and its ways out.
-use crate::cache::{decode, Cache};
+use crate::cache::{decode, Cache, Special};
 use crate::LOOKUP_BITS;
-use seam_a64::{cc, Asm, Fix, Sh, R, ZR};
+use seam_a64::{cc, Asm, Fix, Sh, R, SP, ZR};
+use seam_thunk::{Kind, Native, Patch};
+use seam_x86::Cpu;
 use seam_x86::iced_x86::{Instruction, Mnemonic, OpKind, Register, RflagsBits};
 use seam_x86::{C as BIT_C, Z as BIT_Z};
 
@@ -131,6 +133,7 @@ fn collect(k: &mut Cache, start: u64) -> (Vec<Ins>, End) {
     let mut follows = 0;
     let end = loop {
         if v.len() == MAX { break End::Jump(pc) }
+        if !v.is_empty() && !matches!(k.special(pc), Special::No) { break End::Jump(pc) }
         // Only the first instruction must be there: the guest is about to run it.
         if !v.is_empty() && !k.can_read(pc) { break End::Jump(pc) }
         k.guard(pc);
@@ -185,11 +188,29 @@ pub fn lookup(a: &mut Asm, call: bool, miss: usize, base: usize) {
 fn pc_of(places: &[(u32, u64)], at: usize) -> u64 { places[places.partition_point(|(o, _)| *o as usize <= at) - 1].1 }
 
 pub fn translate(k: &mut Cache, base: usize, pc: u64, ordered: bool) -> (Vec<u32>, Block) {
-    let (list, end) = collect(k, pc);
+    // What is special here: a native function, and is it one that gives an ordinary number or nothing?
+    let native = match k.special(pc) {
+        Special::No => None,
+        Special::Native => Some(match k.patches.get(&pc) {
+            Some(Patch::Always(n)) => (seam_thunk::native(*n), false),
+            Some(Patch::Number(n)) => (seam_thunk::native(*n), true),
+            _ if pc >= 1 << 47 => (Some(seam_thunk::by_address(pc)), false),
+            _ => (seam_thunk::marked(pc).and_then(seam_thunk::native), false),
+        }),
+        // For the dispatcher.
+        _ => Some((None, false)),
+    };
+    let alone = native.is_some_and(|n| !n.1);
+    let (list, end) = if alone { (vec![], End::Other) } else { collect(k, pc) };
     let mut t = Tr { a: Asm::default(), base, ordered, live_in: 0, live_out: 0, flags: Flags::Saved, saved: true,
         exits: vec![], bails: vec![], atomics: vec![], step: k.step, exit: k.exit, ret_miss: k.ret_miss, decoded: vec![], interpreted: vec![] };
     let mut places = Vec::with_capacity(list.len());
     let mut pages: Vec<u64> = Vec::new();
+    match native {
+        Some((Some(n), number)) => { places.push((0, pc)); pages.push(pc >> 12); if number { t.number(n) } else { t.native(n, pc) } }
+        Some(_) => { places.push((0, pc)); pages.push(pc >> 12); t.leave(pc, 1) }
+        None => {}
+    }
     for x in &list {
         places.push((t.a.here() as u32, x.i.ip()));
         for p in [x.i.ip() >> 12, (x.i.next_ip() - 1) >> 12] { if !pages.contains(&p) { pages.push(p) } }
@@ -331,6 +352,117 @@ impl Tr {
         self.atomics.push((self.a.here() as u32, pc));
     }
 
+    fn ret(&mut self, more: u64) {
+        self.a.ldr_post(0, gpr(4), 8);
+        if more != 0 {
+            self.a.imm(1, more);
+            self.a.add(true, gpr(4), gpr(4), 1, Sh::Lsl, 0);
+        }
+        self.a.pair(true, 1, 2, 30, RAS, 16);
+        self.a.eor(true, 2, 2, 0, Sh::Lsl, 0);
+        let bad = self.a.cbnz(true, 2);
+        self.a.ret(30);
+        self.a.fix(bad);
+        self.b_abs(self.ret_miss);
+    }
+
+    fn integers(&mut self, load: bool) { for k in (0..N_GPR).step_by(2) { self.a.pair(load, 2, gpr(k), gpr(k + 1), CPU, 8 * k as i32) } }
+    fn floats(&mut self, load: bool, n: usize) { for k in (0..n).step_by(2) { self.a.vpair(load, 2, 16 + k as R, 17 + k as R, CPU, 256 + 16 * k as i32) } }
+    /// What a function must keep on x86-64 but not on arm64: RBX, RSP and RBP.
+    fn kept(&mut self) {
+        self.a.mem_i(true, 3, gpr(3), CPU, 24);
+        self.a.pair(true, 2, gpr(4), gpr(5), CPU, 32);
+    }
+
+    /// The guest is at the start of a function that is native: call it, and return.
+    /// By the rules of x86-64, a function may change most registers. So few need care.
+    fn native(&mut self, n: &'static Native, pc: u64) {
+        let is_float = |k: &Kind| matches!(k, Kind::Single | Kind::Double);
+        let floats = if n.sig.any { 8 } else { n.sig.args.iter().filter(|k| is_float(k)).count().min(8) };
+        self.integers(false);
+        self.floats(false, floats);
+        self.a.mem_i(false, 3, RAS, CPU, 192 + 8 * crate::SHADOW as i64);
+        self.a.mov_sp(0, SP);
+        self.a.mem_i(false, 3, 0, CPU, 192 + 8 * crate::STACK as i64);
+        self.a.imm(0, pc);
+        self.a.mem_i(false, 3, 0, CPU, crate::OUTSIDE);
+        let help = |t: &mut Self, f: extern "C" fn(&mut Cpu, &Native)| {
+            t.a.mov(true, 0, CPU);
+            t.a.imm(1, n as *const _ as u64);
+            t.a.imm(2, f as *const () as u64);
+            t.a.blr(2);
+        };
+        if !n.plain() {
+            help(self, seam_thunk::prepare);
+            self.integers(true);
+            self.floats(true, floats);
+        }
+        // From its place on x86-64 to its place on arm64. RAX and RCX are where x6 and x7 are, so those two come last.
+        let (mut gi, mut gf, mut gs, mut ni, mut nf, mut ns) = (0, 0, 0, 0, 0, 0);
+        let mut late = Vec::new();
+        for k in &n.sig.args {
+            if is_float(k) {
+                let from = if gf < 8 { gf += 1; None } else { gs += 1; Some(8 * gs) };
+                nf += 1;
+                match from { None => self.a.vmov(nf as R - 1, 15 + gf as R), Some(o) => { late.push((o, 8 * ns)); ns += 1 } }
+            } else {
+                let from = if gi < 6 { gi += 1; None } else { gs += 1; Some(8 * gs) };
+                ni += 1;
+                match from {
+                    None => self.a.mov(true, ni as R - 1, gpr(seam_thunk::INT[gi - 1])),
+                    Some(o) if ni <= 8 => late.push((o, -(ni as i64))),
+                    Some(o) => { late.push((o, 8 * ns)); ns += 1 }
+                }
+            }
+        }
+        if n.sig.any { for k in 0..8 { self.a.vmov(k, 16 + k) } }
+        let room = (8 * ns as u64 + 15) & !15;
+        if room != 0 { self.a.sub_i(true, SP, SP, room) }
+        self.a.mov(true, 16, gpr(4));
+        for (from, to) in late {
+            if to < 0 { self.a.mem_i(true, 3, (-to - 1) as R, 16, from); }
+            else { self.a.mem_i(true, 3, 17, 16, from); self.a.mem_i(false, 3, 17, SP, to); }
+        }
+        self.a.imm(16, n.host);
+        self.a.blr(16);
+        if room != 0 { self.a.add_i(true, SP, SP, room) }
+        // What the native code read came before what the guest reads next.
+        if self.ordered { self.a.w(0xd503_39bf) }
+        if n.sig.any || is_float(&n.sig.result) { self.a.vmov(16, 0) }
+        self.a.mov(true, gpr(0), 0);
+        if !n.plain() {
+            self.a.mem_i(false, 3, 0, CPU, 0);
+            help(self, seam_thunk::finish);
+            self.a.mem_i(true, 3, gpr(0), CPU, 0);
+        }
+        self.a.mem_i(false, 3, ZR, CPU, crate::OUTSIDE);
+        self.kept();
+        self.ret(0);
+    }
+
+    /// A function from numbers to a number. If the result is zero, tiny, infinite or no number,
+    /// go on with the guest's own code, which follows.
+    fn number(&mut self, n: &'static Native) {
+        self.integers(false);
+        self.floats(false, 2);
+        for k in 0..n.sig.args.len() { self.a.vmov(k as R, 16 + k as R) }
+        self.a.imm(16, n.host);
+        self.a.blr(16);
+        let single = n.sig.result == Kind::Single;
+        // fmov w0, s0 or fmov x0, d0
+        self.a.w(if single { 0x1e26_0000 } else { 0x9e66_0000 });
+        if single { self.a.ubfx(true, 0, 0, 23, 8) } else { self.a.ubfx(true, 0, 0, 52, 11) }
+        self.a.sub_i(true, 0, 0, 1);
+        self.a.subs_i(true, ZR, 0, if single { 254 } else { 2046 });
+        let odd = self.a.b_cond(cc::CS);
+        self.a.vmov(16, 0);
+        self.kept();
+        self.ret(0);
+        self.a.fix(odd);
+        self.integers(true);
+        self.floats(true, 2);
+    }
+
     pub fn interpret(&mut self, i: &Instruction) {
         self.interpreted.push(mnemonic_name(i));
         self.save_flags(self.live_in);
@@ -376,18 +508,7 @@ impl Tr {
                         self.go(i.next_ip())
                     }
                     Ret if i.op_count() == 0 || i.op0_kind() == OpKind::Immediate16 => {
-                        self.a.ldr_post(0, gpr(4), 8);
-                        if i.op_count() == 1 {
-                            let n = i.immediate(0);
-                            self.a.imm(1, n);
-                            self.a.add(true, gpr(4), gpr(4), 1, Sh::Lsl, 0);
-                        }
-                        self.a.pair(true, 1, 2, 30, RAS, 16);
-                        self.a.eor(true, 2, 2, 0, Sh::Lsl, 0);
-                        let bad = self.a.cbnz(true, 2);
-                        self.a.ret(30);
-                        self.a.fix(bad);
-                        self.b_abs(self.ret_miss);
+                        self.ret(if i.op_count() == 1 { i.immediate(0) } else { 0 })
                     }
                     _ => self.leave(i.ip(), 1),
                 }

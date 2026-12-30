@@ -29,7 +29,12 @@ pub struct Cache {
     /// Pages there that are write-protected for now.
     guarded: HashSet<u64>,
     links: usize,
+    /// Where native functions take the place of the guest's.
+    pub patches: HashMap<u64, Patch>,
 }
+
+/// What an address stands for.
+pub enum Special { No, Native, Return, Resolver(Patch) }
 // SAFETY: the pointers are to the cache's own mapping, used under its lock.
 unsafe impl Send for Cache {}
 
@@ -50,6 +55,12 @@ pub fn page_readable(a: u64) -> bool {
     unsafe { libc::process_vm_readv(libc::getpid(), &to, 1, &from, 1, 0) == 1 }
 }
 
+/// Native code that the guest found a pointer to in some structure. All of the guest's memory is below 2^47.
+fn is_code(pc: u64) -> bool {
+    let mut i: libc::Dl_info = unsafe { std::mem::zeroed() };
+    unsafe { libc::dladdr(pc as _, &mut i) != 0 }
+}
+
 impl Cache {
     pub fn new() -> Self {
         let (rw, rx) = unsafe {
@@ -62,7 +73,7 @@ impl Cache {
             r
         };
         let mut c = Cache { rw: rw as _, rx: rx as u64, used: 0, enter_step: 0, exit: 0, step: 0, ret_miss: 0, live: HashMap::new(),
-            by_place: BTreeMap::new(), pages: BTreeMap::new(), readable: HashSet::new(), writable: Vec::new(), guarded: HashSet::new(), links: 0 };
+            by_place: BTreeMap::new(), pages: BTreeMap::new(), readable: HashSet::new(), writable: Vec::new(), guarded: HashSet::new(), links: 0, patches: HashMap::new() };
         RX.store(rx as u64, Relaxed);
         let mut a = Asm::default();
         runtime(&mut a, &mut c);
@@ -138,6 +149,7 @@ impl Cache {
 
     pub fn set_writable(&mut self, from: u64, len: u64, yes: bool) {
         let to = from + len;
+        self.patches.retain(|a, _| !(from..to).contains(a));
         self.writable = self.writable.iter().flat_map(|&(a, b)| [(a, b.min(from)), (a.max(to), b)]).filter(|(a, b)| a < b).collect();
         if yes { self.writable.push((from, to)) }
         // The system call that brought us here has set the protection anew.
@@ -170,6 +182,17 @@ impl Cache {
         let all: Vec<u64> = self.guarded.iter().copied().collect();
         for p in &all { self.unguard(p << 12); }
         !all.is_empty()
+    }
+
+    pub fn special(&mut self, pc: u64) -> Special {
+        if let Some(p) = self.patches.get(&pc) { return if let Patch::Resolver(..) = p { Special::Resolver(*p) } else { Special::Native } }
+        if pc >= 1 << 47 { return if is_code(pc) { Special::Native } else { Special::No } }
+        if !self.can_read(pc) { return Special::No }
+        match seam_thunk::marked(pc) { None => Special::No, Some(seam_thunk::RETURN) => Special::Return, Some(_) => Special::Native }
+    }
+    pub fn patch_at(&mut self, pc: u64, p: Option<Patch>) {
+        self.invalidate(pc, 1);
+        match p { Some(p) => self.patches.insert(pc, p), None => self.patches.remove(&pc) };
     }
 
     pub fn find(&mut self, pc: u64, ordered: bool) -> u64 {

@@ -23,6 +23,8 @@ pub struct Process {
     pub fork: fn() -> i32,
     /// Lift the write protection of translated code. Says if there was any.
     pub unguard: fn() -> bool,
+    /// The contents of a library that is not a file, for the path of the guest.
+    pub library: fn(&Path) -> Option<&'static [u8]>,
     /// Starts a thread of the guest and gives back its id.
     pub spawn: fn(seam_x86::Cpu, clear_tid: u64) -> i32,
 }

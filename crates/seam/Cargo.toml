@@ -9,3 +9,4 @@ seam-x86.workspace = true
 seam-linux.workspace = true
 libc.workspace = true
 seam-jit.workspace = true
+seam-thunk.workspace = true

@@ -1,0 +1,9 @@
+[package]
+name = "seam-thunk"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+seam-x86.workspace = true
+libc.workspace = true
