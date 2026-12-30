@@ -28,7 +28,7 @@ or input, only a headless desktop and screenshots. `vkcube` draws with Vulkan.
 | … its slowest scene here, `buffer` | 818 | 680 | 83 % |
 | Chocolate Doom `-timedemo demo1` (fps) | 1887 | 1523 | 81 % |
 | `sin`, `exp` and `pow` in a loop (s) | 0.090 | 0.110 | 0.362 without native libm |
-| 40,000 small OpenGL ES draws per frame set (draws/s) | 495,800 | 481,800 | 97 % |
+| OpenGL ES with 2,000 small draws per frame (draws/s) | 495,800 | 481,800 | 97 % |
 
 glmark2 mostly measures the GPU and its native driver. It shows that calls into native libraries
 cost little, not that translated code is that fast; 7-Zip and Doom show that.
@@ -52,7 +52,7 @@ The files in `tests/x86` need an x86-64 compiler, and are not run by `cargo test
 ## How native calls work
 
 `tools/thunks.py` lets the C++ compiler itself say what every function in a header takes. There are
-about 6,500 functions in `crates/seam-thunk/tables`. When the program opens such a library, it gets one made in memory,
+about 6,400 functions in `crates/seam-thunk/tables`. When the program opens such a library, it gets one made in memory,
 whose functions are only marks; the translator puts the native call there. On x86-64 a function may
 change most registers, so little has to be saved.
 
