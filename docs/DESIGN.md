@@ -355,6 +355,8 @@ For the project this means:
 
 ## 10. Order of work
 
+*How far this is: [STATUS.md](STATUS.md).*
+
 Each step ends with a test that can fail. If it fails, the design is changed before
 going on.
 
