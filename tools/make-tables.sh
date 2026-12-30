@@ -8,7 +8,7 @@ t egl --match '^egl[A-Z]' -D EGL_EGLEXT_PROTOTYPES EGL/egl.h EGL/eglext.h
 t gl --match '^gl[A-Z]' -D GL_GLEXT_PROTOTYPES GL/gl.h GL/glext.h GL/glx.h GL/glxext.h
 t vulkan --match '^vk[A-Z]' -D VK_USE_PLATFORM_XLIB_KHR -D VK_USE_PLATFORM_XCB_KHR -D VK_USE_PLATFORM_WAYLAND_KHR vulkan/vulkan.h
 t x11 --match '^_?X' X11/Xlib.h X11/Xutil.h X11/Xresource.h X11/XKBlib.h X11/Xatom.h X11/Xlib-xcb.h X11/Xlibint.h
-t sdl2 --match '^SDL_' SDL2/SDL.h SDL2/SDL_vulkan.h SDL2/SDL_syswm.h
+t sdl2 --match '^SDL_' --pair SDL_GUID,SDL_GameControllerButtonBind SDL2/SDL.h SDL2/SDL_vulkan.h SDL2/SDL_syswm.h
 # C says all of these: one or two numbers, and the result, are of the same type.
 {
     echo "# Made by tools/make-tables.sh"

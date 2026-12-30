@@ -10,8 +10,8 @@ pub fn library(path: &std::path::Path) -> Option<&'static [u8]> {
     let l = LIBRARIES.iter().find(|l| l.files.contains(&file) && wanted(l.short))?;
     static MADE: Mutex<Vec<(&str, Option<&'static [u8]>)>> = Mutex::new(Vec::new());
     let mut made = MADE.lock().unwrap();
-    if let Some((_, b)) = made.iter().find(|(s, _)| *s == l.short) { return *b }
-    let b = open(l.files).map(|h| {
+    if let Some((_, b)) = made.iter().find(|(s, _)| *s == l.files[0]) { return *b }
+    let b = open(l.files).or_else(|| open(l.more)).map(|h| {
         let names: Vec<(&str, u32)> = lines(l.table).filter_map(|(n, _)| {
             let a = symbol(h, n);
             (a != 0).then(|| Some((n, register(n, a, signature(n)?))))?
@@ -19,7 +19,7 @@ pub fn library(path: &std::path::Path) -> Option<&'static [u8]> {
         if trace() { eprintln!("seam: {} functions of the native {}", names.len(), l.files[0]) }
         &*build(l.files[0], &names).leak()
     });
-    made.push((l.short, b));
+    made.push((l.files[0], b));
     b
 }
 

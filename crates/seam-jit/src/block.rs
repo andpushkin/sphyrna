@@ -400,7 +400,8 @@ impl Tr {
         // From its place on x86-64 to its place on arm64. RAX and RCX are where x6 and x7 are, so those two come last.
         let (mut gi, mut gf, mut gs, mut ni, mut nf, mut ns) = (0, 0, 0, 0, 0, 0);
         let mut late = Vec::new();
-        for k in &n.sig.args {
+        let ints = if n.sig.any { vec![Kind::Int; 8 + seam_thunk::MORE] } else { n.sig.args.clone() };
+        for k in &ints {
             if is_float(k) {
                 let from = if gf < 8 { gf += 1; None } else { gs += 1; Some(8 * gs) };
                 nf += 1;
@@ -429,6 +430,7 @@ impl Tr {
         // What the native code read came before what the guest reads next.
         if self.ordered { self.a.w(0xd503_39bf) }
         if n.sig.any || is_float(&n.sig.result) { self.a.vmov(16, 0) }
+        if n.sig.result == Kind::Pair { self.a.mov(true, gpr(2), 1) }
         self.a.mov(true, gpr(0), 0);
         if !n.plain() {
             self.a.mem_i(false, 3, 0, CPU, 0);

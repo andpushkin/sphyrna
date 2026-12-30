@@ -40,6 +40,7 @@ fn main() {
         again.extend(["--native".into(), l]);
     }
     let _ = seam_thunk::NESTED.set(nested);
+    let _ = seam_thunk::HOST_PATH.set(seam_linux::host_path);
     if let Some(s) = &sysroot { again.extend(["--sysroot".into(), s.display().to_string()]) }
     seam_linux::init(seam_linux::Process { exe: path.clone(), sysroot, again, fork: seam_jit::fork, spawn, unguard: seam_jit::unguard, library: seam_thunk::library });
     let env: Vec<_> = std::env::vars_os().collect();

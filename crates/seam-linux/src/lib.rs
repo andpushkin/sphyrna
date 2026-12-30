@@ -37,7 +37,7 @@ pub fn init(p: Process) {
 pub(crate) fn process() -> &'static Process { PROCESS.get().expect("init() comes first") }
 
 /// The host path for a path of the guest.
-pub(crate) fn host_path(p: &Path) -> PathBuf {
+pub fn host_path(p: &Path) -> PathBuf {
     if p == Path::new("/proc/self/exe") { return process().exe.clone() }
     if let (Some(root), Ok(rel)) = (&process().sysroot, p.strip_prefix("/")) {
         let q = root.join(rel);

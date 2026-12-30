@@ -113,6 +113,8 @@ SDL_GL_SetSwapInterval i:i
 SDL_GL_SwapWindow v:i
 SDL_GL_UnbindTexture i:i
 SDL_GL_UnloadLibrary v:
+SDL_GUIDFromString p:i
+SDL_GUIDToString v:iiii
 SDL_GameControllerAddMapping i:i
 SDL_GameControllerAddMappingsFromRW i:ii
 SDL_GameControllerClose v:i
@@ -124,6 +126,8 @@ SDL_GameControllerGetAppleSFSymbolsNameForButton i:ii
 SDL_GameControllerGetAttached i:i
 SDL_GameControllerGetAxis i:ii
 SDL_GameControllerGetAxisFromString i:i
+SDL_GameControllerGetBindForAxis p:ii
+SDL_GameControllerGetBindForButton p:ii
 SDL_GameControllerGetButton i:ii
 SDL_GameControllerGetButtonFromString i:i
 SDL_GameControllerGetFirmwareVersion i:i
@@ -152,6 +156,7 @@ SDL_GameControllerHasSensor i:ii
 SDL_GameControllerIsSensorEnabled i:ii
 SDL_GameControllerMapping i:i
 SDL_GameControllerMappingForDeviceIndex i:i
+SDL_GameControllerMappingForGUID i:ii
 SDL_GameControllerMappingForIndex i:i
 SDL_GameControllerName i:i
 SDL_GameControllerNameForIndex i:i
@@ -202,6 +207,7 @@ SDL_GetGlobalMouseState i:ii
 SDL_GetGrabbedWindow i:
 SDL_GetHint i:i
 SDL_GetHintBoolean i:ii
+SDL_GetJoystickGUIDInfo v:iiiiii
 SDL_GetKeyFromName i:i
 SDL_GetKeyFromScancode i:i
 SDL_GetKeyName i:i
@@ -374,6 +380,7 @@ SDL_JoystickGetAxis i:ii
 SDL_JoystickGetAxisInitialState i:iii
 SDL_JoystickGetBall i:iiii
 SDL_JoystickGetButton i:ii
+SDL_JoystickGetDeviceGUID p:i
 SDL_JoystickGetDeviceInstanceID i:i
 SDL_JoystickGetDevicePlayerIndex i:i
 SDL_JoystickGetDeviceProduct i:i
@@ -381,6 +388,9 @@ SDL_JoystickGetDeviceProductVersion i:i
 SDL_JoystickGetDeviceType i:i
 SDL_JoystickGetDeviceVendor i:i
 SDL_JoystickGetFirmwareVersion i:i
+SDL_JoystickGetGUID p:i
+SDL_JoystickGetGUIDFromString p:i
+SDL_JoystickGetGUIDString v:iiii
 SDL_JoystickGetHat i:ii
 SDL_JoystickGetPlayerIndex i:i
 SDL_JoystickGetProduct i:i
@@ -429,12 +439,21 @@ SDL_LockSensors v:
 SDL_LockSurface i:i
 SDL_LockTexture i:iiii
 SDL_LockTextureToSurface i:iii
+SDL_Log v:i*
+SDL_LogCritical v:ii*
+SDL_LogDebug v:ii*
+SDL_LogError v:ii*
 SDL_LogGetOutputFunction v:ii
 SDL_LogGetPriority i:i
+SDL_LogInfo v:ii*
+SDL_LogMessage v:iii*
+SDL_LogMessageV v:iiil
 SDL_LogResetPriorities v:
 SDL_LogSetAllPriority v:i
 SDL_LogSetOutputFunction v:(v:iiii)i
 SDL_LogSetPriority v:ii
+SDL_LogVerbose v:ii*
+SDL_LogWarn v:ii*
 SDL_LowerBlit i:iiii
 SDL_LowerBlitScaled i:iiii
 SDL_MapRGB i:iiii
@@ -582,6 +601,7 @@ SDL_SetClipRect i:ii
 SDL_SetClipboardText i:i
 SDL_SetColorKey i:iii
 SDL_SetCursor v:i
+SDL_SetError i:i*
 SDL_SetEventFilter v:(i:ii)i
 SDL_SetHint i:ii
 SDL_SetHintWithPriority i:iii
@@ -689,6 +709,7 @@ SDL_acos d:d
 SDL_acosf f:f
 SDL_asin d:d
 SDL_asinf f:f
+SDL_asprintf i:ii*
 SDL_atan d:d
 SDL_atan2 d:dd
 SDL_atan2f f:ff
@@ -780,8 +801,10 @@ SDL_sin d:d
 SDL_sinf f:f
 SDL_size_add_overflow i:iii
 SDL_size_mul_overflow i:iii
+SDL_snprintf i:iii*
 SDL_sqrt d:d
 SDL_sqrtf f:f
+SDL_sscanf i:ii*
 SDL_strcasecmp i:ii
 SDL_strcasestr i:ii
 SDL_strchr i:ii
@@ -815,6 +838,9 @@ SDL_ultoa i:iii
 SDL_utf8strlcpy i:iii
 SDL_utf8strlen i:i
 SDL_utf8strnlen i:ii
+SDL_vasprintf i:iil
+SDL_vsnprintf i:iiil
+SDL_vsscanf i:iil
 SDL_wcscasecmp i:ii
 SDL_wcscmp i:ii
 SDL_wcsdup i:i
