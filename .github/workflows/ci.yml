@@ -140,6 +140,7 @@ jobs:
         include:
           - { guest: x86-64, arch: arm64, runner: ubuntu-24.04-arm }
           - { guest: arm64, arch: amd64, runner: ubuntu-24.04 }
+          - { guest: x86-64, arch: amd64, runner: ubuntu-24.04 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -157,14 +158,23 @@ jobs:
           SPHYRNA: sphyrna
 
   docker:
-    name: sphyrna docker
+    name: sphyrna docker (${{ matrix.arch }})
     needs: deb
-    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+          - { arch: amd64, runner: ubuntu-24.04 }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@v8
-        with: { name: deb-arm64, path: dist }
+        with: { name: "deb-${{ matrix.arch }}", path: dist }
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ./dist/*.deb
+      - name: Let everybody use KVM
+        if: matrix.arch == 'amd64'
+        run: sudo chmod 666 /dev/kvm
       - name: Make the machine and run an x86-64 container
         # It takes two or three. If it hangs, the last step shows where.
         timeout-minutes: 12
