@@ -11,6 +11,7 @@ const GDT: u64 = 0x6000;
 const PARAMS: u64 = 0x7000;
 const TABLES: u64 = 0x9000;
 const COMMAND: u64 = 0x2_0000;
+const SEED: u64 = 0x2_4000;
 pub const ACPI: u64 = 0xe_0000;
 
 fn bad(s: &str) -> Error { Error::other(s.to_string()) }
@@ -36,6 +37,14 @@ pub fn linux(ram: &Ram, kernel: &File, initrd: Option<&File>, command: &str) -> 
     ram.write_bytes(COMMAND, command.as_bytes());
     ram.write(PARAMS + 0x228, COMMAND as u32);
     ram.write(PARAMS + 0x70, ACPI);
+    // Random numbers for a start. Without them the first program that needs some waits, perhaps for ever.
+    let mut seed = [0u8; 32];
+    File::open("/dev/urandom")?.read_exact(&mut seed)?;
+    ram.write(SEED, 0u64);
+    ram.write(SEED + 8, 9u32);
+    ram.write(SEED + 12, seed.len() as u32);
+    ram.write_bytes(SEED + 16, &seed);
+    ram.write(PARAMS + 0x250, SEED);
     if let Some(f) = initrd {
         let size = f.metadata()?.len();
         let at = ram.size().checked_sub(size).map(|a| a & !0xfff).filter(|a| *a > end).ok_or_else(|| bad("not enough memory for the initrd"))?;
