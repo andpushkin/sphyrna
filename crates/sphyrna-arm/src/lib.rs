@@ -72,6 +72,8 @@ pub struct Cpu {
     second: [Page; 0],
     /// Set from outside when translated code should come back soon.
     pub pending: u64,
+    /// For the translator: what programs may read, but not change.
+    pub tag: u64,
 
     /// What programs of the guest must not reach.
     third: [Page; 0],
@@ -99,7 +101,7 @@ pub struct Cpu {
 impl Cpu {
     pub fn new(sys: Sys) -> Cpu {
         Cpu { x: [0; 32], pc: 0, flags: 0, thread: [0; 2], fpcr: 0, fpsr: 0, exclusive: [1, 0, 0], jit: [0; 32], v: [0; 32],
-              second: [], pending: 0, third: [], sp_el0: 0, kernel_thread: 0, el: 1, own_sp: 1, sp_el1: 0, daif: 0x3c0, pan: 0, waiting: 0, elr: 0, spsr: 0, esr: 0, far: 0, sys }
+              second: [], pending: 0, tag: 0, third: [], sp_el0: 0, kernel_thread: 0, el: 1, own_sp: 1, sp_el1: 0, daif: 0x3c0, pan: 0, waiting: 0, elr: 0, spsr: 0, esr: 0, far: 0, sys }
     }
     /// N, Z, C and V as the bits 3 to 0.
     pub fn nzcv(&self) -> u32 { numbers::nzcv(self.flags) }

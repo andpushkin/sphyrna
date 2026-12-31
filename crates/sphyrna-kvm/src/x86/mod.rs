@@ -388,7 +388,7 @@ fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
         let p = e.place(c);
         let Some(n) = e.find(c, &p) else { one(e, c, 0); continue };
         c.jit[HERE] = c.pc & !4095;
-        c.jit[TAG] = p.tag;
+        c.tag = p.tag;
         c.jit[USER_TAG] = p.user;
         let mut at = code(e.blocks[n as usize].entry);
         let mut all = false;
@@ -438,21 +438,24 @@ fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
                 }
                 LINK => {
                     let back = (back - code(0)) as u32;
-                    let l = *e.block_at(back as u64 - 1).unwrap().links.iter().find(|l| l.back == back).unwrap();
+                    let b = e.block_at(back as u64 - 1).unwrap();
+                    let (l, from) = (*b.links.iter().find(|l| l.back == back).unwrap(), (b.pa, b.mode));
                     c.pc = c.jit[HERE].wrapping_add_signed(l.to as i64);
                     let before = e.generation;
                     let Some(n) = same(e, c, &p) else { break };
                     let b = &e.blocks[n as usize];
                     let to = if l.backward { b.at } else { b.entry };
-                    if e.generation == before { patch(l.site, &(to as i32 - l.site as i32 - 4).to_le_bytes()) }
+                    if e.generation == before && leads(from, (b.pa, b.mode)) { patch(l.site, &(to as i32 - l.site as i32 - 4).to_le_bytes()) }
                     at = code(to)
                 }
                 STALE => {
                     c.pc = c.jit[HERE] + off;
                     let (old, before) = ((back - code(0)) as u32, e.generation);
+                    let from = e.block_at(old as u64 - 1).map(|b| (b.pa, b.mode));
                     let Some(n) = same(e, c, &p) else { break };
-                    let to = e.blocks[n as usize].at;
-                    if e.generation == before {
+                    let b = &e.blocks[n as usize];
+                    let to = b.at;
+                    if e.generation == before && from.is_some_and(|f| leads(f, (b.pa, b.mode))) {
                         // Who still jumps there finds the new one from now on.
                         let site = old - 7;
                         let mut j = vec![0xe9];
@@ -465,6 +468,14 @@ fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
             }
         }
     }
+}
+
+/// May a jump in one block, given by its place in memory and its mode, lead to the other from now on, for all who run it?
+/// Programs share blocks, and where one says that it is, `HERE`, may be wrong. But code of programs has such jumps inside of a page
+/// only, so the other block must be in the same page. Where code of the kernel is belongs to its mode.
+fn leads(from: (u64, Mode), to: (u64, Mode)) -> bool {
+    let rights = |m: Mode| Mode { fixed: None, ..m };
+    rights(from.1) == rights(to.1) && match (from.1.fixed, to.1.fixed) { (Some(_), Some(_)) => true, (None, None) => from.0 >> 12 == to.0 >> 12, _ => false }
 }
 
 /// Go on at another place with the same rights.

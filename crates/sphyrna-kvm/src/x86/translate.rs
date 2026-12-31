@@ -12,9 +12,9 @@ use sphyrna_arm::sys::{self, key};
 use sphyrna_arm::{bit, bits, logical_mask, signed, Cpu};
 use std::mem::offset_of;
 
-/// Fields of `Cpu::jit` for translated code: the page that code runs in, and what is added to addresses for the tags in the table of pages.
+/// Fields of `Cpu::jit` for translated code: the page that code runs in. A program can change it, so it proves nothing.
+/// What is added to addresses for the tags in the table of pages is `Cpu::tag`, which it cannot.
 pub const HERE: usize = 16;
-pub const TAG: usize = 17;
 /// The address space of programs, for the table of their pages.
 pub const USER_TAG: usize = 18;
 /// A place for a vector register.
@@ -333,7 +333,7 @@ impl<'a> Block<'a> {
         a.mov(true, R11, RAX);
         a.alu_imm(AND, true, R11, -4096);
         a.store(8, state(jit(HERE)), R11);
-        a.alu(ADD, true, R11, state(jit(TAG)));
+        a.alu(ADD, true, R11, state(field!(tag)));
         let page = Mem { base: RSP, index: Some((RCX, 0)), disp: PAGES as i32 - STATE as i32, gs: false };
         a.alu(CMP, true, R11, page);
         let s = a.jcc(NE);
