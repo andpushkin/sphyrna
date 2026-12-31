@@ -424,4 +424,32 @@ mod tests {
             assert!(matches!(t.run(&mut c), Exit::Fault(libc::SIGSEGV, 1, 0x20)));
         }
     }
+
+    /// A signal ends every loop, whatever way it goes back. The loops are those of `tests/machine.rs`.
+    #[test]
+    fn signals_in_loops() {
+        let loops: [&[u8]; 5] = [
+            &[0xeb, 0xfe], // jmp to itself
+            &[0x31, 0xc0, 0x74, 0x01, 0xf4, 0x90, 0xeb, 0xf8], // xor eax, eax; jz over hlt; hlt; nop; jmp back
+            &[0x58, 0xe8, 0xfa, 0xff, 0xff, 0xff], // pop rax; call back
+            &[0x48, 0x8d, 0x05, 0xf9, 0xff, 0xff, 0xff, 0xff, 0xe0], // lea rax, [back]; jmp rax
+            &[0x48, 0x8d, 0x05, 0xf9, 0xff, 0xff, 0xff, 0x50, 0xc3], // lea rax, [back]; push rax; ret
+        ];
+        for (n, code) in loops.into_iter().enumerate() {
+            let at = place(code) as u64;
+            for interpret in [true, false] {
+                let (done, over) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let mut stack = [0u64; 64];
+                    let c = Box::leak(Box::new(Cpu { rip: at, ..Cpu::default() }));
+                    c.gpr[4] = &raw mut stack[32] as u64;
+                    // SAFETY: the state is never given back, and this field is only used as a flag.
+                    let pending = unsafe { AtomicU64::from_ptr(&raw mut c.pending) };
+                    std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(30)); pending.store(1, Relaxed) });
+                    done.send(matches!(Thread::new(interpret).run(c), Exit::Pending))
+                });
+                assert_eq!(over.recv_timeout(std::time::Duration::from_secs(5)), Ok(true), "loop {n}, interpret: {interpret}");
+            }
+        }
+    }
 }

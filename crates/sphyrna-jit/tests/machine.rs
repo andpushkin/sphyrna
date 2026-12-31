@@ -63,13 +63,15 @@ fn no_sleep_while_an_interrupt_waits() {
 /// An interrupt ends every loop, whatever way it goes back.
 #[test]
 fn interrupts_in_loops() {
-    let loops: [&[u8]; 4] = [
+    let loops: [&[u8]; 6] = [
         &[0xeb, 0xfe], // jmp to itself
         &[0x31, 0xc0, 0x74, 0xfc], // xor eax, eax; jz back
         // The test comes first, and the way back is a jump: xor eax, eax; jz over hlt; hlt; nop; jmp back
         &[0x31, 0xc0, 0x74, 0x01, 0xf4, 0x90, 0xeb, 0xf8],
         // The same with two parts that are not in their order: xor eax, eax; jmp 2; 1: nop; jmp to the start; 2: jz 3; hlt; 3: jmp 1
         &[0x31, 0xc0, 0xeb, 0x03, 0x90, 0xeb, 0xf9, 0x74, 0x01, 0xf4, 0xeb, 0xf8],
+        &[0x58, 0xe8, 0xfa, 0xff, 0xff, 0xff], // pop rax; call back
+        &[0x48, 0x8d, 0x05, 0xf9, 0xff, 0xff, 0xff, 0xff, 0xe0], // lea rax, [back]; jmp rax
     ];
     for (n, code) in loops.into_iter().enumerate() {
         for interpret in [true, false] { eprintln!("loop {n}, interpret: {interpret}"); run(code, 1, Some(Duration::from_millis(50)), interpret); }

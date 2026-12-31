@@ -283,8 +283,10 @@ fn collect(k: &mut dyn Source, start: u64) -> (Vec<Ins>, End) {
     (v, end)
 }
 
-/// Go to guest address x0 through the thread's table. `miss` is where to go if it is not there.
+/// Go to guest address x0 through the thread's table. `miss` is where to go if it is not there, or if a signal waits.
 pub fn lookup(a: &mut Asm, call: bool, miss: usize, base: usize) {
+    a.mem_i(true, 2, 1, CPU, crate::PENDING);
+    let wait = a.cbnz(false, 1);
     a.ubfiz(true, 1, 0, 4, LOOKUP_BITS);
     a.add(true, 1, LUT, 1, Sh::Lsl, 0);
     a.pair(true, 2, 2, 3, 1, 0);
@@ -293,6 +295,7 @@ pub fn lookup(a: &mut Asm, call: bool, miss: usize, base: usize) {
     if call { a.blr(3) } else { a.br(3) }
     let after = call.then(|| a.b());
     a.fix(bad);
+    a.fix(wait);
     a.imm(1, 0);
     a.imm(2, 0);
     let here = base + a.here();
@@ -744,6 +747,8 @@ impl Tr {
                     }
                     Call if i.is_call_near() || i.is_call_near_indirect() => {
                         let direct = i.is_call_near();
+                        // A loop can go back by a call as well, if it takes the return address off the stack. Nothing has changed yet.
+                        if direct && i.near_branch_target() <= i.ip() { self.poll(i.ip()) }
                         if !direct { self.target(i) }
                         self.guest(1, i.next_ip());
                         let after = if self.machine {
