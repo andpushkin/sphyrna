@@ -6,6 +6,7 @@ mod space;
 mod translate;
 mod vm;
 
+use crate::numbers::{control, page_slot, slot, JUMP_SLOTS, PAGE_SLOTS};
 use space::{Space, HIGH, LOW};
 use sphyrna_arm::{bits, finish, signed, step, Cpu, Note, Sys};
 use sphyrna_mem::{End, Ram};
@@ -308,10 +309,6 @@ fn fold(c: &mut Cpu) {
     let m = vm::mxcsr();
     c.fpsr |= (*m & 1) | (*m >> 2 & 7) << 1 | (*m >> 5 & 1) << 4;
     *m &= !0x3f
-}
-fn control(fpcr: u32) -> u32 {
-    // All exceptions but the one for invalid operations are masked. arm64 rounds to nearest, up, down, to zero.
-    0x1f00 | [0, 2, 1, 3][(fpcr >> 22 & 3) as usize] << 13
 }
 
 /// Memory for a processor in the machine.

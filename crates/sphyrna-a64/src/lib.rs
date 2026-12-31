@@ -1,6 +1,9 @@
 //! Encodes the arm64 instructions that the translator uses. The tests compare
 //! every form with the system's assembler.
 #![allow(clippy::too_many_arguments)]
+mod numbers;
+
+pub use numbers::{fits12, fits_mem};
 
 pub type R = u8;
 pub const ZR: R = 31;
@@ -88,10 +91,8 @@ impl Asm {
     pub fn adds(&mut self, wide: bool, d: R, n: R, m: R, sh: Sh, k: u32) { self.addsub(wide, false, true, d, n, m, sh, k) }
     pub fn sub(&mut self, wide: bool, d: R, n: R, m: R, sh: Sh, k: u32) { self.addsub(wide, true, false, d, n, m, sh, k) }
     pub fn subs(&mut self, wide: bool, d: R, n: R, m: R, sh: Sh, k: u32) { self.addsub(wide, true, true, d, n, m, sh, k) }
-    /// 12 bits, or 12 bits shifted by 12.
-    pub fn fits12(v: u64) -> bool { v < 4096 || v & 0xfff == 0 && v < 4096 << 12 }
     fn addsub_i(&mut self, wide: bool, sub: bool, s: bool, d: R, n: R, v: u64) {
-        assert!(Self::fits12(v));
+        assert!(fits12(v));
         let v = if v < 4096 { v as u32 } else { (v >> 12) as u32 | 1 << 12 };
         self.w(0x1100_0000 | (wide as u32) << 31 | (sub as u32) << 30 | (s as u32) << 29 | v << 10 | r(n) << 5 | r(d))
     }
@@ -198,7 +199,6 @@ impl Asm {
         let base = if size == 4 { 0x3c80_0000 } else { 0x3c00_0000 | size << 30 };
         self.mem_op(base | (load as u32) << 22, size, t, n, off)
     }
-    pub fn fits_mem(size: u32, off: i64) -> bool { (-256..256).contains(&off) || off >= 0 && off & ((1 << size) - 1) == 0 && off >> size < 4096 }
     fn mem_op(&mut self, base: u32, size: u32, t: R, n: R, off: i64) -> bool {
         if off >= 0 && off & ((1 << size) - 1) == 0 && off >> size < 4096 {
             self.w(base | 1 << 24 | ((off >> size) as u32) << 10 | r(n) << 5 | r(t));

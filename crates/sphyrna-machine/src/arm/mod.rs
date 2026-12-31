@@ -28,8 +28,7 @@ const TIMERS: [usize; 2] = [27, 30];
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Interrupts { V2, V3 }
 
-/// How the guest names a processor: 16 are a group.
-pub const fn number(n: usize) -> u32 { ((n as u32) >> 4) << 8 | n as u32 & 15 }
+pub use crate::numbers::number;
 
 /// What brings interrupts to the processors.
 enum Controller {

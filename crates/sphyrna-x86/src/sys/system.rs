@@ -1,7 +1,8 @@
 //! One instruction in a whole machine: those that only a kernel uses, and for all others the
 //! question whether they may touch the memory they want, asked before they change anything.
-use super::{base_of, limit_of, Fault, Sys, Table};
+use super::{Fault, Sys, Table};
 use crate::interp::{address, reg, set_reg, string_kind, string_one};
+use crate::numbers::{base_of, limit_of};
 use crate::{Cpu, Trap};
 use iced_x86::{Instruction, InstructionInfoOptions, MemorySize, Mnemonic, OpAccess, OpKind, Register};
 use sphyrna_mem::clock;

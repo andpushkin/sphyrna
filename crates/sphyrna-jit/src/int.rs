@@ -1,9 +1,9 @@
 //! Addresses, loads and stores, and templates for integer instructions.
 //! Scratch registers: x0 and x5 hold an address, x1-x4 values.
 use crate::block::*;
-use sphyrna_a64::{cc, Asm, Sh, R, ZR};
+use sphyrna_a64::{cc, fits12, fits_mem, Sh, R, ZR};
 use sphyrna_x86::iced_x86::{ConditionCode, Instruction, Mnemonic, OpKind, Register};
-use sphyrna_x86::C as BIT_C;
+use sphyrna_x86::{mask, C as BIT_C};
 use Sh::Lsl;
 
 #[derive(Clone, Copy)]
@@ -12,13 +12,12 @@ pub enum Addr { Off(R, i64), Index(R, R, bool) }
 fn high(r: Register) -> bool { matches!(r, Register::AH | Register::CH | Register::DH | Register::BH) }
 fn host(r: Register) -> R { gpr(if high(r) { r as usize - Register::AH as usize } else { r.full_register().number() }) }
 fn log2(size: usize) -> u32 { size.trailing_zeros() }
-fn mask(size: usize) -> u64 { if size == 8 { u64::MAX } else { (1 << (size * 8)) - 1 } }
 
 impl Tr {
     pub fn add_const(&mut self, d: R, n: R, v: i64) {
         if v == 0 { if d != n { self.a.mov(true, d, n) } }
-        else if Asm::fits12(v as u64) { self.a.add_i(true, d, n, v as u64) }
-        else if Asm::fits12(v.wrapping_neg() as u64) { self.a.sub_i(true, d, n, v.wrapping_neg() as u64) }
+        else if fits12(v as u64) { self.a.add_i(true, d, n, v as u64) }
+        else if fits12(v.wrapping_neg() as u64) { self.a.sub_i(true, d, n, v.wrapping_neg() as u64) }
         else { self.a.imm(5, v as u64); self.a.add(true, d, n, 5, Lsl, 0) }
     }
 
@@ -61,11 +60,11 @@ impl Tr {
             self.a.mem_i(true, 3, 5, CPU, seg);
             return Addr::Index(5, 0, false);
         }
-        if b.is_gpr64() && x == Register::None && Asm::fits_mem(size, disp) { return Addr::Off(host(b), disp) }
+        if b.is_gpr64() && x == Register::None && fits_mem(size, disp) { return Addr::Off(host(b), disp) }
         if b.is_gpr64() && x.is_gpr64() {
             let s = log2(i.memory_index_scale() as usize);
             if disp == 0 && (s == 0 || s == size) { return Addr::Index(host(b), host(x), s != 0) }
-            if disp != 0 && Asm::fits_mem(size, disp) {
+            if disp != 0 && fits_mem(size, disp) {
                 self.a.add(true, 0, host(b), host(x), Lsl, s);
                 return Addr::Off(0, disp);
             }
@@ -661,7 +660,7 @@ impl Tr {
                     Some(v) => {
                         // Adding -n carries exactly when subtracting n does not borrow, so CF stays right.
                         let neg = v.wrapping_neg() & mask(size);
-                        let (v, sub, ok) = if Asm::fits12(v) { (v, is_sub, true) } else { (neg, !is_sub, Asm::fits12(neg)) };
+                        let (v, sub, ok) = if fits12(v) { (v, is_sub, true) } else { (neg, !is_sub, fits12(neg)) };
                         if ok {
                             match (sub, flags) { (true, true) => self.a.subs_i(wide, z, a, v), (true, false) => self.a.sub_i(wide, d, a, v),
                                 (false, true) => self.a.adds_i(wide, z, a, v), (false, false) => self.a.add_i(wide, d, a, v) }
@@ -692,7 +691,7 @@ impl Tr {
                 // An unsigned comparison of the values extended with zeros.
                 let a = if to_mem { a } else { self.a.ubfx(false, 1, a, 0, size as u32 * 8); 1 };
                 match imm {
-                    Some(v) if Asm::fits12(v) => self.a.subs_i(false, 3, a, v),
+                    Some(v) if fits12(v) => self.a.subs_i(false, 3, a, v),
                     Some(v) => { self.a.imm(2, v); self.a.subs(false, 3, a, 2, Lsl, 0) }
                     None => {
                         let b = if Self::is_mem(i, 1) { b } else { self.a.ubfx(false, 2, b, 0, size as u32 * 8); 2 };

@@ -6,6 +6,7 @@
 pub mod arm;
 mod kick;
 pub mod net;
+mod numbers;
 pub mod pc;
 mod serial;
 pub mod terminal;

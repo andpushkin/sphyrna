@@ -1,6 +1,7 @@
 //! arm64 machines on arm64: the processors run the guest's code themselves. The kernel of the host does interrupts, timers and the
 //! calls to the firmware; devices are ours.
 use crate::ioctl;
+use crate::numbers::register;
 use sphyrna_machine::arm::{boot::Start, number, Interrupts, Machine, BOARD, LOCAL};
 use sphyrna_mem::{Bus, End};
 use std::fs::File;
@@ -28,8 +29,6 @@ const ADDRESS_BITS: u64 = 165;
 /// Bits of `INIT`: do not run before the guest asks for it, and PSCI.
 const OFF: u32 = 1;
 const FIRMWARE: u32 = 1 << 2;
-/// Names of registers: of 64 bits, by their place in `struct kvm_regs` in words of 32 bits.
-const fn register(at: u64) -> u64 { 0x6030_0000_0010_0000 | at / 4 }
 
 /// The kernel's interrupt controller. Its version: 3 where the processor can do it, or else 2.
 fn controller(vm: i32) -> Result<(OwnedFd, Interrupts)> {

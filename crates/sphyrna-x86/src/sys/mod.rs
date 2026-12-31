@@ -3,7 +3,8 @@
 mod mmu;
 mod system;
 
-pub use mmu::{lut_slot, Entry, Tables, LUT_BITS, TLB_BITS};
+pub use crate::numbers::{lut_slot, LUT_BITS, TLB_BITS};
+pub use mmu::{Entry, Tables};
 pub use system::{cpuid, step};
 
 use crate::{Cpu, MORE};
@@ -98,13 +99,6 @@ impl Sys {
         self.read_super(t.base.wrapping_add(at))
     }
 }
-/// The base address in a segment descriptor.
-fn base_of(d: u64) -> u64 { d >> 16 & 0xff_ffff | (d >> 56) << 24 }
-fn limit_of(d: u64) -> u32 {
-    let l = (d & 0xffff | d >> 32 & 0xf_0000) as u32;
-    if d >> 55 & 1 != 0 { l << 12 | 0xfff } else { l }
-}
-
 impl Cpu {
     /// The part for a whole machine. Only for code that runs in one.
     pub fn machine(&mut self) -> &mut Sys { self.sys.as_mut().expect("no machine") }

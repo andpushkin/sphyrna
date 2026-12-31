@@ -6,7 +6,7 @@ static NEXT: AtomicU64 = AtomicU64::new(0x7ffe_0000_0000);
 static NEXT_LOW: AtomicU64 = AtomicU64::new(0x4000_0000);
 const MAP_32BIT: i32 = 0x40;
 
-pub fn up(v: u64) -> u64 { v.wrapping_add(PAGE - 1) & !(PAGE - 1) }
+pub use crate::numbers::up;
 
 fn raw(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 {
     // The host never runs guest pages, it runs translations of them.

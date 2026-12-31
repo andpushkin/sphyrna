@@ -5,6 +5,7 @@
 #![cfg(target_arch = "aarch64")]
 mod f80;
 mod interp;
+mod numbers;
 mod simd;
 mod sse;
 mod strings;
@@ -13,6 +14,7 @@ mod x87;
 
 pub use iced_x86;
 pub use f80::F80;
+pub use numbers::mask;
 pub use x87::{restore as restore_fp, save as save_fp, xrestore, xsave, Fpu, XSAVE_SIZE};
 pub use interp::{cond, cpuid, level, limit, step, Trap};
 pub use simd::{Fused, base, high_imm, is_vex, shape, Shape};

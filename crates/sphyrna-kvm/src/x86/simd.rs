@@ -6,13 +6,10 @@
 use super::asm::*;
 use super::translate::{guest, state, Block, INTERPRET};
 use super::vm::PINNED_V;
+use crate::numbers::{each, halves, quads, words};
 use sphyrna_arm::{bit, bits, Cpu};
 use std::mem::offset_of;
 
-const fn each(b: u8) -> u128 { b as u128 * 0x0101_0101_0101_0101_0101_0101_0101_0101 }
-const fn halves(b: u16) -> u128 { b as u128 * 0x0001_0001_0001_0001_0001_0001_0001_0001 }
-const fn words(b: u32) -> u128 { b as u128 * 0x0000_0001_0000_0001_0000_0001_0000_0001 }
-const fn quads(b: u64) -> u128 { b as u128 | (b as u128) << 64 }
 /// A value in every element of 1 << s bytes.
 fn all(s: u32, v: u64) -> u128 { match s { 0 => each(v as u8), 1 => halves(v as u16), 2 => words(v as u32), _ => quads(v) } }
 /// Bytes to choose, from a function of the place.

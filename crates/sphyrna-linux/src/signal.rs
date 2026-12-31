@@ -3,6 +3,7 @@
 //! The host's handler only notes that a signal came. It is delivered where the
 //! guest's state is whole: between blocks, or after a system call.
 use crate::mem::errno;
+use crate::numbers::bit;
 use sphyrna_x86::Cpu;
 use std::cell::{Cell, UnsafeCell};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
@@ -25,7 +26,6 @@ static ACTIONS: Mutex<[Action; 65]> = Mutex::new([Action { handler: 0, flags: 0,
 
 /// Caused by instructions. This program needs them itself, so the host never blocks or ignores them.
 const OWN: u64 = bit(libc::SIGSEGV) | bit(libc::SIGBUS) | bit(libc::SIGILL);
-const fn bit(s: i32) -> u64 { 1 << (s - 1) }
 const XSTATE: u32 = 0x4650_5853;
 const XSTATE_END: u32 = 0x4650_5845;
 type Info = [u64; 16];

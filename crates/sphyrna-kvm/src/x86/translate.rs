@@ -6,6 +6,7 @@
 //!
 //! The guest's flags stay in the host's as long as nothing changes those, and go to `Cpu::flags` only if something may read them later.
 use super::asm::*;
+use crate::numbers::{ends, is_branch, is_direct, reads_flags, JUMP_SLOTS, PAGE_SLOTS};
 use super::vm::{CODE, JUMPS, JUMPS_SIZE, PAGES, PINNED, STATE, USERS};
 use sphyrna_arm::sys::{self, key};
 use sphyrna_arm::{bit, bits, logical_mask, signed, Cpu};
@@ -31,12 +32,8 @@ pub const MISSING: u32 = 5;
 /// What constants the vector instructions have, after the table of pages of programs.
 pub const CONSTANTS: usize = USERS + 0x2000;
 pub const MOST_CONSTANTS: usize = 512;
-/// Entries of the table of jumps, of 16 bytes: the tag and the place of the code.
-pub const JUMP_SLOTS: usize = JUMPS_SIZE / 16;
-pub fn slot(at: u64) -> usize { at as usize >> 2 & (JUMP_SLOTS - 1) }
-/// Entries of the table of pages with code, of 16 bytes: the tag and what stands for the page in the table of jumps.
-pub const PAGE_SLOTS: usize = 4096;
-pub fn page_slot(va: u64) -> usize { (va >> 12) as usize & (PAGE_SLOTS - 1) }
+// An entry of the table of jumps has 16 bytes: the tag and the place of the code.
+const _: () = assert!(16 * JUMP_SLOTS == JUMPS_SIZE);
 /// Entries of the table of pages of programs, of 32 bytes: tags for reading and writing, and what to add.
 pub const USER_SLOTS: usize = 256;
 /// In place of a tag for a program's memory: there is none. No entry of the table has it, nor are there tags of 0.
@@ -122,16 +119,6 @@ pub fn sets_flags(i: u32) -> bool {
         _ => false,
     }
 }
-fn reads_flags(i: u32) -> bool {
-    match bits(i, 24, 5) {
-        // Instructions of the system may cause an exception, which saves them.
-        0b10100 | 0b10101 => matches!(i >> 24, 0x54 | 0xd4 | 0xd5),
-        0b11010 => matches!(bits(i, 21, 3), 0 | 2 | 4),
-        0b11110 => i >> 24 == 0x1e && bit(i, 21) && matches!(bits(i, 10, 2), 1 | 3),
-        _ => false,
-    }
-}
-fn is_branch(i: u32) -> bool { bits(i, 26, 3) == 5 }
 
 impl Mode {
     /// All of it but the page, below the bits that an address may have.
@@ -1280,10 +1267,6 @@ fn target(i: u32) -> Option<i64> {
         _ => None,
     }
 }
-/// A direct branch, or something in the middle of a block.
-fn is_direct(i: u32) -> bool { matches!(i >> 24, 0x14..=0x17 | 0x34..=0x37 | 0xb4..=0xb7 | 0x54) }
-/// Nothing after it belongs to the block.
-fn ends(i: u32) -> bool { matches!(i >> 24, 0x14..=0x17 | 0x94..=0x97 | 0xd4 | 0xd6 | 0xd7) || i == 0 }
 
 pub fn state(disp: i32) -> Mem { Mem { base: RSP, index: None, disp, gs: false } }
 pub fn at(base: u8, disp: i32) -> Mem { Mem { base, index: None, disp, gs: false } }

@@ -3,6 +3,7 @@
 //! Most of AVX and AVX2 is the older instructions again, for both halves of a register and with
 //! a destination of its own. So `base` gives the older name, and `shape` says how the halves go together.
 use crate::interp::{address, load, op_size, reg, set_reg, store, Trap};
+use crate::numbers::{at, times2};
 use crate::sse::*;
 use crate::{Cpu, C, Z};
 use iced_x86::{EncodingKind, Instruction, Mnemonic, OpKind, Register};
@@ -70,12 +71,6 @@ fn put2(c: &mut Cpu, r: Register, v: [u128; 2]) {
     c.high[k] = if r.is_ymm() { v[1] } else { 0 };
 }
 
-/// Lane `k` of `size` bytes, extended.
-fn at(v: u128, size: u32, k: u32, signed: bool) -> i64 {
-    let x = (v >> (8 * size * k)) as u64;
-    let s = 64 - 8 * size;
-    if signed { (x << s) as i64 >> s } else { (x << s >> s) as i64 }
-}
 fn pairs(a: u128, b: u128, size: u32, f: impl Fn(i64, i64) -> i64) -> u128 {
     let n = 16 / size;
     let m = u128::MAX >> (128 - 8 * size);
@@ -147,7 +142,6 @@ fn sbox() -> &'static [[u8; 256]; 2] {
         [f, b]
     })
 }
-fn times2(x: u8) -> u8 { x << 1 ^ (x >> 7) * 0x1b }
 fn times(x: u8, n: u8) -> u8 { let (mut r, mut x) = (0, x); for k in 0..4 { if n >> k & 1 != 0 { r ^= x } x = times2(x) } r }
 fn mix(v: u128, by: [u8; 4]) -> u128 {
     let v = v.to_le_bytes();

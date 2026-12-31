@@ -3,10 +3,9 @@
 //! An entry is tagged with the page and, in the 12 bits below it, with the address space it belongs to.
 //! So a change of address space or of privilege only changes the tag to look for, and nothing is thrown away.
 use super::{Fault, Sys};
+use crate::numbers::{canonical, tlb_slot, LUT_BITS, TLB_BITS};
 use sphyrna_mem::Ram;
 
-pub const TLB_BITS: u32 = 12;
-pub const LUT_BITS: u32 = 13;
 const PAGE: u64 = 4096;
 /// The address space of supervisor code. Its entries for pages that are not global go when CR3 changes.
 const SUPER: u64 = 1;
@@ -27,10 +26,6 @@ impl Tables {
     pub fn new() -> Box<Tables> { Box::new(Tables { tlb: [Entry::default(); 1 << TLB_BITS], lut: [[0; 2]; 1 << LUT_BITS] }) }
 }
 
-/// Where an address is in `Tables::lut`.
-pub fn lut_slot(a: u64) -> usize { (a ^ a >> 12) as usize & ((1 << LUT_BITS) - 1) }
-fn slot(a: u64) -> usize { (a >> 12) as usize & ((1 << TLB_BITS) - 1) }
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind { Read, Write, Fetch }
 
@@ -47,8 +42,6 @@ const LARGE: u64 = 0x80;
 const GLOBAL: u64 = 0x100;
 const NX: u64 = 1 << 63;
 const FRAME: u64 = 0x000f_ffff_ffff_f000;
-
-fn canonical(a: u64) -> bool { (a as i64) << 16 >> 16 == a as i64 }
 
 impl Sys {
     /// The tag of the present address space and privilege.
@@ -95,7 +88,7 @@ impl Sys {
         let v = a & !(PAGE - 1);
         let (tag, to) = (v | space, (h as u64).wrapping_sub(v));
         let write = p.write && !self.ram.is_watched(p.at >> 12);
-        let k = slot(a);
+        let k = tlb_slot(a);
         self.tables.tlb[k] = Entry { read: tag, read_at: to, write: if write { tag } else { 0 }, write_at: to };
         if space == SUPER && !p.global { self.soft.push(k as u16) }
         if p.level > 0 { self.large.insert(a >> 21); self.giant |= p.level > 1 }
@@ -105,7 +98,7 @@ impl Sys {
     /// Host address of a guest address that is known already.
     pub fn host(&self, a: u64, size: usize, write: bool) -> Option<u64> { self.host_in(self.space(), a, size, write) }
     fn host_in(&self, space: u64, a: u64, size: usize, write: bool) -> Option<u64> {
-        let e = &self.tables.tlb[slot(a)];
+        let e = &self.tables.tlb[tlb_slot(a)];
         let (tag, to) = if write { (e.write, e.write_at) } else { (e.read, e.read_at) };
         (tag == a.wrapping_add(size as u64 - 1) & !(PAGE - 1) | space).then(|| a.wrapping_add(to))
     }
@@ -218,7 +211,7 @@ impl Sys {
     /// Forget one page in all address spaces: they share the slot.
     pub fn flush_page(&mut self, a: u64) {
         if self.giant || self.large.contains(&(a >> 21)) { return self.flush_all() }
-        self.tables.tlb[slot(a)] = Entry::default();
+        self.tables.tlb[tlb_slot(a)] = Entry::default();
         if self.executed.contains(&(a >> 12)) { self.forget_code() }
     }
     pub(super) fn flush_pcid(&mut self, pcid: usize) {

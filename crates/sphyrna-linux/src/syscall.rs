@@ -1,6 +1,7 @@
 //! x86-64 Linux system calls. Most have the same arguments on arm64 under
 //! another number. The rest differ in flags, structures or argument order.
 use crate::mem::{errno, map, up};
+use crate::numbers::open_flags;
 use crate::{host_path, process, signal};
 use libc::*;
 use sphyrna_x86::Cpu;
@@ -48,15 +49,6 @@ fn brk(to: u64) -> u64 {
     };
     if ok == 0 { b.now = to }
     b.now
-}
-
-// Open flags whose values differ: (x86-64, arm64).
-const OPEN: [(u64, u64); 4] = [(0o200000, 0o40000), (0o400000, 0o100000), (0o40000, 0o200000), (0o100000, 0o400000)];
-fn open_flags(f: u64, to_host: bool) -> u64 {
-    OPEN.iter().fold(f & !0o740000, |r, (x, a)| {
-        let (from, to) = if to_host { (x, a) } else { (a, x) };
-        if f & from != 0 { r | to } else { r }
-    })
 }
 
 /// A path of the guest, changed if the file is in the sysroot.
@@ -220,7 +212,7 @@ pub fn syscall(c: &mut Cpu) -> Flow {
     let r: i64 = match n {
         0 => host!(SYS_read, a, b, d),
         1 => host!(SYS_write, a, b, d),
-        2 => library(a, b).unwrap_or_else(|| host!(SYS_openat, CWD, path(a).as_ptr(), open_flags(b, true), d)),
+        2 => library(a, b).unwrap_or_else(|| host!(SYS_openat, CWD, path(a).as_ptr(), open_flags(b), d)),
         3 => host!(SYS_close, a),
         4 | 6 | 5 | 262 => unsafe {
             let mut s: stat = std::mem::zeroed();
@@ -328,8 +320,8 @@ pub fn syscall(c: &mut Cpu) -> Flow {
             r
         },
         72 => match b as i32 {
-            F_GETFL => match host!(SYS_fcntl, a, b) { r if r < 0 => r, r => open_flags(r as u64, false) as i64 },
-            F_SETFL => host!(SYS_fcntl, a, b, open_flags(d, true)),
+            F_GETFL => match host!(SYS_fcntl, a, b) { r if r < 0 => r, r => open_flags(r as u64) as i64 },
+            F_SETFL => host!(SYS_fcntl, a, b, open_flags(d)),
             _ => host!(SYS_fcntl, a, b, d),
         },
         73 => host!(SYS_flock, a, b),
@@ -435,7 +427,7 @@ pub fn syscall(c: &mut Cpu) -> Flow {
             host!(SYS_epoll_ctl, a, b, d, &ev as *const _)
         }
         234 => host!(SYS_tgkill, a, b, d),
-        257 => library(b, d).unwrap_or_else(|| host!(SYS_openat, a as i32 as i64, path(b).as_ptr(), open_flags(d, true), e)),
+        257 => library(b, d).unwrap_or_else(|| host!(SYS_openat, a as i32 as i64, path(b).as_ptr(), open_flags(d), e)),
         258 => host!(SYS_mkdirat, a as i32 as i64, path(b).as_ptr(), d),
         260 => host!(SYS_fchownat, a as i32 as i64, path(b).as_ptr(), d, e, f),
         263 => host!(SYS_unlinkat, a as i32 as i64, path(b).as_ptr(), d),
@@ -456,8 +448,8 @@ pub fn syscall(c: &mut Cpu) -> Flow {
         288 => host!(SYS_accept4, a, b, d, e),
         290 => host!(SYS_eventfd2, a, b),
         291 => host!(SYS_epoll_create1, a),
-        292 => host!(SYS_dup3, a, b, open_flags(d, true)),
-        293 => host!(SYS_pipe2, a, open_flags(b, true)),
+        292 => host!(SYS_dup3, a, b, open_flags(d)),
+        293 => host!(SYS_pipe2, a, open_flags(b)),
         295 => host!(SYS_preadv, a, b, d, e, f),
         296 => host!(SYS_pwritev, a, b, d, e, f),
         302 => host!(SYS_prlimit64, a, b, d, e),

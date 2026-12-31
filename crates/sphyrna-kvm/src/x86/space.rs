@@ -2,6 +2,7 @@
 //! and cleared when the guest says that it changed those.
 use super::vm::{self, ADDRESS, LARGE, NX, P, U, USED, W, WINDOW_SLOT};
 use super::Map;
+use crate::numbers::index;
 use sphyrna_arm::mmu::{EL0, READ, RUN, WRITE};
 use sphyrna_arm::Sys;
 
@@ -36,8 +37,6 @@ pub fn tag(n: &mut u64) -> u64 {
     z = (z ^ z >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
     (z ^ z >> 31) & !3 | 1
 }
-
-fn index(va: u64, level: u32) -> usize { (va >> (12 + 9 * (level - 1)) & 511) as usize }
 
 impl Space {
     pub fn cr3(&self) -> u64 { self.root | self.pcid | vm::NOFLUSH }

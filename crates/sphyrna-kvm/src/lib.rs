@@ -1,4 +1,7 @@
 //! Machines that run with the help of KVM.
+// Each kind of host needs other ones of these.
+#[allow(dead_code)]
+mod numbers;
 #[cfg(target_arch = "aarch64")]
 pub mod native;
 #[cfg(target_arch = "x86_64")]

@@ -1,3 +1,4 @@
+use crate::numbers::{mask, sext};
 use crate::{Cpu, C, N, V, Z};
 use iced_x86::{Code, ConditionCode, Instruction, Mnemonic, OpKind, Register};
 use std::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::SeqCst};
@@ -13,14 +14,6 @@ pub enum Trap {
     Privileged,
     /// A gap in this program, not a fault of the guest.
     Unsupported,
-}
-
-pub(crate) fn mask(size: usize) -> u64 {
-    if size >= 8 { u64::MAX } else { (1 << (size * 8)) - 1 }
-}
-fn sext(v: u64, size: usize) -> i64 {
-    let s = 64 - size as u32 * 8;
-    ((v << s) as i64) >> s
 }
 
 // For a Linux process, guest memory is host memory at the same address, so a bad guest pointer
