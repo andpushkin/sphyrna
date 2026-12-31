@@ -247,6 +247,24 @@ machine, what the disk's file has afterwards, and the power off. CI does this fo
 x86-64, and for arm64 machines on x86-64, before anything is released, next to `sphyrna docker` with two containers on both kinds of
 computers and the packages in four distributions.
 
+## Packages
+
+`packaging/build.sh` builds all five for the computer's own architecture: `.deb`, `.rpm` and Arch Linux with a program for glibc 2.28 and later,
+Alpine and `.tar.gz` with a static one. `packaging/test.sh` installs them in containers of Debian 11 and stable, Ubuntu 22.04 and newest,
+AlmaLinux 8 and 10, Fedora, Arch Linux, Alpine and BusyBox, and uses each: for an x86-64 program on arm64, for a small arm64 machine on
+x86-64. CI does both for each commit. Arch Linux has no official image for arm64, so that package is built but not tested.
+
+The [website](https://andpushkin.github.io/sphyrna/) is `site/index.html`. The workflow *Page* publishes it, together with an apt and an
+rpm repository of the newest release's packages (`packaging/apt-repo.sh`, `packaging/rpm-repo.sh`), after it has installed from both
+(`packaging/test-repos.sh`). They are signed with the key in the secret `REPO_SIGNING_KEY`. It is made once, and must stay the same:
+
+```sh
+export GNUPGHOME=$(mktemp -d)
+gpg --batch --passphrase '' --quick-gen-key 'sphyrna packages' rsa4096 sign never
+gpg --batch --armor --export-secret-keys >sphyrna-signing-key.asc    # keep a copy in a safe place
+gh secret set REPO_SIGNING_KEY -R andpushkin/sphyrna <sphyrna-signing-key.asc
+```
+
 ## Unit tests
 
 `cargo test --workspace` runs 153 tests on arm64 and x86-64 together. No computer runs all of them:

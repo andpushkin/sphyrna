@@ -3,7 +3,7 @@
 [![CI](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml/badge.svg)](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml)
 
 A fast emulator and virtualizer in Rust. It runs on arm64 and on x86-64 Linux, and emulates both, with KVM and without it.
-It never needs root.
+It never needs root. [Website](https://andpushkin.github.io/sphyrna/)
 
 | | on an arm64 computer | on an x86-64 computer |
 |---|---|---|
@@ -32,17 +32,38 @@ machines on arm64, are only a [design](docs/DESIGN.md).
 
 ## Install
 
-There is a package for arm64 and one for x86-64, for Debian 11, Ubuntu 22.04 and later. Take yours from the
-[newest release](https://github.com/andpushkin/sphyrna/releases/latest):
+On Debian 11, Ubuntu 22.04 and later, on arm64 and x86-64, add the [apt repository](https://andpushkin.github.io/sphyrna/apt/):
 
 ```sh
-sudo apt install ./sphyrna_*_arm64.deb    # on arm64
-sudo apt install ./sphyrna_*_amd64.deb    # on x86-64; fast with /dev/kvm
+sudo curl -fsSL -o /usr/share/keyrings/sphyrna.gpg https://andpushkin.github.io/sphyrna/apt/sphyrna.gpg
+sudo curl -fsSL -o /etc/apt/sources.list.d/sphyrna.sources https://andpushkin.github.io/sphyrna/apt/sphyrna.sources
+sudo apt update && sudo apt install sphyrna
 ```
 
-Every [CI run](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml?query=branch%3Amain) builds both, too: open the
-newest one and take `deb-arm64` or `deb-amd64` under *Artifacts* (GitHub asks for a login), then unpack the zip.
-Or build it from the source with `packaging/deb.sh`, or only the program:
+On Fedora, RHEL 8 and later, the [rpm repository](https://andpushkin.github.io/sphyrna/rpm/), which is also for openSUSE:
+
+```sh
+sudo curl -fsSL -o /etc/yum.repos.d/sphyrna.repo https://andpushkin.github.io/sphyrna/rpm/sphyrna.repo
+sudo dnf install sphyrna
+```
+
+From then on it is updated with the rest of the system. For others, each
+[release](https://github.com/andpushkin/sphyrna/releases/latest) has packages for arm64 and x86-64:
+
+| | |
+|---|---|
+| Debian, Ubuntu without the repository | `sudo apt install ./sphyrna_*.deb` |
+| Fedora, RHEL without the repository | `sudo dnf install ./sphyrna-*.rpm` |
+| Arch Linux | `sudo pacman -U sphyrna-*.pkg.tar.zst` |
+| Alpine | `sudo apk add --allow-untrusted ./sphyrna_*.apk` |
+| Any other | one program without libraries in the `.tar.gz` |
+
+The last two cannot take the graphics and C libraries of an arm64 computer for x86-64 programs: use `--sysroot` there.
+On x86-64, sphyrna is fast only if you may open `/dev/kvm`.
+
+Every [CI run](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml?query=branch%3Amain) builds all of them, too: open the
+newest one and take `packages-arm64` or `packages-amd64` under *Artifacts* (GitHub asks for a login).
+Or build them from the source with `packaging/build.sh`, or only the program:
 
 ```sh
 cargo install --git https://github.com/andpushkin/sphyrna sphyrna
