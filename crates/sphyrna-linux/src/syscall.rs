@@ -127,7 +127,7 @@ fn clone(c: &mut Cpu, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) ->
         0 => {
             if stack != 0 { c.gpr[4] = stack }
             if flags & CLONE_SETTLS as u64 != 0 { c.fs = tls }
-            if flags & CLONE_CHILD_SETTID as u64 != 0 { unsafe { (ctid as *mut i32).write(gettid()) } }
+            if flags & CLONE_CHILD_SETTID as u64 != 0 { unsafe { (ctid as *mut i32).write(getpid()) } }
             CLEAR_TID.set(clear);
             0
         }

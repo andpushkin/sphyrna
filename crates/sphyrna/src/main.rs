@@ -77,7 +77,7 @@ fn spawn(mut cpu: Cpu, clear_tid: u64) -> i32 {
     let (tx, rx) = std::sync::mpsc::channel();
     // As much stack as a native thread would have: native libraries use it.
     let thread = std::thread::Builder::new().stack_size(8 << 20).spawn(move || {
-        tx.send(unsafe { libc::gettid() }).unwrap();
+        tx.send(unsafe { libc::syscall(libc::SYS_gettid) } as i32).unwrap(); // glibc has gettid() since 2.30 only
         run(&mut cpu);
         sphyrna_linux::thread_ended(clear_tid);
     });
