@@ -40,17 +40,25 @@ impl Alarm {
         std::thread::Builder::new().name("alarm".into()).spawn(move || {
             let (times, changed) = &*shared;
             let mut g = times.lock().unwrap();
+            // The last time that came, and when the next one may, if they come regularly.
+            let (mut last, mut next) = (0, u64::MAX);
             loop {
-                let left = if g.at == u64::MAX { Duration::from_secs(3600) } else { until(g.at) };
-                if left.is_zero() { g.at = u64::MAX; kick.now(); continue }
-                g.looks = g.at;
+                if g.at != u64::MAX && until(g.at).is_zero() {
+                    next = g.at.saturating_add(g.at.saturating_sub(last));
+                    last = g.at;
+                    g.at = u64::MAX;
+                    kick.now();
+                }
+                if next != u64::MAX && until(next).is_zero() { next = u64::MAX }
+                g.looks = g.at.min(next);
+                let left = if g.looks == u64::MAX { Duration::from_secs(3600) } else { until(g.looks).min(Duration::from_secs(3600)) };
                 g = changed.wait_timeout(g, left).unwrap().0;
             }
         }).expect("cannot start a thread");
         Alarm(a)
     }
     /// The thread needs no wake-up here if it looks again before that time anyway.
-    /// Kernels set the timer thousands of times in a second, and most of these times never come.
+    /// The clock of a kernel ticks thousands of times in a second, and the thread expects the next tick by itself.
     pub fn set(&self, at: u64) {
         let mut g = self.0.0.lock().unwrap();
         g.at = at;
