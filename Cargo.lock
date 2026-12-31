@@ -84,4 +84,5 @@ name = "seam-x86"
 version = "0.0.0"
 dependencies = [
  "iced-x86",
+ "seam-mem",
 ]

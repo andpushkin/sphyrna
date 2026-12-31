@@ -1,11 +1,12 @@
-//! The state of an x86-64 processor in user mode, and a slow interpreter that
-//! says what each instruction does. The translator is tested against it, and
-//! uses it for instructions it has no template for.
+//! The state of an x86-64 processor, and a slow interpreter that says what each
+//! instruction does. The translator is tested against it, and uses it for
+//! instructions it has no template for. `sys` adds what only a whole machine needs.
 mod f80;
 mod interp;
 mod simd;
 mod sse;
 mod strings;
+pub mod sys;
 mod x87;
 
 pub use iced_x86;
@@ -46,13 +47,25 @@ pub struct Cpu {
     pub outside: u64,
     /// The upper halves of YMM0 to YMM15.
     pub high: [u128; 16],
+    /// The interrupt flag.
+    pub iflag: u64,
+    /// An interrupt waits for the interrupt flag.
+    pub waiting: u64,
+    /// Flags that mean nothing to ordinary instructions: `MORE`.
+    pub more: u64,
+    /// The rest of the processor, if there is a whole machine around it and not a Linux process.
+    pub sys: Option<Box<sys::Sys>>,
+    pub kernel_gs: u64,
     pub fpu: Fpu,
 }
+/// TF, IOPL, NT, RF, AC and ID.
+pub const MORE: u64 = 1 << 8 | 3 << 12 | 1 << 14 | 1 << 16 | 1 << 18 | 1 << 21;
 
 impl Default for Cpu {
     fn default() -> Self {
         Cpu { gpr: [0; 16], rip: 0, nzcv: 0, pf: 1, af: 0, fs: 0, gs: 0, df: 0, ordered: 0,
-              jit: [0; 8], xmm: [0; 16], mxcsr: 0x1f80, pending: 0, outside: 0, high: [0; 16], fpu: Fpu::default() }
+              jit: [0; 8], xmm: [0; 16], mxcsr: 0x1f80, pending: 0, outside: 0, high: [0; 16],
+              iflag: 1, waiting: 0, more: 0, sys: None, kernel_gs: 0, fpu: Fpu::default() }
     }
 }
 
@@ -68,7 +81,7 @@ impl Cpu {
     }
 
     pub fn rflags(&self) -> u64 {
-        0x202 | self.cf() as u64 | (self.parity() as u64) << 2 | (self.af & 0x10)
+        2 | self.iflag << 9 | self.more | self.cf() as u64 | (self.parity() as u64) << 2 | (self.af & 0x10)
             | (self.zf() as u64) << 6 | (self.sf() as u64) << 7 | (self.df & 1) << 10
             | (self.of() as u64) << 11
     }
@@ -99,6 +112,10 @@ mod tests {
         assert_eq!(offset_of!(Cpu, pending), 520);
         assert_eq!(offset_of!(Cpu, outside), 528);
         assert_eq!(offset_of!(Cpu, high), 544);
+        assert_eq!(offset_of!(Cpu, iflag), 800);
+        assert_eq!(offset_of!(Cpu, waiting), 808);
+        assert_eq!(offset_of!(Cpu, more), 816);
+        assert_eq!(offset_of!(Cpu, kernel_gs), 832);
     }
 
     #[test]

@@ -73,6 +73,28 @@ impl Ram {
     }
     pub fn write_bytes(&self, at: u64, b: &[u8]) { for (k, b) in b.iter().enumerate() { self.write(at + k as u64, *b) } }
 
+    /// Copy forwards, as `rep movs` does with elements of `unit` bytes. False if that is not the same as a plain copy.
+    pub fn copy(&self, from: u64, to: u64, len: u64, unit: u64) -> bool {
+        if to > from && to - from < len || from > to && from - to < unit { return false }
+        let (Some(a), Some(b)) = (self.host(from, len), self.host(to, len)) else { return false };
+        // SAFETY: both are RAM.
+        unsafe { std::ptr::copy(a, b, len as usize) }
+        self.wrote(to, len);
+        true
+    }
+    /// Fill with the lowest `unit` bytes of `v`. False if it is not RAM.
+    pub fn fill(&self, to: u64, len: u64, v: u64, unit: usize) -> bool {
+        let Some(p) = self.host(to, len) else { return false };
+        let b = v.to_le_bytes();
+        // SAFETY: the range is RAM.
+        unsafe {
+            if b[..unit].iter().all(|x| *x == b[0]) { p.write_bytes(b[0], len as usize) }
+            else { for k in 0..len as usize { p.add(k).write(b[k % unit]) } }
+        }
+        self.wrote(to, len);
+        true
+    }
+
     /// Let the kernel move data between a file and the pieces of memory in `to`, without a copy here.
     /// Says how many bytes were moved.
     pub fn transfer(&self, f: &impl AsRawFd, offset: Option<u64>, to: &[(u64, u32)], into_file: bool) -> std::io::Result<usize> {

@@ -23,9 +23,11 @@ fn sext(v: u64, size: usize) -> i64 {
     ((v << s) as i64) >> s
 }
 
-// Guest memory is host memory at the same address, so a bad guest pointer
-// faults on the host, and the signal handler deals with it.
+// For a Linux process, guest memory is host memory at the same address, so a bad guest pointer
+// faults on the host, and the signal handler deals with it. In a whole machine, `sys::step` has
+// made sure that the access is allowed, and here it only has to be found.
 pub(crate) fn load(c: &Cpu, a: u64, size: usize) -> u64 {
+    let a = match &c.sys { None => a, Some(s) => match s.host(a, size, false) { Some(a) => a, None => return s.load(a, size) } };
     let v = unsafe {
         match size {
             1 => (a as *const u8).read_volatile() as u64,
@@ -38,6 +40,7 @@ pub(crate) fn load(c: &Cpu, a: u64, size: usize) -> u64 {
     v
 }
 pub(crate) fn store(c: &Cpu, a: u64, size: usize, v: u64) {
+    let a = match &c.sys { None => a, Some(s) => match s.host(a, size, true) { Some(a) => a, None => return s.store(a, size, v) } };
     if c.ordered != 0 { fence(SeqCst) }
     unsafe {
         match size {
@@ -241,16 +244,17 @@ fn shift(c: &mut Cpu, m: Mnemonic, a: u64, count: u64, size: usize) -> u64 {
 /// Read, change and write memory as one step, for `lock` and `xchg`.
 /// Unaligned locked accesses are not atomic; arm64 has no way to do them.
 fn locked(c: &mut Cpu, a: u64, size: usize, mut f: impl FnMut(&mut Cpu, u64) -> u64) -> u64 {
-    if a & (size as u64 - 1) != 0 {
+    let place = match &c.sys { None => Some(a), Some(s) => s.host(a, size, true) };
+    let Some(place) = place.filter(|a| a & (size as u64 - 1) == 0) else {
         fence(SeqCst);
         let old = load(c, a, size);
         let new = f(c, old);
         store(c, a, size, new);
         fence(SeqCst);
         return old;
-    }
+    };
     macro_rules! go { ($t:ty, $p:ty) => { unsafe {
-        let p = &*(a as *const $t);
+        let p = &*(place as *const $t);
         let mut old = p.load(SeqCst);
         loop {
             let new = f(c, old as u64) as $p;
@@ -282,22 +286,24 @@ fn modify(c: &mut Cpu, i: &Instruction, mut f: impl FnMut(&mut Cpu, u64) -> u64)
     }
 }
 
-fn push(c: &mut Cpu, v: u64) {
+pub(crate) fn push(c: &mut Cpu, v: u64) {
     store(c, c.gpr[4].wrapping_sub(8), 8, v);
     c.gpr[4] = c.gpr[4].wrapping_sub(8);
 }
-fn pop(c: &mut Cpu) -> u64 {
+pub(crate) fn pop(c: &mut Cpu) -> u64 {
     let v = load(c, c.gpr[4], 8);
     c.gpr[4] = c.gpr[4].wrapping_add(8);
     v
 }
 
-fn string(c: &mut Cpu, i: &Instruction, m: Mnemonic, size: usize) {
+fn string(c: &mut Cpu, i: &Instruction, m: Mnemonic, size: usize) { while string_one(c, i, m, size) {} }
+/// One element of a string instruction. Says whether there is more to do.
+pub(crate) fn string_one(c: &mut Cpu, i: &Instruction, m: Mnemonic, size: usize) -> bool {
     use Mnemonic::*;
     let step = if c.df & 1 != 0 { (size as u64).wrapping_neg() } else { size as u64 };
     let rep = i.has_rep_prefix() || i.has_repne_prefix();
-    loop {
-        if rep && c.gpr[1] == 0 { return }
+    {
+        if rep && c.gpr[1] == 0 { return false }
         let (si, di) = (c.gpr[6], c.gpr[7]);
         match m {
             Movsb => { let v = load(c, si, size); store(c, di, size, v) }
@@ -308,10 +314,24 @@ fn string(c: &mut Cpu, i: &Instruction, m: Mnemonic, size: usize) {
         }
         if m != Stosb && m != Scasb { c.gpr[6] = si.wrapping_add(step) }
         if m != Lodsb { c.gpr[7] = di.wrapping_add(step) }
-        if !rep { return }
+        if !rep { return false }
         c.gpr[1] -= 1;
-        if matches!(m, Scasb | Cmpsb) && c.zf() != i.has_rep_prefix() { return }
+        c.gpr[1] != 0 && !(matches!(m, Scasb | Cmpsb) && c.zf() != i.has_rep_prefix())
     }
+}
+/// What kind of string instruction it is, by its byte form, and the size of an element.
+pub(crate) fn string_kind(i: &Instruction) -> Option<(Mnemonic, usize)> {
+    use Mnemonic::*;
+    Some(match i.mnemonic() {
+        Movsb => (Movsb, 1), Movsw => (Movsb, 2), Movsq => (Movsb, 8),
+        Movsd if i.code() == Code::Movsd_m32_m32 => (Movsb, 4),
+        Stosb => (Stosb, 1), Stosw => (Stosb, 2), Stosd => (Stosb, 4), Stosq => (Stosb, 8),
+        Lodsb => (Lodsb, 1), Lodsw => (Lodsb, 2), Lodsd => (Lodsb, 4), Lodsq => (Lodsb, 8),
+        Scasb => (Scasb, 1), Scasw => (Scasb, 2), Scasd => (Scasb, 4), Scasq => (Scasb, 8),
+        Cmpsb => (Cmpsb, 1), Cmpsw => (Cmpsb, 2), Cmpsq => (Cmpsb, 8),
+        Cmpsd if i.code() == Code::Cmpsd_m32_m32 => (Cmpsb, 4),
+        _ => return None,
+    })
 }
 
 static LEVEL: AtomicU8 = AtomicU8::new(3);
@@ -416,6 +436,11 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
     let size = if i.op_count() > 0 { op_size(i, 0) } else { 0 };
     if crate::simd::is_vex(i) {
         if !bmi(c, i, m, size) { crate::simd::vex(c, i)? }
+        c.rip = next;
+        return Ok(());
+    }
+    if let Some((m, s)) = string_kind(i) {
+        string(c, i, m, s);
         c.rip = next;
         return Ok(());
     }
@@ -573,7 +598,14 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
                 old == want
             } else {
                 if a & 15 != 0 { return Err(Trap::Privileged) }
-                let (lo, hi, ok) = cas16(a, c.gpr[0], c.gpr[2], c.gpr[3], c.gpr[1]);
+                let place = match &c.sys { None => Some(a), Some(s) => s.host(a, 16, true) };
+                let (lo, hi, ok) = if let Some(a) = place { cas16(a, c.gpr[0], c.gpr[2], c.gpr[3], c.gpr[1]) } else {
+                    // Only in a machine, on a page that is watched: the processor is alone with it.
+                    let (lo, hi) = (load(c, a, 8), load(c, a.wrapping_add(8), 8));
+                    let ok = (lo, hi) == (c.gpr[0], c.gpr[2]);
+                    if ok { store(c, a, 8, c.gpr[3]); store(c, a.wrapping_add(8), 8, c.gpr[1]) }
+                    (lo, hi, ok)
+                };
                 if !ok { (c.gpr[0], c.gpr[2]) = (lo, hi) }
                 ok
             };
@@ -658,19 +690,6 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
             c.rip = if go { i.near_branch_target() } else { next };
             return Ok(());
         }
-        Movsb | Movsw | Movsq | Stosb | Stosw | Stosd | Stosq | Lodsb | Lodsw | Lodsd | Lodsq
-        | Scasb | Scasw | Scasd | Scasq | Cmpsb | Cmpsw | Cmpsq => {
-            let (m, s) = match m {
-                Movsb => (Movsb, 1), Movsw => (Movsb, 2), Movsq => (Movsb, 8),
-                Stosb => (Stosb, 1), Stosw => (Stosb, 2), Stosd => (Stosb, 4), Stosq => (Stosb, 8),
-                Lodsb => (Lodsb, 1), Lodsw => (Lodsb, 2), Lodsd => (Lodsb, 4), Lodsq => (Lodsb, 8),
-                Scasb => (Scasb, 1), Scasw => (Scasb, 2), Scasd => (Scasb, 4), Scasq => (Scasb, 8),
-                Cmpsb => (Cmpsb, 1), Cmpsw => (Cmpsb, 2), _ => (Cmpsb, 8),
-            };
-            string(c, i, m, s)
-        }
-        Movsd if i.code() == Code::Movsd_m32_m32 => string(c, i, Movsb, 4),
-        Cmpsd if i.code() == Code::Cmpsd_m32_m32 => string(c, i, Cmpsb, 4),
         Cld => c.df = 0,
         Std => c.df = 1,
         Clc => c.set_flag(C, false),
