@@ -35,6 +35,8 @@ const MOST: u32 = 256;
 impl Queue {
     pub fn pop(&mut self, ram: &Ram) -> Option<Request> {
         if !self.ready || ram.read::<u16>(self.available + 2) == self.next { return None }
+        // Processors other than that of the guest may see the request later than its number.
+        fence(SeqCst);
         let mask = self.size as u16 - 1;
         let head: u16 = ram.read(self.available + 4 + 2 * (self.next & mask) as u64);
         self.next = self.next.wrapping_add(1);
@@ -145,6 +147,9 @@ impl Window {
             // Nor would one after those that were found now.
             if self.queues.iter().map(|q| q.next).eq(asked) { break }
         }
+        // The guest asks for an interrupt and looks for what was given back once more. Here it is the other way round: what was given
+        // back must be seen before its wish is read, or both miss it.
+        fence(SeqCst);
         let mut tell = false;
         for q in self.queues.iter_mut().filter(|q| q.ready) { tell |= q.wanted(ram, by_index) }
         self.interrupt |= tell as u32;
