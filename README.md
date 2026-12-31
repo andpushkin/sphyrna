@@ -1,19 +1,39 @@
 # sphyrna
 
-A design for a virtualizer in Rust with the flexibility of QEMU/KVM and, where
-the workload allows it, the speed of box86/box64. The first target is x86-64
-guests on arm64 Linux hosts.
+[![CI](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml/badge.svg)](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml)
 
-**Status:** two modes work, both without KVM:
+Runs x86-64 Linux programs, Docker containers and whole machines on arm64 Linux, without KVM and without root.
+Written in Rust. Its aim is the flexibility of QEMU/KVM with, where the workload allows it, the speed of box86/box64.
 
-- `app`: runs x86-64 Linux programs on arm64 Linux, like box64;
-- `full`: a whole x86-64 machine. It boots Ubuntu 26.04 to the login, runs its programs and powers off.
+```sh
+sphyrna docker run -it --rm ubuntu bash    # an x86-64 container, with the ordinary, unchanged Docker
+sphyrna ./x86-64-program                   # one program, like box64
+sphyrna boot --kernel vmlinuz --disk ubuntu.raw --append "console=ttyS0 root=/dev/vda1"    # a whole machine
+```
 
-On top of `full`, `sphyrna docker` runs x86-64 containers with the ordinary, unchanged Docker.
+**Status:** a young program with [known gaps](docs/STATUS.md#known-gaps). Two modes work: `app` for single programs, and
+`full` for a whole x86-64 machine, which boots Ubuntu 26.04 and carries `sphyrna docker`. The modes `hybrid` and
+`native`, KVM, and guests of other architectures are only a [design](docs/DESIGN.md).
 
-The modes `hybrid` and `native`, KVM and guests of other architectures are only a
-[design](docs/DESIGN.md). This is a young program with [known gaps](docs/STATUS.md#known-gaps).
+*Sphyrna* is the genus of the hammerhead sharks.
 
+## Install
+
+On arm64, with Debian 11, Ubuntu 22.04 or later:
+
+```sh
+sudo apt install ./sphyrna_*_arm64.deb
+```
+
+Every [CI run](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml?query=branch%3Amain) builds this package: open the
+newest one and take `deb` under *Artifacts* (GitHub asks for a login), then unpack the zip.
+Or build it from the source with `packaging/deb.sh`, or only the program:
+
+```sh
+cargo install --git https://github.com/andpushkin/sphyrna sphyrna
+```
+
+## Speed
 
 On a Galaxy S20 FE, compared with the same program built for arm64:
 
@@ -54,9 +74,8 @@ choose the place, with one translator and one set of devices behind all of them.
 ## Use
 
 ```sh
-cargo build --release
-target/release/sphyrna ./static-x86-64-program
-target/release/sphyrna --sysroot DIR DIR/usr/bin/program    # DIR: files of an x86-64 system
+sphyrna ./static-x86-64-program
+sphyrna --sysroot DIR DIR/usr/bin/program    # DIR: files of an x86-64 system
 ```
 
 - `--sysroot DIR`: look for files there first, such as the x86-64 `libc.so.6`
@@ -69,9 +88,9 @@ target/release/sphyrna --sysroot DIR DIR/usr/bin/program    # DIR: files of an x
 x86-64 containers. `sphyrna docker` is the ordinary `docker` command, with a machine made for it:
 
 ```sh
-target/release/sphyrna docker run -it --rm ubuntu bash
-target/release/sphyrna docker run -d --name web -p 8080:80 -v ~/site:/usr/share/nginx/html nginx
-target/release/sphyrna docker exec -it web sh
+sphyrna docker run -it --rm ubuntu bash
+sphyrna docker run -d --name web -p 8080:80 -v ~/site:/usr/share/nginx/html nginx
+sphyrna docker exec -it web sh
 ```
 
 The first use makes the machine: it downloads Ubuntu's minimal image and installs Ubuntu's own Docker in it, which
@@ -85,7 +104,7 @@ takes about three minutes. It needs the `docker` command and `curl` on this comp
 A whole machine, from a kernel (bzImage) and raw disk images:
 
 ```sh
-target/release/sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubuntu.raw,temporary
+sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubuntu.raw,temporary
 ```
 
 - `--disk FILE`, `FILE,ro` or `FILE,temporary`: the last keeps no changes. More than one is possible
@@ -104,3 +123,14 @@ target/release/sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/v
 cd experiments/costs
 cargo run --release -- 7    # the number of the CPU to measure; arm64 Linux with LRCPC
 ```
+
+## Tests
+
+```sh
+cargo test --release --workspace
+cargo build --release && tests/programs.sh    # needs gcc-x86-64-linux-gnu
+```
+
+## Licence
+
+[MIT](LICENSE)
