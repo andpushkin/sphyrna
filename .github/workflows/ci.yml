@@ -43,6 +43,29 @@ jobs:
       - run: RUSTFLAGS="-D warnings" cargo test --release --locked --workspace
       - run: RUSTFLAGS="-D warnings" cargo build --release --locked
 
+  proofs:
+    name: Proofs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - uses: actions/cache@v5
+        id: anneal
+        with:
+          path: |
+            ~/.cargo/bin/cargo-anneal
+            ~/.cache/anneal
+          key: anneal-${{ runner.os }}-${{ runner.arch }}-0.2.0-alpha.19
+      - name: Install Anneal
+        if: steps.anneal.outputs.cache-hit != 'true'
+        run: cargo install cargo-anneal --version 0.2.0-alpha.19 --locked && cargo anneal setup
+      - name: Anneal runs its tools in a sandbox of bubblewrap
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: proofs/verify.sh
+
   deb:
     name: Package
     runs-on: ubuntu-24.04-arm
