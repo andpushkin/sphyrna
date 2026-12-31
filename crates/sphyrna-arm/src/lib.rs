@@ -6,11 +6,13 @@
 pub mod fp;
 mod int;
 pub mod mmu;
+mod numbers;
 mod run;
 mod simd;
 pub mod sys;
 
-pub use int::{cond_holds, mask as logical_mask, step};
+pub use int::{mask as logical_mask, step};
+pub use numbers::{bit, bits, cond_holds, flags, signed};
 pub use run::{finish, run};
 pub use simd::constant;
 pub use mmu::{Access, Leaf};
@@ -98,19 +100,6 @@ impl Cpu {
               second: [], pending: 0, third: [], sp_el0: 0, kernel_thread: 0, el: 1, own_sp: 1, sp_el1: 0, daif: 0x3c0, pan: 0, waiting: 0, elr: 0, spsr: 0, esr: 0, far: 0, sys }
     }
     /// N, Z, C and V as the bits 3 to 0.
-    pub fn nzcv(&self) -> u32 {
-        let f = self.flags;
-        ((f >> 15 & 1) << 3 | (f >> 14 & 1) << 2 | (f >> 8 & 1) << 1 | f & 1) as u32
-    }
+    pub fn nzcv(&self) -> u32 { numbers::nzcv(self.flags) }
     pub fn set_nzcv(&mut self, v: u32) { self.flags = flags(v) }
 }
-pub fn flags(v: u32) -> u64 { let v = v as u64; (v >> 3 & 1) << 15 | (v >> 2 & 1) << 14 | (v >> 1 & 1) << 8 | v & 1 }
-
-/// `n` bits of `i` from `at`.
-#[inline(always)]
-pub fn bits(i: u32, at: u32, n: u32) -> u32 { i >> at & ((1 << n) - 1) }
-#[inline(always)]
-pub fn bit(i: u32, at: u32) -> bool { i >> at & 1 != 0 }
-/// The low `n` bits of `v`, as a signed number.
-#[inline(always)]
-pub fn signed(v: u64, n: u32) -> u64 { ((v << (64 - n)) as i64 >> (64 - n)) as u64 }

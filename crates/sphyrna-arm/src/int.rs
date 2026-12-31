@@ -1,5 +1,6 @@
 //! Instructions for whole numbers, branches, loads and stores.
-use crate::{bit, bits, signed, sys, Cpu, Trap, R};
+use crate::numbers::{bit, bits, cond_holds, extend, logic_flags, shift, signed};
+use crate::{sys, Cpu, Trap, R};
 
 /// One instruction. If it does not finish, `pc` still points to it.
 pub fn step(c: &mut Cpu) -> R {
@@ -32,12 +33,6 @@ impl Cpu {
     fn set_w(&mut self, n: u32, v: u64, wide: bool) { self.set(n, if wide { v } else { v as u32 as u64 }) }
 }
 
-pub fn cond_holds(c: u32, nzcv: u32) -> bool {
-    let (n, z, cc, v) = (nzcv & 8 != 0, nzcv & 4 != 0, nzcv & 2 != 0, nzcv & 1 != 0);
-    let r = match c >> 1 { 0 => z, 1 => cc, 2 => n, 3 => v, 4 => cc && !z, 5 => n == v, 6 => n == v && !z, _ => return true };
-    r != (c & 1 != 0)
-}
-
 /// a + b + carry, with N, Z, C and V.
 fn add(a: u64, b: u64, carry: bool, wide: bool) -> (u64, u32) {
     if wide {
@@ -52,10 +47,6 @@ fn add(a: u64, b: u64, carry: bool, wide: bool) -> (u64, u32) {
         let v = (!(a ^ b) & (a ^ s)) >> 31;
         (s as u64, (s >> 31) << 3 | ((s == 0) as u32) << 2 | ((t >> 32) as u32) << 1 | v)
     }
-}
-fn logic_flags(v: u64, wide: bool) -> u32 {
-    let v = if wide { v } else { v << 32 };
-    ((v >> 63) as u32) << 3 | ((v == 0) as u32) << 2
 }
 
 /// The constant of a logical instruction. None: there is no such instruction.
@@ -166,16 +157,6 @@ fn branch(c: &mut Cpu, i: u32, pc: u64) -> R {
     Ok(())
 }
 
-fn shift(v: u64, kind: u32, n: u32, wide: bool) -> u64 {
-    if wide { match kind { 0 => v << n, 1 => v >> n, 2 => (v as i64 >> n) as u64, _ => v.rotate_right(n) } }
-    else { let v = v as u32; (match kind { 0 => v << n, 1 => v >> n, 2 => (v as i32 >> n) as u32, _ => v.rotate_right(n) }) as u64 }
-}
-/// Extended as `uxtb` to `sxtx`, then shifted.
-fn extend(v: u64, kind: u32, by: u32) -> u64 {
-    let n = 8 << (kind & 3);
-    let v = if n == 64 { v } else if kind & 4 != 0 { signed(v, n) } else { v & ((1 << n) - 1) };
-    v << by
-}
 
 fn register(c: &mut Cpu, i: u32) -> R {
     let (d, n, m, wide) = (bits(i, 0, 5), bits(i, 5, 5), bits(i, 16, 5), bit(i, 31));

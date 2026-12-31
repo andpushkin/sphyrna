@@ -1,11 +1,11 @@
 //! Floating-point and vector instructions.
 use crate::fp::{self, Float, Host, Op, Round};
-use crate::{bit, bits, signed, Cpu, Trap, R};
+use crate::numbers::{bit, bits, el, signed, word};
+use crate::{Cpu, Trap, R};
 
 /// FPSR: a number was too large for its place.
 const QC: u32 = 1 << 27;
 
-fn el(v: u128, s: u32, k: u32) -> u64 { let n = 8 << s; (v >> (n * k)) as u64 & (u64::MAX >> (64 - n)) }
 fn sel(v: u128, s: u32, k: u32) -> i128 { signed(el(v, s, k), 8 << s) as i64 as i128 }
 fn put(v: &mut u128, s: u32, k: u32, x: u64) {
     let n = 8 << s;
@@ -715,7 +715,6 @@ fn aes(c: &mut Cpu, i: u32) -> R {
     Ok(())
 }
 
-fn word(v: u128, k: u32) -> u32 { (v >> (32 * k)) as u32 }
 fn words(w: [u32; 4]) -> u128 { w.iter().rev().fold(0, |v, w| v << 32 | *w as u128) }
 fn sha_three(c: &mut Cpu, i: u32) -> R {
     let (d, n, m) = (bits(i, 0, 5) as usize, bits(i, 5, 5) as usize, bits(i, 16, 5) as usize);

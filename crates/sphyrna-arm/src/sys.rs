@@ -1,5 +1,6 @@
 //! What only a whole machine has: system registers, exceptions, and the instructions for them.
 use crate::mmu::{Access, Known, KNOWN, NOTHING, EL0, READ, WRITE};
+pub use crate::numbers::key;
 use crate::{bit, bits, Cpu, Trap, R};
 use sphyrna_mem::{ArmBus, Ram};
 use std::sync::Arc;
@@ -41,8 +42,6 @@ pub struct Sys {
     pub asked: bool,
     pub known: Box<[Known; KNOWN]>,
 }
-
-pub const fn key(op0: u32, op1: u32, crn: u32, crm: u32, op2: u32) -> u32 { op0 << 14 | op1 << 11 | crn << 7 | crm << 3 | op2 }
 
 fn name(k: u32) -> (u32, u32, u32, u32) { (k >> 11 & 7, k >> 7 & 15, k >> 3 & 15, k & 7) }
 
