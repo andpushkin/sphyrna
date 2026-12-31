@@ -1,5 +1,6 @@
 //! A 16550 serial port on the terminal.
 use crate::kick::Kick;
+use crate::terminal;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
@@ -25,9 +26,16 @@ impl Serial {
         let to = typed.clone();
         std::thread::Builder::new().name("terminal".into()).spawn(move || {
             let mut b = [0; 256];
+            let mut keys = terminal::raw().then(terminal::Keys::default);
             while let Ok(n) = std::io::stdin().read(&mut b) {
                 if n == 0 { break }
-                to.lock().unwrap().extend(&b[..n]);
+                match &mut keys {
+                    None => to.lock().unwrap().extend(&b[..n]),
+                    Some(k) => {
+                        let Some(b) = k.typed(&b[..n]) else { terminal::restore(); std::process::exit(0) };
+                        to.lock().unwrap().extend(b)
+                    }
+                }
                 kick.now();
             }
         }).expect("cannot start a thread");

@@ -5,6 +5,7 @@ mod apic;
 pub mod boot;
 mod kick;
 mod serial;
+pub mod terminal;
 pub mod virtio;
 
 pub use kick::Kick;

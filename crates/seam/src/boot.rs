@@ -8,7 +8,7 @@ use seam_x86::Cpu;
 use std::ffi::OsString;
 use std::fs::File;
 
-const USAGE: &str = "usage: seam boot --kernel FILE [--initrd FILE] [--append TEXT] [--memory MIB] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]...";
+const USAGE: &str = "usage: seam boot --kernel FILE [--initrd FILE] [--append TEXT] [--memory MIB] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]...\nCtrl-A x stops the machine.";
 
 pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
     let mut interpret = false;
@@ -50,6 +50,7 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
     let (c, pending) = seam_jit::full::flag(Box::leak(Box::new(c)));
     kick.attach(pending);
     let end = seam_jit::full::run(c, pending, interpret);
+    seam_machine::terminal::restore();
     std::process::exit(match end { End::Off => 0, End::Reset => 3 })
 }
 
