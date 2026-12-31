@@ -12,3 +12,4 @@ sphyrna-mem.workspace = true
 libc.workspace = true
 rustix.workspace = true
 miniz_oxide.workspace = true
+ruzstd.workspace = true

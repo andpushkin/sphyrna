@@ -104,6 +104,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+
+[[package]]
 name = "serde"
 version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -147,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "serde_json",
@@ -163,11 +169,11 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-a64"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "sphyrna-arm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "sphyrna-a64",
  "sphyrna-mem",
@@ -175,14 +181,14 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-fuzz"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "iced-x86",
 ]
 
 [[package]]
 name = "sphyrna-jit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "iced-x86",
  "libc",
@@ -194,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-kvm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "iced-x86",
  "libc",
@@ -206,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-linux"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "sphyrna-x86",
@@ -214,24 +220,25 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-machine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "miniz_oxide",
  "rustix",
+ "ruzstd",
  "sphyrna-mem",
 ]
 
 [[package]]
 name = "sphyrna-mem"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "sphyrna-thunk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "sphyrna-x86",
@@ -239,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-x86"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "iced-x86",
  "sphyrna-mem",
