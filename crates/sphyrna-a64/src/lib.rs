@@ -310,6 +310,7 @@ mod tests {
     use std::process::Command;
 
     #[test]
+    #[cfg_attr(not(target_arch = "aarch64"), ignore = "needs an assembler for arm64")]
     fn same_as_the_assembler() {
         let mut a = Asm::default();
         let mut text = String::from(".arch armv8.2-a+rcpc+crypto\n");
