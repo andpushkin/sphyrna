@@ -9,13 +9,13 @@ use seam_x86::Cpu;
 use std::ffi::OsString;
 use std::fs::File;
 
-const USAGE: &str = "usage: seam boot --kernel FILE [--initrd FILE] [--append TEXT] [--memory MIB] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]...\nCtrl-A x stops the machine.";
+const USAGE: &str = "usage: seam boot --kernel FILE [--initrd FILE] [--append TEXT] [--memory MIB] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]... [--publish DOCKERSOCKET]\nCtrl-A x stops the machine.";
 
 pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
     let mut interpret = false;
     let (mut kernel, mut initrd, mut append, mut memory) = (None, None, String::from("console=ttyS0"), 2048u64);
     let mut disks = vec![];
-    let (mut net, mut doors) = (false, vec![]);
+    let (mut net, mut doors, mut publish) = (false, vec![], None);
     while let Some(a) = args.next() {
         let a = a.to_string_lossy().into_owned();
         let mut value = || args.next().unwrap_or_else(|| fail(&format!("{a} needs a value\n{USAGE}")));
@@ -33,6 +33,7 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
             }
             "--net" => net = true,
             "--forward" => doors.push(door(&value().to_string_lossy())),
+            "--publish" => publish = Some(value()),
             "--interp" => interpret = true,
             "--cpu" => seam_x86::limit(crate::cpu_level(value().to_str())),
             _ => { eprintln!("{USAGE}"); std::process::exit(if a == "--help" || a == "-h" { 0 } else { 127 }) }
@@ -48,6 +49,7 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
     m.add(Box::new(Entropy::new().unwrap_or_else(|e| fail(&format!("/dev/urandom: {e}")))));
     if net || !doors.is_empty() {
         let n = Nat::new(m.kick.clone(), doors).unwrap_or_else(|e| fail(&format!("no network: {e}")));
+        if let Some(p) = publish { crate::docker::publish(p.into(), n.doors()) }
         m.add(Box::new(Net::new(n)));
     }
     m.describe();

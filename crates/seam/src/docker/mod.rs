@@ -3,6 +3,9 @@
 //! Nothing of Docker is changed. The machine runs Ubuntu with Ubuntu's Docker; it is made at the first use
 //! and started when needed. The command on this computer is the one that is installed here, told by
 //! `DOCKER_HOST` where the daemon is.
+mod ports;
+pub use ports::publish;
+
 use crate::fail;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -142,7 +145,8 @@ impl Machine {
                 .args(["--memory", &std::env::var("SEAM_MEMORY").unwrap_or("2048".into())])
                 .args(["--append", "console=ttyS0 root=/dev/vda rw mitigations=off net.ifnames=0"])
                 .arg("--disk").arg(self.at("disk.raw"))
-                .arg("--forward").arg(forward("docker.sock", "=2375")).arg("--forward").arg(forward("off.sock", "=9"));
+                .arg("--forward").arg(forward("docker.sock", "=2375")).arg("--forward").arg(forward("off.sock", "=9"))
+                .arg("--publish").arg(self.at("docker.sock"));
             need(c.stderr(need(log.try_clone(), "console.log")).stdout(log).spawn(), "seam boot");
         }
         let begin = Instant::now();

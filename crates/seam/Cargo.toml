@@ -12,3 +12,4 @@ seam-linux.workspace = true
 libc.workspace = true
 seam-jit.workspace = true
 seam-thunk.workspace = true
+serde_json.workspace = true

@@ -11,6 +11,7 @@ pub struct Event { pub id: u64, pub input: bool, pub output: bool }
 
 pub struct Poll {
     fd: OwnedFd,
+    kick: Arc<Kick>,
     events: Mutex<Vec<Event>>,
     any: AtomicBool,
     /// Something is under way that needs a look by the clock.
@@ -20,7 +21,7 @@ pub struct Poll {
 const TICK: i64 = 100;
 impl Poll {
     pub fn new(kick: Arc<Kick>) -> Result<Arc<Poll>> {
-        let p = Arc::new(Poll { fd: epoll::create(epoll::CreateFlags::CLOEXEC)?, events: Mutex::default(), any: AtomicBool::new(false),
+        let p = Arc::new(Poll { fd: epoll::create(epoll::CreateFlags::CLOEXEC)?, kick, events: Mutex::default(), any: AtomicBool::new(false),
             timers: AtomicBool::new(false), tick: AtomicBool::new(false) });
         let q = p.clone();
         std::thread::Builder::new().name("network".into()).spawn(move || {
@@ -35,12 +36,13 @@ impl Poll {
                     let f = e.flags;
                     Event { id: e.data.u64(), input: f.intersects(F::IN | F::RDHUP | F::HUP | F::ERR), output: f.intersects(F::OUT | F::HUP | F::ERR) }
                 }));
-                q.any.store(true, Release);
-                kick.now();
+                q.call()
             }
         })?;
         Ok(p)
     }
+    /// Let the processor look.
+    pub fn call(&self) { self.any.store(true, Release); self.kick.now() }
     /// Report changes of this socket under `id`.
     pub fn add(&self, s: impl AsFd, id: u64) -> Result<()> {
         use epoll::EventFlags as F;

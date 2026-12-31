@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::{ErrorKind, Result};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::os::unix::net::UnixListener;
-use std::sync::{atomic::Ordering::Relaxed, Arc};
+use std::sync::{atomic::Ordering::Relaxed, mpsc, Arc};
 use std::time::{Duration, Instant};
 use tcp::{Flow, Segment, ACK, RST, SYN};
 
@@ -28,6 +28,16 @@ const MAC: [u8; 6] = [0x52, 0x55, 10, 0, 2, 2];
 
 /// Where connections into the guest come from.
 pub enum Door { Unix(UnixListener), Tcp(TcpListener) }
+
+enum Change { Open(Door, u16), Close(u16) }
+/// Opens and closes doors while the machine runs, from any thread.
+#[derive(Clone)]
+pub struct Doors { changes: mpsc::Sender<Change>, poll: Arc<Poll> }
+impl Doors {
+    pub fn open(&self, d: Door, port: u16) { let _ = self.changes.send(Change::Open(d, port)); self.poll.call() }
+    /// Connections that exist go on.
+    pub fn close(&self, port: u16) { let _ = self.changes.send(Change::Close(port)); self.poll.call() }
+}
 
 struct Port { socket: UdpSocket, guest: Address, used: Instant }
 
@@ -41,6 +51,7 @@ pub struct Nat {
     ports: HashMap<u64, Port>,
     by_port: HashMap<Address, u64>,
     doors: HashMap<u64, (Door, u16)>,
+    changes: (mpsc::Sender<Change>, mpsc::Receiver<Change>),
     /// Small packets for the guest.
     ready: VecDeque<Vec<u8>>,
     mac: [u8; 6],
@@ -87,16 +98,19 @@ impl Nat {
     pub fn new(kick: Arc<Kick>, doors: Vec<(Door, u16)>) -> Result<Nat> {
         let poll = Poll::new(kick)?;
         let mut n = Nat { poll, next: 1, flows: HashMap::new(), by_ends: HashMap::new(), busy: BTreeSet::new(), ports: HashMap::new(), by_port: HashMap::new(),
-            doors: HashMap::new(), ready: VecDeque::new(), mac: [0xff; 6], names: names(), start: std::process::id() << 12 };
-        for d in doors {
-            let id = n.id();
-            match &d.0 {
-                Door::Unix(l) => { l.set_nonblocking(true)?; n.poll.add(l, id)? }
-                Door::Tcp(l) => { l.set_nonblocking(true)?; n.poll.add(l, id)? }
-            }
-            n.doors.insert(id, d);
-        }
+            doors: HashMap::new(), changes: mpsc::channel(), ready: VecDeque::new(), mac: [0xff; 6], names: names(), start: std::process::id() << 12 };
+        for (d, port) in doors { n.open(d, port)? }
         Ok(n)
+    }
+    pub fn doors(&self) -> Doors { Doors { changes: self.changes.0.clone(), poll: self.poll.clone() } }
+    fn open(&mut self, d: Door, port: u16) -> Result<()> {
+        let id = self.id();
+        match &d {
+            Door::Unix(l) => { l.set_nonblocking(true)?; self.poll.add(l, id)? }
+            Door::Tcp(l) => { l.set_nonblocking(true)?; self.poll.add(l, id)? }
+        }
+        self.doors.insert(id, (d, port));
+        Ok(())
     }
     fn id(&mut self) -> u64 { self.next += 1; self.next }
     fn first(&mut self) -> u32 { self.start = self.start.wrapping_mul(0x5bd1_e995).wrapping_add(0x3039); self.start }
@@ -291,6 +305,12 @@ impl Nat {
 
     fn events(&mut self) {
         let Some((events, tick)) = self.poll.take() else { return };
+        while let Ok(c) = self.changes.1.try_recv() {
+            match c {
+                Change::Open(d, port) => { let _ = self.open(d, port); }
+                Change::Close(port) => self.doors.retain(|_, d| d.1 != port),
+            }
+        }
         for e in events {
             if let Some(f) = self.flows.get_mut(&e.id) { f.event(e.input, e.output); self.busy.insert(e.id); }
             else if self.ports.contains_key(&e.id) { self.heard(e.id) } else { self.accept(e.id) }
