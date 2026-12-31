@@ -11,6 +11,7 @@ fn main() {
     if args.next_if(|a| a == "boot").is_some() { boot::main(args) }
     if args.next_if(|a| a == "docker").is_some() { docker::main(args) }
     if args.next_if(|a| a == "machine").is_some() { docker::machine(args) }
+    if args.next_if(|a| a == "--version").is_some() { println!("sphyrna {}", env!("CARGO_PKG_VERSION")); return }
     #[cfg(target_arch = "aarch64")]
     app::main(args);
     #[cfg(not(target_arch = "aarch64"))]
