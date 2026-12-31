@@ -172,7 +172,9 @@ For arm64 guests:
   instructions were compared; what differed was looked into and repaired. One sequence differs only in the company of others, also when it is interpreted: it
   reads memory outside of what a sequence is given.
 - **Ubuntu 24.04** boots, all units start, and hashes, AES and sums of `sin` and `sqrt` are the same as on the host.
-- **The engine's own memory**, `tests/boot/window.py`: run inside of the guest, it checks that programs cannot change it.
+- **The engine's own memory**, `tests/boot/window.py`: run inside of the guest, it checks that programs cannot change it, nor
+  through it the code of others.
+- **Large pages**, `tests/boot/pages.py`: run inside of the guest, it checks that all of such a page is forgotten when it goes.
 
 ## Unit tests
 

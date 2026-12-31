@@ -22,16 +22,16 @@ are only a [design](docs/DESIGN.md).
 
 ## Install
 
-The package is for arm64. On x86-64, build from the source: there `sphyrna boot` for arm64 machines is all there is.
-
-On arm64, with Debian 11, Ubuntu 22.04 or later:
+There is a package for arm64 and one for x86-64, for Debian 11, Ubuntu 22.04 and later. Take yours from the
+[newest release](https://github.com/andpushkin/sphyrna/releases/latest):
 
 ```sh
-sudo apt install ./sphyrna_*_arm64.deb
+sudo apt install ./sphyrna_*_arm64.deb    # on arm64: everything
+sudo apt install ./sphyrna_*_amd64.deb    # on x86-64: `sphyrna boot` for arm64 machines, which is all there is; needs /dev/kvm
 ```
 
-Every [CI run](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml?query=branch%3Amain) builds this package: open the
-newest one and take `deb` under *Artifacts* (GitHub asks for a login), then unpack the zip.
+Every [CI run](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml?query=branch%3Amain) builds both, too: open the
+newest one and take `deb-arm64` or `deb-amd64` under *Artifacts* (GitHub asks for a login), then unpack the zip.
 Or build it from the source with `packaging/deb.sh`, or only the program:
 
 ```sh
