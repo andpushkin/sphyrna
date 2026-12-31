@@ -106,6 +106,8 @@ fn x86(_: &File, _: Options, _: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dy
 /// A kernel for arm64: by KVM alone on an arm64 computer, translated inside of a KVM machine on x86-64.
 fn arm64(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
     use sphyrna_arm::{Cpu, Sys};
+    #[cfg(target_arch = "aarch64")]
+    if !o.interpret { return native(kernel, o, devices).unwrap_or_else(|e| fail(&format!("KVM: {e} (--interp does without it, slowly)"))) }
     if o.processors > 1 { fail("a translated machine has one processor only") }
     let mut m = arm::Machine::new(o.memory).unwrap_or_else(|e| fail(&format!("cannot make the machine: {e}")));
     for d in devices(&m.ram, &m.kick) { m.add(d) }
@@ -128,6 +130,15 @@ fn arm64(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) 
     static PENDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     kick.attach(&PENDING);
     sphyrna_arm::run(&mut c, &PENDING)
+}
+
+#[cfg(target_arch = "aarch64")]
+fn native(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> std::io::Result<End> {
+    let vm = sphyrna_kvm::native::Vm::new(o.processors)?;
+    let mut m = arm::Machine::native(o.memory, o.processors, vm.kind, vm.raise()?)?;
+    for d in devices(&m.ram, &m.kick) { m.add(d) }
+    let start = arm::boot::linux(&m.ram, kernel, o.initrd.as_ref(), |i| m.describe(&o.append, i)).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
+    vm.run(m, start)
 }
 
 fn open(p: OsString) -> File { File::open(&p).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display()))) }

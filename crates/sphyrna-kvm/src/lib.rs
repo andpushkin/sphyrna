@@ -1,4 +1,6 @@
 //! Machines that run with the help of KVM.
+#[cfg(target_arch = "aarch64")]
+pub mod native;
 #[cfg(target_arch = "x86_64")]
 pub mod x86;
 
