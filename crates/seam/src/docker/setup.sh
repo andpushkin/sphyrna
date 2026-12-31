@@ -55,20 +55,25 @@ DNS=10.0.2.3
 LinkLocalAddressing=no
 IPv6AcceptRA=no
 X
-# Docker's own service takes its sockets from systemd. This gives it one more, which only the
-# other end of the network card can reach: no container, not even with the network of the host.
+# Docker's own service takes its sockets from systemd. This gives it one more, for the other end of the
+# network card only. The device keeps containers with a network of their own out, the address those
+# with the network of the machine.
 mkdir -p $R/etc/systemd/system/docker.socket.d
 cat > $R/etc/systemd/system/docker.socket.d/seam.conf <<X
 [Socket]
 ListenStream=10.0.2.15:2375
 BindToDevice=eth0
 FreeBind=yes
+IPAddressDeny=any
+IPAddressAllow=10.0.2.2
 X
 cat > $R/etc/systemd/system/seam-off.socket <<X
 [Socket]
 ListenStream=10.0.2.15:9
 BindToDevice=eth0
 FreeBind=yes
+IPAddressDeny=any
+IPAddressAllow=10.0.2.2
 Accept=yes
 [Install]
 WantedBy=sockets.target
@@ -80,7 +85,8 @@ X
 chroot $R systemctl -q enable systemd-networkd systemd-resolved docker.socket docker.service seam-off.socket
 # Docker loads its own profile; the many of other programs are of no use here and take long.
 chroot $R systemctl -q mask apparmor.service systemd-networkd-wait-online.service apt-daily.timer apt-daily-upgrade.timer \
-    e2scrub_all.timer e2scrub_reap.service fstrim.timer man-db.timer motd-news.timer ssh.service ssh.socket getty@tty1.service
+    e2scrub_all.timer e2scrub_reap.service fstrim.timer man-db.timer motd-news.timer ssh.service ssh.socket getty@tty1.service \
+    apport.service keyboard-setup.service console-setup.service netplan-configure.service systemd-logind.service
 chroot $R systemd-machine-id-setup > /dev/null
 
 say "saving the kernel"
