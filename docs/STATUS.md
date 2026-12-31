@@ -174,6 +174,23 @@ For arm64 guests:
 - **Ubuntu 24.04** boots, all units start, and hashes, AES and sums of `sin` and `sqrt` are the same as on the host.
 - **The engine's own memory**, `tests/boot/window.py`: run inside of the guest, it checks that programs cannot change it.
 
+## Proofs
+
+`proofs/verify.sh` checks proofs with [Anneal](https://github.com/google/anneal) 0.2.0-alpha.19, which reads what the compiler made of
+a Rust function and lets Lean check a proof about it.
+
+| Function | What is proven for all arguments |
+|---|---|
+| `fits` in `crates/sphyrna-mem/src/bounds.rs` | It returns, does nothing undefined, and says whether `start + len <= size` as natural numbers, which cannot wrap. |
+
+`Ram::host` asks `fits` before it makes a pointer to RAM of a machine. That it asks, and that the mapping is as big as it
+says, is not proven. Neither is anything else in sphyrna: this version of Anneal takes functions of numbers only, without
+pointers and references, and refuses most calls into `core`. It calls itself experimental. A proof depends on the exact steps
+of a function, so a change of the function needs a change of its proof, also when both forms are right.
+
+To add one, put the function in a file that uses nothing else of its crate, copy `proofs/bounds`, and change `request.json` and
+`Spec.lean`. `cargo anneal verify` then says what is missing in `Proof.lean`.
+
 ## How arm64 machines work on x86-64
 
 The translated code runs inside of a KVM machine, as in Captive. In ring 0 of that machine is sphyrna itself, at its ordinary addresses:

@@ -150,7 +150,11 @@ cargo run --release -- 7    # the number of the CPU to measure; arm64 Linux with
 ```sh
 cargo test --release --workspace
 cargo build --release && tests/programs.sh    # on arm64; needs gcc-x86-64-linux-gnu
+proofs/verify.sh                              # on x86-64; needs Anneal, which takes 4 GB
 ```
+
+[Anneal](https://github.com/google/anneal) proves that the check of guest addresses, `fits` in `crates/sphyrna-mem`, is right for
+all numbers. Nothing else is proven yet; see [docs/STATUS.md](docs/STATUS.md#proofs).
 
 ## Licence
 
