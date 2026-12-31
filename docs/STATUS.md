@@ -10,6 +10,7 @@ Linux 7.3, no KVM), with Ubuntu 26.04 programs for x86-64 and arm64.
 | 1 | Decoder, interpreter, tier 0 | static programs run; both agree on random sequences | reached |
 | 2 | Tier 1, ordering, threads, signals | 7-Zip ≥ 50 % of native; litmus tests pass | goal reached **without tier 1**, which does not exist |
 | 3 | Thunks | glmark2 ≥ 95 % of native; three games run | reached; "run" means below |
+| 4 | `full`: a whole machine, software TLB | Ubuntu boots to a login; faster than QEMU TCG | reached |
 
 **Games.** Neverball, Chromium B.S.U. (both OpenGL) and Chocolate Doom with Freedoom start and draw
 correctly. Doom also plays its demo to the end. Nobody has *played* them: there was no screen, sound
@@ -66,6 +67,33 @@ Whole programs, also on cpu 7:
 So on 7-Zip box64 is a little faster, mostly in decompression. OpenSSL stops with a signal in this box64; it was
 not looked into, and can be the setup here. For SHA-256 the native program uses instructions for it, and seam does not offer those of x86.
 
+### A whole machine
+
+Ubuntu 26.04 (minimal cloud image, kernel 7.0), its first boot with cloud-init, which also makes SSH keys.
+2 GiB, one processor, cpu 7, one after another. QEMU 10.2.1 with TCG had the same kernel, disk image and
+command line, `-cpu Haswell`, and its devices on PCI.
+
+| | seam | QEMU | |
+|---|---|---|---|
+| kernel, to the first program | 2.6–2.9 s | 9.6–9.7 s | 3.5× |
+| login prompt | 51–58 s (3 runs) | 246 and 251 s | 4.5× |
+
+Then the same machine with nothing but a shell, so that no other program disturbs. One run each:
+
+| | seam | QEMU | |
+|---|---|---|---|
+| Python, 3 million rounds of a loop | 1.80 s | 8.89 s | 4.9× |
+| `sha256sum` of 60 MB | 1.02 s | 6.31 s | 6.2× |
+| `gzip` of 7 MB | 0.95 s | 3.46 s | 3.6× |
+| `/bin/true` 300 times | 0.89 s | 6.97 s | 7.8× |
+| `find /usr`, first and second time | 0.73, 0.24 s | 3.41, 1.24 s | 4.7×, 5.2× |
+| read 600 MiB from the disk (in the host's cache) | 0.88 s | 14.77 s | 17× |
+
+About 70 % of the boot is now the guest's own translated code; the rest is the TLB, page faults,
+translation and interpreted system instructions. box86 and box64 cannot run a whole machine, so they are not in this table.
+
+`tests/boot/session.py` does all this: it boots, logs in on the serial port, runs commands and powers off.
+
 ## Tests
 
 - **Random instruction sequences**, `seam-fuzz`: translated and interpreted code agree, with and
@@ -120,6 +148,16 @@ moves, `pdep`, `pext`, `bextr`, the string comparisons of SSE4.2, `mpsadbw`, `ph
 - **NaN**: sign and payload of a new NaN are arm64's in translated code.
 
 ## Known gaps
+
+In `full` mode:
+
+- One processor, at most 3 GiB of memory. No network yet, no PCI, no graphics: a serial port, disks and random numbers.
+- The kernel is given as a file; there is no firmware, so no boot loader and no Windows.
+- Only raw disk images.
+- No SMEP and SMAP, no nested virtualization, no performance counters.
+- Without KVM the translator's correctness is what holds a hostile guest. Do not run one.
+
+In both:
 
 - No AVX-512, SHA, ADX or MMX, also not the forms of SSSE3 with MMX registers. No 32-bit programs.
 - No tier 1: loops are not optimised across blocks.
