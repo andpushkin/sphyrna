@@ -330,6 +330,9 @@ host, and the processor does the translation of addresses. Each address space of
   second register of each access, loaded just before it. `SPHYRNA_GS=0` chooses that way on Intel's processors too, for tests.
 - Twelve registers and thirteen vector registers of the guest are in registers of the host all the time.
 - Blocks are known by their physical address, so programs that share a library share its translation.
+- A branch to another page jumps straight to the code for it, after a look at whether the page is still the same one. Returns and calls through
+  registers look in a table by the guest's address. Both leave ring 3 only if they find nothing.
+- What a block needs rarely, such as the way to the interpreter, is apart from the code that runs all the time.
 - What the host cannot do in the same way is interpreted: accesses to devices, system instructions, new NaNs, invalid operations.
 
 The engine needs some memory of its own at an address in ring 3, the *window*, and a program of the guest can reach it at
