@@ -180,11 +180,11 @@ For arm64 guests:
 
 `tests/machine/run.py x86-64` or `arm64` boots Ubuntu 26.04 with the installed program, and works without root. A small
 program is the first one of the machine; the script talks to it from outside. Together they check that a signal ends loops of
-every form (one of them once kept interrupts out, and `sphyrna docker` hung), the time of day, sleeping, eight threads with
-programs and pipes, a disk and a file system with `e2fsck`, six downloads of 24 MB and four uploads of 12 MB at a time, a
-connection into the machine, what the disk's file has afterwards, and the power off. CI does this for x86-64 machines on
-arm64 and for arm64 machines on x86-64 before anything is released, next to `sphyrna docker` with two containers and the
-packages in four distributions.
+every form (some of them kept interrupts out in 0.1.0), the time of day, sleeping, eight threads with programs and pipes, a
+disk and a file system with `e2fsck`, six downloads of 24 MB and four uploads of 12 MB at a time, a connection into the
+machine, what the disk's file has afterwards, and the power off. CI does this for x86-64 machines on arm64 and for arm64
+machines on x86-64 before anything is released, next to `sphyrna docker` with two containers and the packages in four
+distributions.
 
 ## Unit tests
 
