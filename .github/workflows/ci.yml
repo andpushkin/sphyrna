@@ -132,6 +132,30 @@ jobs:
             grep "hello from aarch64" /tmp/said
             apt-get remove -qy sphyrna'
 
+  machine:
+    name: Machine (${{ matrix.guest }} on ${{ matrix.arch }})
+    needs: deb
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { guest: x86-64, arch: arm64, runner: ubuntu-24.04-arm }
+          - { guest: arm64, arch: amd64, runner: ubuntu-24.04 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: "deb-${{ matrix.arch }}", path: dist }
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ./dist/*.deb
+      - name: Let everybody use KVM
+        if: matrix.arch == 'amd64'
+        run: sudo chmod 666 /dev/kvm
+      - name: Boot Ubuntu and test all of it
+        run: tests/machine/run.py ${{ matrix.guest }}
+        env:
+          SPHYRNA: sphyrna
+
   docker:
     name: sphyrna docker
     needs: deb
@@ -158,7 +182,7 @@ jobs:
   release:
     name: Release
     if: github.ref_type == 'tag'
-    needs: [test, x86-64, proofs, install, install-amd64, docker]
+    needs: [test, x86-64, proofs, install, install-amd64, machine, docker]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
