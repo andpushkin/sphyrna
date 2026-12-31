@@ -25,6 +25,8 @@ const GUEST: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
 const ROUTER: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
 const NAMES: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 3);
 const MAC: [u8; 6] = [0x52, 0x55, 10, 0, 2, 2];
+/// What the guest's card is given as its address.
+pub const CARD: [u8; 6] = [0x52, 0x54, 0, 0x5e, 0xa3, 1];
 
 /// Where connections into the guest come from.
 pub enum Door { Unix(UnixListener), Tcp(TcpListener) }
@@ -54,6 +56,8 @@ pub struct Nat {
     changes: (mpsc::Sender<Change>, mpsc::Receiver<Change>),
     /// Small packets for the guest.
     ready: VecDeque<Vec<u8>>,
+    /// The guest may give its card another address, which its packets say. Until there is one it has that which it was given: TCP to
+    /// all cards would be thrown away, and a guest that only listens says nothing.
     mac: [u8; 6],
     names: SocketAddrV4,
     start: u32,
@@ -98,7 +102,7 @@ impl Nat {
     pub fn new(kick: Arc<Kick>, doors: Vec<(Door, u16)>) -> Result<Nat> {
         let poll = Poll::new(kick)?;
         let mut n = Nat { poll, next: 1, flows: HashMap::new(), by_ends: HashMap::new(), busy: BTreeSet::new(), ports: HashMap::new(), by_port: HashMap::new(),
-            doors: HashMap::new(), changes: mpsc::channel(), ready: VecDeque::new(), mac: [0xff; 6], names: names(), start: std::process::id() << 12 };
+            doors: HashMap::new(), changes: mpsc::channel(), ready: VecDeque::new(), mac: CARD, names: names(), start: std::process::id() << 12 };
         for (d, port) in doors { n.open(d, port)? }
         Ok(n)
     }
@@ -434,6 +438,21 @@ mod tests {
     fn check(p: &[u8], protocol: u8) {
         assert_eq!((&p[6..12], &p[12..15], p[23]), (&MAC[..], &[8, 0, 0x45][..], protocol));
         assert_eq!((sum(&p[14..34], 0), number(&p[16..18]) as usize), (0xffff, p.len() - 14));
+    }
+
+    /// A guest that only listens, and has said nothing yet, takes what comes from outside only if it is for its card.
+    #[test]
+    fn a_quiet_guest_is_called_by_its_address() {
+        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = door.local_addr().unwrap();
+        let mut g = Guest::new(vec![(Door::Tcp(door), 80)]);
+        let _s = std::net::TcpStream::connect(to).unwrap();
+        assert_eq!(g.until(|p| Some(p[..6].to_vec())), super::CARD);
+        // A card with another address is known from its first packet on.
+        g.send(0x806, &[0; 28]);
+        g.send_ip(17, ROUTER, &[0; 8]);
+        let _s = std::net::TcpStream::connect(to).unwrap();
+        assert_eq!(g.until(|p| (p[..6] != super::CARD).then(|| p[..6].to_vec())), CARD);
     }
 
     /// The example of RFC 1071, and a number of bytes that is odd.
