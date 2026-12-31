@@ -164,10 +164,13 @@ theorem reads_flags' (i : Nat) (hi : i < 2 ^ 32) :
   generalize i / 2 ^ 24 = first at *
   generalize i / 2 ^ 21 % 8 = second at *
   generalize i / 2 ^ 10 % 4 = third at *
-  revert first second third
+  -- In parts, because the kernel may use only so much memory for one.
+  have parts : second = 0 ∨ second = 1 ∨ second = 2 ∨ second = 3 ∨ second = 4 ∨ second = 5 ∨ second = 6 ∨ second = 7 := by omega
+  clear b
+  revert first third
   set_option synthInstance.maxHeartbeats 400000 in
   set_option synthInstance.maxSize 4096 in
-  decide +kernel
+  rcases parts with h | h | h | h | h | h | h | h <;> subst h <;> decide +kernel
 
 public theorem verify : Expected.claim :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, harmless Ways.every (by decide +kernel), register', control', index', slot', page_slot', each', halves', words', quads', is_branch', is_direct', ends', reads_flags'⟩
