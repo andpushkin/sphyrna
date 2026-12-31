@@ -8,12 +8,16 @@ cd "$(dirname "$0")/.."
 want="cargo-anneal 0.2.0-alpha.19"
 have=$(cargo anneal --version 2>/dev/null) || { echo "Anneal is not installed; see the top of $0" >&2; exit 2; }
 [ "$have" = "$want" ] || { echo "the proofs are for $want, and this is $have" >&2; exit 2; }
-bad=0
-for request in proofs/*/request.json; do
-    name=$(basename "$(dirname "$request")") out=$PWD/target/proofs
-    mkdir -p "$out"
-    if cargo anneal verify --request "$request" --artifacts "$out/$name" --overwrite-artifacts >"$out/$name.log" 2>&1
+out=$PWD/target/proofs
+mkdir -p "$out"
+check() {
+    name=$(basename "$(dirname "$1")")
+    if cargo anneal verify --request "$1" --artifacts "$out/$name" --overwrite-artifacts >"$out/$name.log" 2>&1
     then echo "proven  $name"
-    else echo "FAILED  $name, exit code $?"; cat "$out/$name.log"; bad=1; fi
-done
+    else echo "FAILED  $name, exit code $?"; cat "$out/$name.log"; return 1; fi
+}
+jobs=()
+for request in proofs/*/request.json; do check "$request" & jobs+=($!); done
+bad=0
+for job in "${jobs[@]}"; do wait "$job" || bad=1; done
 exit $bad
