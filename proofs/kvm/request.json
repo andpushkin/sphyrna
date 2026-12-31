@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../crates/sphyrna-kvm/src",
+    "crate_root": "numbers.rs",
+    "crate_name": "numbers",
+    "source_files": ["numbers.rs"]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": ["register", "control", "index", "slot", "page_slot", "each", "halves", "words", "quads", "is_branch", "is_direct", "ends", "reads_flags"]
+  },
+  "proof": {
+    "source_root": "..",
+    "sources": [
+      { "module": "Words", "path": "Words.lean", "role": "specification" },
+      { "module": "Spec", "path": "kvm/Spec.lean", "role": "specification" },
+      { "module": "Numbers", "path": "Numbers.lean", "role": "proof" },
+      { "module": "Ways", "path": "kvm/Ways.lean", "role": "proof" },
+      { "module": "Proof", "path": "kvm/Proof.lean", "role": "proof" }
+    ]
+  }
+}
