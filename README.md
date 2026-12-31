@@ -2,9 +2,17 @@
 
 [![CI](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml/badge.svg)](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml)
 
-Runs x86-64 Linux programs, Docker containers and whole machines on arm64 Linux, without KVM and without root.
-The other way round it runs whole arm64 machines on x86-64 Linux, with KVM. On arm64 it runs those natively.
-Written in Rust. Its aim is the flexibility of QEMU/KVM with, where the workload allows it, the speed of box86/box64.
+A fast emulator and virtualizer in Rust. It runs on arm64 and on x86-64 Linux, and emulates both, with KVM and without it.
+It never needs root.
+
+| | on an arm64 computer | on an x86-64 computer |
+|---|---|---|
+| **x86-64** programs, Docker containers and machines | translated, **without KVM** | not yet |
+| **arm64** machines, **with KVM** | run by the processor itself | translated, with KVM's page tables |
+| **arm64** machines, **without KVM** | interpreted (`--interp`), slow | interpreted (`--interp`), slow |
+
+Translated machines are 4 to 18 times as fast as QEMU without KVM in [what was measured](#speed). QEMU has no KVM for a machine of the
+other architecture. The aim is the flexibility of QEMU/KVM with, where the workload allows it, the speed of box86/box64.
 
 ```sh
 sphyrna docker run -it --rm ubuntu bash    # an x86-64 container, with the ordinary, unchanged Docker
@@ -27,7 +35,7 @@ There is a package for arm64 and one for x86-64, for Debian 11, Ubuntu 22.04 and
 
 ```sh
 sudo apt install ./sphyrna_*_arm64.deb    # on arm64: everything
-sudo apt install ./sphyrna_*_amd64.deb    # on x86-64: `sphyrna boot` for arm64 machines, which is all there is; needs /dev/kvm
+sudo apt install ./sphyrna_*_amd64.deb    # on x86-64: `sphyrna boot` for arm64 machines; fast with /dev/kvm
 ```
 
 Every [CI run](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml?query=branch%3Amain) builds both, too: open the
@@ -106,7 +114,7 @@ sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubu
 - Ctrl-A x stops the machine. The exit code is 0 after a power off and 3 after a reset
 
 The kernel decides what kind of machine it is: a bzImage makes one for x86-64, an arm64 `Image` (also packed with gzip or zstd, as Ubuntu does) one for
-arm64. The latter needs `/dev/kvm`, on both kinds of computer. On x86-64 it also needs a processor with AVX2, BMI2, FMA, F16C and AES.
+arm64. The latter needs `/dev/kvm`, on both kinds of computer, or `--interp`, which is slow. With KVM on x86-64 it also needs a processor with AVX2, BMI2, FMA, F16C and AES.
 
 `sphyrna` in `app` mode is no sandbox: the program has all the rights of the user who starts it.
 
