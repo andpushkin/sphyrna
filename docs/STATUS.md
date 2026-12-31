@@ -14,6 +14,7 @@ Linux 7.3, no KVM), with Ubuntu 26.04 programs for x86-64 and arm64.
 | 4b | Docker in that machine | a container from a registry runs | reached |
 | | arm64 machines on x86-64, translated inside of KVM | ≥ 2× QEMU TCG | reached |
 | | `native`: arm64 machines on arm64 with KVM | ≥ 98 % of QEMU with KVM | works; **speed not measured** |
+| | `native`: x86-64 machines on x86-64 with KVM | the same | works |
 
 **Games.** Neverball, Chromium B.S.U. (both OpenGL) and Chocolate Doom with Freedoom start and draw
 correctly. Doom also plays its demo to the end. Nobody has *played* them: there was no screen, sound
@@ -182,20 +183,20 @@ For arm64 guests:
 program is the first one of the machine; the script talks to it from outside. Together they check that a signal ends loops of
 every form (some of them kept interrupts out in 0.1.0), the time of day, sleeping, eight threads with programs and pipes, a
 disk and a file system with `e2fsck`, six downloads of 24 MB and four uploads of 12 MB at a time, a connection into the
-machine, what the disk's file has afterwards, and the power off. CI does this for x86-64 machines on arm64 and for arm64
-machines on x86-64 before anything is released, next to `sphyrna docker` with two containers and the packages in four
-distributions.
+machine, what the disk's file has afterwards, and the power off. CI does this for x86-64 machines on arm64 and on
+x86-64, and for arm64 machines on x86-64, before anything is released, next to `sphyrna docker` with two containers on both kinds of
+computers and the packages in four distributions.
 
 ## Unit tests
 
-`cargo test --workspace` runs 150 tests on arm64 and x86-64 together. No computer runs all of them:
+`cargo test --workspace` runs 153 tests on arm64 and x86-64 together. No computer runs all of them:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
 | `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
 | `sphyrna-machine` | 46 | drivers written for the tests, Linux's idea of the tables | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
-| `sphyrna-kvm` | 12 | another decoder of x86-64, the interpreter for arm64 | x86-64, with `/dev/kvm` |
-| `sphyrna-x86` | 31 | the manual, FIPS 197, small programs | arm64 |
+| `sphyrna-kvm` | 14 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
+| `sphyrna-x86` | 32 | the manual, FIPS 197, small programs | everywhere |
 | `sphyrna-jit` | 7 | a real x86-64 processor, kernels of a few instructions | arm64 |
 | `sphyrna-thunk`, `sphyrna-linux` | 6, 4 | the tables and structures of x86-64 | arm64 |
 | `sphyrna-a64` | 3 | an assembler, the definition of logical immediates | everywhere; the assembler on arm64 only |
@@ -292,9 +293,9 @@ moves, `pdep`, `pext`, `bextr`, the string comparisons of SSE4.2, `mpsadbw`, `ph
 
 ## Known gaps
 
-In `full` mode:
+In `full` mode, and for x86-64 machines with KVM:
 
-- One processor, at most 3 GiB of memory. No PCI, no graphics: a serial port, disks, a network card, a shared directory and random numbers.
+- One processor when translated or interpreted, at most 3 GiB of memory. No PCI, no graphics: a serial port, disks, a network card, a shared directory and random numbers.
 - The network is IPv4 only, with TCP, UDP and ping to the router. The guest can reach other computers as this user can, but
   not this computer's loopback address.
 - Shared directories have no extended attributes, and giving a file to another user does nothing but says it did.

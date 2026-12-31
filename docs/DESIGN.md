@@ -113,7 +113,7 @@ only), guests other than x86-64, i386 and arm64, nested virtualization, AVX-512,
 | `sphyrna-mem` | guest memory, the views of section 5 | yes |
 | `sphyrna-thunk` | calls into native libraries | yes |
 | `sphyrna-arm` | arm64 guest state, and an interpreter: the reference, and for what is rare | little |
-| `sphyrna-kvm` | arm64 machines with KVM: natively on arm64, translated on x86-64 | yes |
+| `sphyrna-kvm` | machines with KVM: natively on a computer of their own kind, arm64 also translated on x86-64 | yes |
 | `sphyrna-linux` | x86 Linux system calls on arm64 Linux | some |
 | `sphyrna-stub` | `no_std` supervisor inside the VM for `full` mode | yes |
 | `sphyrna-machine` | devices; the platform of each guest architecture, now `pc`; snapshots | little |

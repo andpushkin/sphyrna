@@ -7,7 +7,9 @@ It never needs root.
 
 | | on an arm64 computer | on an x86-64 computer |
 |---|---|---|
-| **x86-64** programs, Docker containers and machines | translated, **without KVM** | not yet |
+| **x86-64** machines and Docker containers, **with KVM** | KVM is not used | run by the processor itself |
+| **x86-64** machines, **without KVM** | translated, containers too | interpreted (`--interp`), slow |
+| **x86-64** programs | translated | started as they are |
 | **arm64** machines, **with KVM** | run by the processor itself | translated, with KVM's page tables |
 | **arm64** machines, **without KVM** | interpreted (`--interp`), slow | interpreted (`--interp`), slow |
 
@@ -18,13 +20,13 @@ other architecture. The aim is the flexibility of QEMU/KVM with, where the workl
 sphyrna docker run -it --rm ubuntu bash    # an x86-64 container, with the ordinary, unchanged Docker
 sphyrna ./x86-64-program                   # one program, like box64
 sphyrna boot --kernel vmlinuz --disk ubuntu.raw --append "console=ttyS0 root=/dev/vda1"    # a whole machine
-sphyrna boot --kernel arm64-Image --disk arm64.raw,temporary --append "console=ttyS0 root=/dev/vda1"  # one for arm64, also on x86-64
+sphyrna boot --kernel arm64-Image --disk arm64.raw,temporary --append "console=ttyS0 root=/dev/vda1"  # one for arm64
 ```
 
 **Status:** a young program with [known gaps](docs/STATUS.md#known-gaps). These work: `app` for single programs,
 `full` for a whole x86-64 machine, which boots Ubuntu 26.04 and carries `sphyrna docker`, `full` for a whole arm64 machine
-on an x86-64 computer, and `native` for arm64 machines on arm64 with KVM. The mode `hybrid`, and KVM for x86-64 machines,
-are only a [design](docs/DESIGN.md).
+on an x86-64 computer, and `native` for machines that KVM runs on a computer of their own kind. The mode `hybrid`, and KVM for x86-64
+machines on arm64, are only a [design](docs/DESIGN.md).
 
 *Sphyrna* is the genus of the hammerhead sharks.
 
@@ -34,8 +36,8 @@ There is a package for arm64 and one for x86-64, for Debian 11, Ubuntu 22.04 and
 [newest release](https://github.com/andpushkin/sphyrna/releases/latest):
 
 ```sh
-sudo apt install ./sphyrna_*_arm64.deb    # on arm64: everything
-sudo apt install ./sphyrna_*_amd64.deb    # on x86-64: `sphyrna boot` for arm64 machines; fast with /dev/kvm
+sudo apt install ./sphyrna_*_arm64.deb    # on arm64
+sudo apt install ./sphyrna_*_amd64.deb    # on x86-64; fast with /dev/kvm
 ```
 
 Every [CI run](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml?query=branch%3Amain) builds both, too: open the
@@ -93,7 +95,8 @@ sphyrna docker exec -it web sh
 ```
 
 The first use makes the machine: it downloads Ubuntu's minimal image and installs Ubuntu's own Docker in it, which
-takes about three minutes. It needs the `docker` command and `curl` on this computer, but no Docker daemon and no root.
+takes about three minutes. It needs the `docker` command and `curl` on this computer, but no Docker daemon and no root. On x86-64 it needs
+`/dev/kvm` too, and the machine has as many processors as the computer.
 `sphyrna machine start|stop|status|remove` is for the machine itself; it keeps running until it is stopped.
 
 - `-p` opens the port on 127.0.0.1. `SPHYRNA_PUBLISH=0.0.0.0` lets other computers in
@@ -109,12 +112,15 @@ sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubu
 - `--disk FILE`, `FILE,ro` or `FILE,temporary`: the last keeps no changes. More than one is possible
 - `--net`: a network card with a way out, without root. `--forward 2222=22` leads a port here to one of the guest
 - `--share NAME=DIRECTORY`: for `mount -t virtiofs NAME /somewhere` in the guest
-- `--initrd FILE`, `--memory MIB` (up to 3072), `--cpu`, `--interp`
-- `--cpus N`: for arm64 machines on arm64 with KVM only. All others have one processor
+- `--initrd FILE`, `--memory MIB` (up to 3072), `--interp`, and on arm64 `--cpu`
+- `--cpus N`: for machines that KVM runs on a computer of their own kind. All others have one processor
 - Ctrl-A x stops the machine. The exit code is 0 after a power off and 3 after a reset
 
 The kernel decides what kind of machine it is: a bzImage makes one for x86-64, an arm64 `Image` (also packed with gzip or zstd, as Ubuntu does) one for
-arm64. The latter needs `/dev/kvm`, on both kinds of computer, or `--interp`, which is slow. With KVM on x86-64 it also needs a processor with AVX2, BMI2, FMA, F16C and AES.
+arm64. Only x86-64 machines on arm64 do without `/dev/kvm`. All others need it, or `--interp`, which is slow. Arm64 machines with KVM on x86-64
+also need a processor with AVX2, BMI2, FMA, F16C and AES.
+
+On x86-64 the options of `sphyrna PROGRAM` do not exist, since the program just runs.
 
 `sphyrna` in `app` mode is no sandbox: the program has all the rights of the user who starts it.
 
@@ -132,7 +138,7 @@ cargo run --release -- 7    # the number of the CPU to measure; arm64 Linux with
 ```sh
 cargo test --release --workspace
 cargo build --release && tests/programs.sh    # on arm64; needs gcc-x86-64-linux-gnu
-tests/machine/run.py arm64                    # boots Ubuntu and tests the whole machine; x86-64 on arm64
+tests/machine/run.py arm64                    # boots Ubuntu and tests the whole machine; or x86-64
 tests/docker.sh cargo test --release --workspace    # the first two in a container that has all they need, as in CI
 proofs/verify.sh                              # on x86-64; needs Anneal, which takes 4 GB
 ```

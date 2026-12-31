@@ -7,7 +7,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 case $(uname -m) in
     aarch64) arch=arm64
-        recommends="docker-cli | docker-ce-cli | docker.io, curl, ca-certificates"
         about="Runs x86-64 programs, containers and machines on arm64
  A virtualizer that needs neither KVM nor root. It runs x86-64 Linux programs
  directly, with the graphics and C libraries of this computer, and whole x86-64
@@ -15,11 +14,12 @@ case $(uname -m) in
  command, in a machine that it makes on first use. Machines for arm64 run with
  KVM." ;;
     x86_64) arch=amd64
-        recommends=
-        about="Runs arm64 machines on x86-64
- \"sphyrna boot\" runs whole arm64 machines, with their own Linux kernel. It
- translates their code and lets KVM find their memory, so it needs /dev/kvm
- and a processor with AVX2. It does not need root." ;;
+        about="Runs arm64 and x86-64 machines on x86-64
+ \"sphyrna boot\" runs whole machines, with their own Linux kernel. It
+ translates the code of arm64 machines, and the processor runs that of x86-64
+ machines. Both are fast with /dev/kvm only, and arm64 machines need a processor
+ with AVX2. \"sphyrna docker\" runs containers with the ordinary docker command,
+ in a machine that it makes on first use. Nothing of it needs root." ;;
     *) echo "sphyrna runs on arm64 and x86-64 only"; exit 1 ;;
 esac
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -53,8 +53,8 @@ Maintainer: Andrei Pushkin <andpushkin@users.noreply.github.com>
 Homepage: https://github.com/andpushkin/sphyrna
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Depends: libc6 (>= ${libc#GLIBC_}), libgcc-s1
-${recommends:+Recommends: $recommends
-}Description: $about
+Recommends: docker-cli | docker-ce-cli | docker.io, curl, ca-certificates
+Description: $about
 Y
 find "$root" -type d -exec chmod 755 {} +
 mkdir -p dist; rm -f dist/*.deb

@@ -4,11 +4,11 @@ members = ["crates/*"]
 exclude = ["experiments"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 publish = false
 license = "MIT"
-description = "Runs x86-64 Linux programs, containers and whole machines on arm64 Linux"
+description = "Runs programs, containers and whole machines for x86-64 and arm64 Linux on either of them"
 repository = "https://github.com/andpushkin/sphyrna"
 
 [workspace.dependencies]
