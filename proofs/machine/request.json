@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../crates/sphyrna-machine/src",
+    "crate_root": "numbers.rs",
+    "crate_name": "numbers",
+    "source_files": ["numbers.rs"]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": ["number"]
+  },
+  "proof": {
+    "source_root": "..",
+    "sources": [
+      { "module": "Words", "path": "Words.lean", "role": "specification" },
+      { "module": "Spec", "path": "machine/Spec.lean", "role": "specification" },
+      { "module": "Numbers", "path": "Numbers.lean", "role": "proof" },
+      { "module": "Ways", "path": "machine/Ways.lean", "role": "proof" },
+      { "module": "Proof", "path": "machine/Proof.lean", "role": "proof" }
+    ]
+  }
+}
