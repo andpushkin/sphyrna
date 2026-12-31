@@ -184,6 +184,25 @@ fn program(a: &mut Asm) {
     a.fgen(true, true, 2, 3, 4);
     a.sf(2, true, 1, 1, 3);
     a.fsqrt(true, 1, 1);
+    // Shifts by other elements, signed and not, of all sizes and both lengths. v16 to v31 have no register of the host.
+    for (k, (d, n, m)) in [(5, 2, 0), (20, 2, 21), (6, 22, 0), (23, 20, 21)].into_iter().enumerate() {
+        a.dup_r(3, 21, 4);
+        a.v3(1, 0, 3, 21, 21, 0);
+        a.v3(1, 0, 3, 22, 22, 21);
+        for size in 0..4 { for u in 0..2 { for q in [0, 1 << 30] {
+            if size == 3 && q == 0 { continue }
+            a.w(0x0e20_4400 | q | u << 29 | size << 22 | m << 16 | n << 5 | d);
+            a.v3(1, 0, 3, 22, 22, d as u8);
+            a.v3(0, size, 0x10, 24 + k as u8, 24 + k as u8, d as u8);
+        } } }
+    }
+    // One element to memory and back, each there is.
+    for q in 0..2 { for (op, lanes) in [(0, 8), (0x4000, 4), (0x8000, 2), (0x8400, 1)] { for lane in 0..lanes {
+        let place = match op { 0 => lane << 10, 0x4000 => lane << 11, _ => lane << 12 };
+        for (v, to) in [(0, 30), (26, 7)] { a.w(0x0d00_0000 | q << 30 | op | place | 1 << 5 | v); a.w(0x0d40_0000 | q << 30 | op | place | 1 << 5 | to) }
+        a.v3(1, 0, 3, 28, 28, 7);
+        a.v3(0, 2, 0x10, 29, 29, 30);
+    } } }
     a.add_i(true, 1, 1, 8);
     a.subs_i(true, 2, 2, 1);
     let more = a.b_cond(cc::NE);

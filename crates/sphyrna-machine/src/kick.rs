@@ -26,28 +26,35 @@ impl Kick {
 
 /// Kicks once when the guest's clock reaches a value.
 /// `until` says how long it is until the clock gets there.
-pub struct Alarm(Arc<(Mutex<u64>, Condvar)>);
+pub struct Alarm(Arc<(Mutex<Times>, Condvar)>);
+struct Times {
+    /// When to kick.
+    at: u64,
+    /// When the thread looks again by itself.
+    looks: u64,
+}
 impl Alarm {
     pub fn new(kick: Arc<Kick>, until: fn(u64) -> Duration) -> Alarm {
-        let a = Arc::new((Mutex::new(u64::MAX), Condvar::new()));
+        let a = Arc::new((Mutex::new(Times { at: u64::MAX, looks: u64::MAX }), Condvar::new()));
         let shared = a.clone();
         std::thread::Builder::new().name("alarm".into()).spawn(move || {
-            let (at, changed) = &*shared;
-            let mut g = at.lock().unwrap();
+            let (times, changed) = &*shared;
+            let mut g = times.lock().unwrap();
             loop {
-                let left = if *g == u64::MAX { Duration::from_secs(3600) } else { until(*g) };
-                if left.is_zero() { *g = u64::MAX; kick.now(); continue }
+                let left = if g.at == u64::MAX { Duration::from_secs(3600) } else { until(g.at) };
+                if left.is_zero() { g.at = u64::MAX; kick.now(); continue }
+                g.looks = g.at;
                 g = changed.wait_timeout(g, left).unwrap().0;
             }
         }).expect("cannot start a thread");
         Alarm(a)
     }
-    /// A later time than before needs no wake-up here: the thread looks again when the old one is reached.
+    /// The thread needs no wake-up here if it looks again before that time anyway.
+    /// Kernels set the timer thousands of times in a second, and most of these times never come.
     pub fn set(&self, at: u64) {
         let mut g = self.0.0.lock().unwrap();
-        let sooner = at < *g;
-        *g = at;
-        if sooner { self.0.1.notify_one() }
+        g.at = at;
+        if at < g.looks { g.looks = at; self.0.1.notify_one() }
     }
 }
 

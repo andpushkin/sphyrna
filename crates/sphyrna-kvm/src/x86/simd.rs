@@ -122,7 +122,7 @@ impl Block<'_> {
             for k in 0..count { let (r, m) = ((t + k) & 31, guest(b, bytes * k as i32)); if load { self.load_v(r, bytes as usize, m) } else { self.store_v(r, bytes as usize, m) } }
             total = bytes * count as i32;
         } else {
-            if bit(i, 21) || op & 1 != 0 && op != 12 { return false }
+            if bit(i, 21) { return false }
             let b;
             if op == 12 {
                 // ld1r
@@ -709,6 +709,36 @@ impl Block<'_> {
                 if !self.unzip(s, q, a, b) { return false }
                 let c = match (op, u) { (0x17, _) => PADD, (0x14, false) => PMAXS, (0x14, true) => PMAXU, (0x15, false) => PMINS, _ => PMINU };
                 self.i(c[k], 0, 0, 1)
+            }
+            (8, _) if s == 1 => {
+                // As elements of twice the size, of which the low halves count. Then no way is too far in the other direction.
+                let large = |t: &mut Self, c: (u8, u8), d: u8, a: u8, b: Rm| t.a.vex(X66, c.0, false, true, c.1, d, a, b);
+                let shift = |t: &mut Self, how: u8, d: u8, a: u8, by: u8| { t.a.vex(X66, 1, false, true, 0x72, how, d, a); t.a.byte(by) };
+                large(self, (2, 0x33), 2, 0, b.into());
+                shift(self, 6, 2, 2, 24);
+                shift(self, 4, 2, 2, 24);
+                let widen = (2, if u { 0x33 } else { 0x23 });
+                large(self, widen, 1, 0, Self::place_v(n));
+                large(self, (2, 0x47), 0, 1, 2.into());
+                // How far to the right.
+                large(self, PXOR, 1, 1, 1.into());
+                large(self, PSUB[2], 2, 1, 2.into());
+                large(self, widen, 1, 0, Self::place_v(n));
+                if u { large(self, (2, 0x45), 1, 1, 2.into()); large(self, POR, 0, 0, 1.into()) }
+                else {
+                    large(self, (2, 0x46), 1, 1, 2.into());
+                    // Of these two, the first where the number is negative.
+                    large(self, (3, 0x4a), 0, 1, 0.into());
+                    self.a.byte(2 << 4)
+                }
+                shift(self, 6, 0, 0, 16);
+                shift(self, 2, 0, 0, 16);
+                self.a.vex(X66, 3, false, true, 0x39, 0, 0, 1);
+                self.a.byte(1);
+                self.i((2, 0x2b), 0, 0, 1);
+                // Nothing of the upper halves is left behind, where it would make other code slow.
+                self.i(PXOR, 1, 1, 1);
+                self.i(PXOR, 2, 2, 2)
             }
             (8, _) if s >= 2 => {
                 if !u && s == 3 { return false }
