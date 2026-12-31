@@ -1,0 +1,171 @@
+<!doctype html>
+<!-- https://andpushkin.github.io/sphyrna/, published by .github/workflows/pages.yml. The numbers are those of README.md: change them together. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>sphyrna: arm64 and x86-64 Linux, each on the other</title>
+<meta name="description" content="A fast emulator for Linux. Runs arm64 and x86-64 machines and Docker containers on either kind of computer, without root, and many times as fast as QEMU without KVM.">
+<link rel="canonical" href="https://andpushkin.github.io/sphyrna/">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%230b2b33' d='M0 0h16v16H0z'/%3E%3Cpath fill='%2341e0c8' d='M1 3h14v4H10v8H6V7H1z'/%3E%3C/svg%3E">
+<meta property="og:type" content="website">
+<meta property="og:title" content="sphyrna: arm64 and x86-64 Linux, each on the other">
+<meta property="og:description" content="Runs machines and Docker containers of either architecture, without root.">
+<meta property="og:url" content="https://andpushkin.github.io/sphyrna/">
+<style>
+@font-face{font-family:"Hanken Grotesk";src:url(hanken-grotesk.woff2) format("woff2");font-weight:400 700;font-display:swap}
+:root{color-scheme:light dark;--bg:light-dark(#fbfdfd,#0a1b20);--ink:light-dark(#0b2b33,#e6f3f2);--soft:light-dark(#48646b,#9dbabd);--pale:light-dark(#eaf3f3,#0f262c);--slab:light-dark(#d3e3e4,#1b3a42);--line:light-dark(#b9ced0,#2c4d55);--fin:#41e0c8}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(40px,6vw,80px) max(5vw,20px)}
+.band>*{max-width:1120px;margin-inline:auto}
+.pale{background:var(--pale)}
+nav{display:flex;flex-wrap:wrap;gap:4px 28px;align-items:center;padding:14px max(5vw,20px,(100vw - 1120px)/2)}
+nav b{margin-right:auto;font-size:19px}
+nav a{padding:10px 0}
+a{color:inherit;text-underline-offset:3px}
+a:focus-visible,pre:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+h1,h2,h3{font-weight:600;line-height:1.1;text-wrap:balance;margin:0}
+h1{font-size:clamp(34px,5.2vw,56px);max-width:16ch}
+h2{font-size:clamp(26px,3.2vw,36px);margin-bottom:24px}
+h3{font-size:20px;margin-bottom:8px}
+p{margin:0;max-width:66ch}
+.hero{padding-top:clamp(20px,3vw,44px)}
+.top{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:24px 56px;align-items:end}
+figure{margin:clamp(28px,4vw,52px) auto 0}
+.race{display:grid;gap:10px}
+.race div{display:flex;align-items:center;gap:16px;font-size:clamp(17px,2.2vw,24px);white-space:nowrap}
+.race i{flex:none;width:calc((100% - 8.5em)*var(--part));height:clamp(52px,7vw,84px);background:var(--slab)}
+.race .us i{background:var(--fin)}
+.race strong{font-weight:600}
+figcaption{color:var(--soft);font-size:15px;margin-top:16px;max-width:80ch}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px 48px}
+.three p,.note{color:var(--soft)}
+pre{margin:0 auto;padding:20px 24px;background:var(--slab);overflow-x:auto;font:15px/1.75 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+pre i{font-style:normal;color:light-dark(#3d5a61,#a9c6c9)}
+code{font:.9em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+pre code{font-size:1em;overflow-wrap:normal}
+.wide{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:12px 20px 12px 0;border-top:1px solid var(--line);vertical-align:top}
+thead th{border:0;color:var(--soft);font-weight:400}
+tbody th{font-weight:500}
+.speed td,.speed th+th{text-align:right;white-space:nowrap}
+.speed td:last-child,.speed th:last-child{padding-right:0}
+.yes{box-shadow:inset 0 -.55em light-dark(#41e0c899,#41e0c844)}
+.after{margin-top:24px}
+h3.after{margin-top:36px}
+footer{padding:28px max(5vw,20px,(100vw - 1120px)/2);display:flex;flex-wrap:wrap;gap:6px 28px;color:var(--soft)}
+@media(max-width:760px){.top,.three{grid-template-columns:minmax(0,1fr)}.stack thead{display:none}.stack tr{display:block;padding:12px 0;border-top:1px solid var(--line)}.stack th,.stack td{display:block;border:0;padding:2px 0}.stack td[data-on]::before{content:attr(data-on) ": ";color:var(--soft)}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<nav>
+  <b>sphyrna</b>
+  <a href="#install">Install</a>
+  <a href="#where">What runs where</a>
+  <a href="#speed">Speed</a>
+  <a href="https://github.com/andpushkin/sphyrna">GitHub</a>
+</nav>
+
+<main>
+<section class="band hero">
+  <div class="top">
+    <h1>Runs arm64 and x86-64 Linux on either computer</h1>
+    <p>An emulator for Linux, written in Rust. Start an x86-64 container, or a whole machine of either architecture, with one command. Code for the other processor is translated, code for yours runs as it is. It never needs root.</p>
+  </div>
+  <figure>
+    <div class="race">
+      <div class="us"><i style="--part:.038"></i><span><strong>0.24 s</strong> sphyrna</span></div>
+      <div><i style="--part:1"></i><span><strong>6.34 s</strong> QEMU</span></div>
+    </div>
+    <figcaption>Drawn to scale: starting 300 small programs in an arm64 machine on an x86-64 computer. This is the largest difference that was measured; <a href="#speed">the others</a> are between 3.5 and 12 times.</figcaption>
+  </figure>
+</section>
+
+<section class="band pale">
+  <h2>Three ways to use it</h2>
+<pre tabindex="0"><code><i># a container, with the ordinary docker command. The first use makes a machine for it</i>
+sphyrna docker run -it --rm ubuntu bash
+
+<i># a whole machine, from a kernel and a disk image</i>
+sphyrna boot --kernel vmlinuz --disk ubuntu.raw --append "console=ttyS0 root=/dev/vda1"
+
+<i># on arm64: a single x86-64 program</i>
+sphyrna ./x86-64-program</code></pre>
+  <p class="after">Containers run x86-64 images. Ports with <code>-p</code> and directories with <code>-v</code> work as usual. For an arm64 machine, give <code>boot</code> an arm64 kernel: sphyrna sees which kind it is.</p>
+</section>
+
+<section class="band" id="where">
+  <h2>What runs where</h2>
+  <table class="stack">
+    <thead><tr><th></th><th>On an arm64 computer</th><th>On an x86-64 computer</th></tr></thead>
+    <tbody>
+      <tr><th>x86-64 machines, containers</th><td data-on="arm64"><span class="yes">translated</span>, KVM is not needed</td><td data-on="x86-64"><span class="yes">run by the processor</span> with KVM; without it interpreted, slow</td></tr>
+      <tr><th>arm64 machines</th><td data-on="arm64"><span class="yes">run by the processor</span> with KVM; without it interpreted, slow</td><td data-on="x86-64"><span class="yes">translated</span>, with KVM's page tables; without KVM interpreted, slow</td></tr>
+      <tr><th>x86-64 programs</th><td data-on="arm64"><span class="yes">translated</span>, with the graphics and C libraries of the computer</td><td data-on="x86-64">started as they are</td></tr>
+    </tbody>
+  </table>
+  <p class="after note">“With KVM” means that you may open <code>/dev/kvm</code>. Arm64 machines on x86-64 also need a processor with AVX2.</p>
+</section>
+
+<section class="band pale" id="install">
+  <h2>Install</h2>
+  <h3>Debian 11, Ubuntu 22.04 and later</h3>
+  <p>Add the <a href="apt/">apt repository</a>. Then sphyrna is updated with the rest of the system.</p>
+<pre class="after" tabindex="0"><code>sudo curl -fsSL -o /usr/share/keyrings/sphyrna.gpg https://andpushkin.github.io/sphyrna/apt/sphyrna.gpg
+sudo curl -fsSL -o /etc/apt/sources.list.d/sphyrna.sources https://andpushkin.github.io/sphyrna/apt/sphyrna.sources
+sudo apt update &amp;&amp; sudo apt install sphyrna</code></pre>
+  <h3 class="after">Fedora, RHEL 8 and later</h3>
+  <p>Add the <a href="rpm/">rpm repository</a>, which is also for openSUSE.</p>
+<pre class="after" tabindex="0"><code>sudo curl -fsSL -o /etc/yum.repos.d/sphyrna.repo https://andpushkin.github.io/sphyrna/rpm/sphyrna.repo
+sudo dnf install sphyrna</code></pre>
+  <h3 class="after">Others</h3>
+  <p>Each <a href="https://github.com/andpushkin/sphyrna/releases/latest">release</a> has packages for arm64 and x86-64.</p>
+  <table class="stack after">
+    <thead><tr><th>Distribution</th><th>After downloading</th></tr></thead>
+    <tbody>
+      <tr><th>Arch Linux</th><td><code>sudo pacman -U sphyrna-*.pkg.tar.zst</code></td></tr>
+      <tr><th>Alpine</th><td><code>sudo apk add --allow-untrusted ./sphyrna_*.apk</code></td></tr>
+      <tr><th>Any other</th><td>The <code>.tar.gz</code> has one program that needs no libraries</td></tr>
+    </tbody>
+  </table>
+  <p class="after note"><code>sphyrna docker</code> also needs the <code>docker</code> command and <code>curl</code>, but no Docker daemon.</p>
+</section>
+
+<section class="band" id="speed">
+  <h2>Speed</h2>
+  <p>Small jobs in an arm64 machine on an x86-64 computer:</p>
+  <div class="wide after"><table class="speed">
+    <thead><tr><th></th><th>sphyrna</th><th>QEMU</th><th>faster</th></tr></thead>
+    <tbody>
+      <tr><th>Start 300 programs</th><td>0.24 s</td><td>6.34 s</td><td>26×</td></tr>
+      <tr><th>AES-128-GCM</th><td>2427 MB/s</td><td>229 MB/s</td><td>11×</td></tr>
+      <tr><th>Python loop</th><td>0.67 s</td><td>3.47 s</td><td>5.2×</td></tr>
+      <tr><th>gzip</th><td>0.35 s</td><td>1.22 s</td><td>3.5×</td></tr>
+    </tbody>
+  </table></div>
+  <p class="after note">Core Ultra 7 155H, Linux 7.0.0-56-generic, QEMU 8.2.2 without KVM: QEMU cannot use KVM for a machine of another architecture. Try it yourself with <code>tests/bench/shell_host_x86-64.sh</code>.</p>
+  <p class="after">x86-64 containers on x86-64 are as fast as with the Docker of the computer: a Python loop takes 0.96 s instead of 0.94 s.</p>
+</section>
+
+<section class="band pale">
+  <h2>Good to know</h2>
+  <div class="three">
+    <div><h3>It is young</h3><p>What works and what does not is written down, with how it was tested, in <a href="https://github.com/andpushkin/sphyrna/blob/main/docs/STATUS.md">the status</a>.</p></div>
+    <div><h3>One processor</h3><p>A translated machine has one processor. Only machines of the computer's own kind can have more.</p></div>
+    <div><h3>No sandbox for programs</h3><p>A single program runs with all rights of the user who starts it. Use a machine or a container for what you do not trust.</p></div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <span>MIT license</span>
+  <a href="https://github.com/andpushkin/sphyrna">Source</a>
+  <a href="https://github.com/andpushkin/sphyrna/blob/main/docs/DESIGN.md">Design</a>
+  <a href="https://github.com/andpushkin/sphyrna/issues">Report a problem</a>
+</footer>
+</body>
+</html>

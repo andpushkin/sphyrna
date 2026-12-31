@@ -1,0 +1,75 @@
+name: Page
+
+# The website, and in apt/ and rpm/ repositories with the packages of the newest release. Publishing replaces everything, so
+# all are always built together.
+#
+# Needs, once: Settings, Pages, Source: "GitHub Actions"; and the secret REPO_SIGNING_KEY, an armored secret RSA key of gpg
+# without a passphrase (see docs/STATUS.md, "Packages"). Nothing is published until then. Everybody who installed from the repositories
+# trusts its public key, so a new one makes their updates fail.
+
+on:
+  push:
+    branches: [main]
+    paths: [site/**, packaging/*-repo.sh, .github/workflows/pages.yml]
+  # By ci.yml after each release, or by hand
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      ready: ${{ steps.key.outputs.ready }}
+    steps:
+      - name: Is there a key?
+        id: key
+        run: |
+          if [ -n "$REPO_SIGNING_KEY" ]; then
+            printf '%s\n' "$REPO_SIGNING_KEY" | gpg --batch --import
+            echo ready=yes >>"$GITHUB_OUTPUT"
+          else echo "::warning::The secret REPO_SIGNING_KEY is not set: nothing is published"; fi
+        env:
+          REPO_SIGNING_KEY: ${{ secrets.REPO_SIGNING_KEY }}
+      - uses: actions/checkout@v7
+        if: steps.key.outputs.ready
+      - name: Build the repositories
+        if: steps.key.outputs.ready
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils createrepo-c rpm
+          gh release download --pattern '*.deb' --pattern '*.rpm' --dir packages
+          packaging/apt-repo.sh site/apt packages/*.deb
+          packaging/rpm-repo.sh site/rpm packages/*.rpm
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Install from them before anybody else does
+        if: steps.key.outputs.ready
+        run: packaging/test-repos.sh site
+      - uses: actions/configure-pages@v6
+        if: steps.key.outputs.ready
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.key.outputs.ready
+        with:
+          path: site
+
+  deploy:
+    name: Publish
+    needs: build
+    if: needs.build.outputs.ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
