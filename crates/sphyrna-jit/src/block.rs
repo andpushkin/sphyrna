@@ -357,13 +357,16 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
         Some(_) => { places.push((0, pc)); pages.push(pc >> 12); t.leave(pc, 1) }
         None => {}
     }
-    for x in &list {
+    for (n, x) in list.iter().enumerate() {
         places.push((t.a.here() as u32, x.i.ip()));
         for p in [x.i.ip() >> 12, (x.i.next_ip() - 1) >> 12] { if !pages.contains(&p) { pages.push(p) } }
         t.live_in = x.live_in;
         t.live_out = x.live_out;
         t.now = x.i.ip();
         t.one(&x.i, x.at_target);
+        // A jump that the block goes on behind can be a loop's only way back, if all other jumps in it go forwards.
+        let to = x.i.near_branch_target();
+        if x.i.is_jmp_short_or_near() && to <= x.i.ip() && n + 1 < list.len() { t.save_flags(x.live_out); t.poll(to) }
     }
     if let End::Jump(to) = end {
         t.live_in = list.last().unwrap().live_out;
