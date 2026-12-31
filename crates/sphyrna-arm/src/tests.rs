@@ -287,6 +287,15 @@ fn accesses_through_tables() {
     assert_eq!(run(&mut c, |a| a.w(0xd508_8760)), None); // tlbi vaae1, x0
     assert_eq!(c.sys.notes, [Note::Page(0x4000, None)]);
     assert_eq!(c.load(0x4ffc, 4, false), Err(Trap::Data(0x4ffc, 7)));
+    // A large page is forgotten whole, whichever address in it is named, and others stay.
+    assert!(c.load(0x20_0000, 4, false).is_ok() && c.load(0x3f_f000, 4, false).is_ok() && c.load(0x5000, 4, false).is_ok());
+    let large = c.sys.ram.read::<u64>(0x12000 + 8);
+    c.sys.ram.write(0x12000 + 8, 0u64);
+    c.sys.ram.write(0x13000 + 8 * 5, 0u64);
+    c.x[0] = 0x3f_f000 >> 12;
+    assert_eq!(run(&mut c, |a| a.w(0xd508_8760)), None); // tlbi vaae1, x0
+    assert_eq!(c.load(0x20_0000, 4, false), Err(Trap::Data(0x20_0000, 6)));
+    assert!(large != 0 && c.load(0x5000, 4, false).is_ok());
     // Beyond the memory there are devices.
     assert!(matches!(c.find(TOP | 0x900_0010, Access::Read, false), Ok(Place::Device(0x900_0010))));
     assert_eq!(c.load(TOP | 0x900_0010, 2, false), Ok(0x10));

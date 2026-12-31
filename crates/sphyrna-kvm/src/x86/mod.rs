@@ -95,7 +95,7 @@ impl Engine {
 
     fn new_space(&mut self, asid: Option<u16>, from: u64) -> Option<Space> {
         let user_tag = self.new_user_tag();
-        Some(Space { root: vm::new_root()?, pcid: 0, asid, from, code: Map::default(), tag: space::tag(&mut self.tags), user_tag, used: self.time })
+        Some(Space { root: vm::new_root()?, pcid: 0, asid, from, code: Map::default(), large: Default::default(), tag: space::tag(&mut self.tags), user_tag, used: self.time })
     }
     fn new_user_tag(&mut self) -> u64 {
         self.user_tags += 1;
@@ -136,6 +136,7 @@ impl Engine {
         let s = &mut self.spaces[n];
         s.clear();
         s.code.clear();
+        s.large.clear();
         (s.asid, s.from, s.tag, s.user_tag) = (asid, from, tag, user_tag)
     }
     /// There are no more page tables: start again with empty ones.
@@ -145,11 +146,16 @@ impl Engine {
     fn kernel_moved(&mut self, sys: &Sys, only: Option<u64>) {
         let k = &mut self.kernels[self.kernel];
         let mut gone = vec![];
-        let mut stays = |v: &u64, p: &mut u64| { let s = space::runs(sys, v << 12, false) == Some(*p); if !s { gone.push(*p) } s };
+        let mut large = vec![];
+        let mut stays = |v: &u64, p: &mut u64| match space::runs(sys, v << 12, false) {
+            Some(l) if l.page == *p => { large.push((v << 12, l)); true }
+            _ => { gone.push(*p); false }
+        };
         match only {
             Some(v) => if let Some(p) = k.code.get_mut(&v) { if !stays(&v, p) { k.code.remove(&v); } },
             None => k.code.retain(stays),
         }
+        for (va, l) in large { k.note(va, &l) }
         // Only the tables in use can be looked at. The others start again.
         let other = &mut self.kernels[self.kernel ^ 1];
         match only { Some(v) => gone.extend(other.code.remove(&v)), None => { gone.extend(other.code.values()); other.code.clear() } }
@@ -204,8 +210,21 @@ impl Engine {
                     if let Some(k) = self.spaces.iter().position(|s| s.asid == Some(asid)) { let f = self.spaces[k].from; self.reset(k, Some(asid), f) }
                 }
                 Note::Page(va, _) if va >> 55 & 1 != 0 => {
-                    for k in &mut self.kernels { k.clear_page(va.wrapping_add(HIGH)) }
-                    self.kernel_moved(sys, Some(va >> 12))
+                    if self.kernels.iter().any(|k| k.is_large(va)) {
+                        for k in &mut self.kernels { k.clear(); k.large.clear() }
+                        self.kernel_moved(sys, None)
+                    } else {
+                        for k in &mut self.kernels { k.clear_page(va.wrapping_add(HIGH)) }
+                        self.kernel_moved(sys, Some(va >> 12))
+                    }
+                }
+                // Linux may have two numbers for an address space, and the pages of programs are known by either.
+                Note::Page(va, asid) if self.spaces.iter().any(|s| asid.is_none_or(|a| s.asid.is_some_and(|b| a ^ b < 2)) && s.is_large(va)) => {
+                    for k in 0..self.spaces.len() {
+                        let s = &self.spaces[k];
+                        let (a, f) = (s.asid, s.from);
+                        if asid.is_none_or(|n| a.is_some_and(|a| a ^ n < 2)) { self.reset(k, a, f) }
+                    }
                 }
                 Note::Page(va, asid) => {
                     // SAFETY: an entry of our table.
@@ -291,6 +310,7 @@ impl Engine {
     fn remember(&mut self, c: &Cpu, va: u64, user: u64) {
         let Ok(l) = c.sys.walk(va) else { return };
         if user == NOBODY || va >> 55 != 0 || !c.sys.paging() || c.sys.ram.host(l.page, 4096).is_none() { return }
+        if let Some(s) = self.spaces.iter_mut().find(|s| s.user_tag == user) { s.note(va, &l) }
         let page = va & !4095;
         let may = l.may >> sphyrna_arm::mmu::EL0;
         let tag = |r| if may & r != 0 { page | user } else { 0 };
@@ -340,7 +360,7 @@ impl Processor {
 }
 
 fn run(c: &mut Cpu, pending: &AtomicU64) -> End {
-    let kernel = |root: u64, pcid, tag| Space { root, pcid, asid: None, from: 0, code: Map::default(), tag, user_tag: 0, used: 0 };
+    let kernel = |root: u64, pcid, tag| Space { root, pcid, asid: None, from: 0, code: Map::default(), large: Default::default(), tag, user_tag: 0, used: 0 };
     let mut tags = sphyrna_mem::clock::host();
     let high = || { let t = vm::new_table().unwrap(); vm::add_window(t, true).and_then(|_| vm::add_direct(t)).unwrap(); t };
     let flat = || { let t = vm::new_table().unwrap(); vm::add_window(t, true).unwrap(); t };

@@ -27,10 +27,10 @@ pub struct Leaf {
 
 /// A page that was found before, for accesses by the interpreter.
 #[derive(Clone, Copy)]
-pub struct Known { page: u64, space: u32, may: u8, at: u64, host: *mut u8 }
+pub struct Known { page: u64, space: u32, may: u8, size: u8, at: u64, host: *mut u8 }
 // SAFETY: the pointer is into the guest's memory, which all threads may use.
 unsafe impl Send for Known {}
-pub const NOTHING: Known = Known { page: u64::MAX, space: 0, may: 0, at: 0, host: std::ptr::null_mut() };
+pub const NOTHING: Known = Known { page: u64::MAX, space: 0, may: 0, size: 12, at: 0, host: std::ptr::null_mut() };
 pub const KNOWN: usize = 256;
 
 impl crate::Sys {
@@ -95,7 +95,11 @@ impl crate::Sys {
         self.leaf(e, va.wrapping_add_signed(by << 12), va >> 55 & 1 != 0, 12, (at, l.from.1))
     }
     pub fn forget(&mut self) { self.known.fill(NOTHING) }
-    pub fn forget_page(&mut self, va: u64) { self.known[(va >> 12) as usize % KNOWN] = NOTHING }
+    /// Forget what the entry for this address says. If that is a large page, it says something about many of ours.
+    pub fn forget_page(&mut self, va: u64) {
+        self.known[(va >> 12) as usize % KNOWN] = NOTHING;
+        for k in self.known.iter_mut().filter(|k| k.size > 12 && same_page(k.page << 12, va, k.size as u32)) { *k = NOTHING }
+    }
 
     /// The last level that a walk for this address looks at.
     fn level(&self, va: u64) -> u32 {
@@ -118,6 +122,9 @@ impl crate::Sys {
     }
 }
 
+/// Are two addresses in one page of `size` bits? The highest byte may be a tag.
+pub fn same_page(a: u64, b: u64, size: u32) -> bool { (a ^ b) << 8 >> (8 + size) == 0 }
+
 /// Where a virtual address is: in memory, or at a device.
 pub enum Place { Memory(*mut u8), Device(u64) }
 
@@ -131,7 +138,7 @@ impl Cpu {
         let known = if k.page == va >> 12 && k.space == space { *k } else {
             let l = self.sys.walk(va).map_err(|s| self.fault(va, how, s))?;
             let host = self.sys.ram.host(l.page, 4096).unwrap_or(std::ptr::null_mut());
-            let k = Known { page: va >> 12, space, may: l.may, at: l.page, host };
+            let k = Known { page: va >> 12, space, may: l.may, size: l.size as u8, at: l.page, host };
             self.sys.known[slot] = k;
             k
         };

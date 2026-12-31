@@ -1,10 +1,13 @@
 //! Page tables of the host for address spaces of the guest. They are filled when something is not there yet, from the guest's own,
 //! and cleared when the guest says that it changed those.
 use super::vm::{self, ADDRESS, LARGE, NX, P, U, USED, W, WINDOW_SLOT};
-use super::Map;
+use super::{Map, Quick};
 use crate::numbers::index;
 use sphyrna_arm::mmu::{EL0, READ, RUN, WRITE};
+use sphyrna_arm::mmu::Leaf;
 use sphyrna_arm::Sys;
+use std::collections::HashSet;
+use std::hash::BuildHasherDefault;
 
 /// What is added to an address of the guest: for its kernel, whose addresses begin with ones, and for all others.
 /// It moves both halves of the kernel's addresses, 0xffff_0000... and 0xffff_8000..., to where x86-64 has some. There it cannot be 2^47 itself:
@@ -22,6 +25,9 @@ pub struct Space {
     pub from: u64,
     /// Pages that code was translated from, and where they are in the guest's memory.
     pub code: Map<u64, u64>,
+    /// Large pages of the guest that something here, or in the table of pages of programs, comes from: the size and the number.
+    /// One `tlbi` is for all of such a page.
+    pub large: HashSet<(u32, u64), BuildHasherDefault<Quick>>,
     /// What tells this space from others in the table of jumps, and in that of pages of programs.
     pub tag: u64,
     pub user_tag: u64,
@@ -52,6 +58,10 @@ impl Space {
         }
         vm::forget_space(self.pcid)
     }
+
+    pub fn note(&mut self, va: u64, l: &Leaf) { if l.size > 12 { self.large.insert((l.size, va >> l.size)); } }
+    /// Is this address in a large page that something comes from?
+    pub fn is_large(&self, va: u64) -> bool { [21, 30].iter().any(|s| self.large.contains(&(*s, va >> s))) }
 
     /// Forget one page.
     pub fn clear_page(&mut self, at: u64) {
@@ -91,6 +101,7 @@ impl Space {
             return Some(true)
         }
         let Ok(l) = sys.walk(va) else { return Some(false) };
+        self.note(va, &l);
         let rights = |may: u8| if el0 { may >> EL0 } else if may & READ << EL0 != 0 { 0 } else { may };
         let r = rights(l.may);
         if r & if write { WRITE } else { READ } == 0 || r & READ == 0 { return Some(false) }
@@ -123,15 +134,16 @@ impl Space {
     /// Where code at `va` is in the guest's memory, if it may run.
     pub fn code_at(&mut self, sys: &Sys, va: u64) -> Option<u64> {
         if let Some(p) = self.code.get(&(va >> 12)) { return Some(*p | va & 4095) }
-        let p = runs(sys, va, self.asid.is_some())?;
-        self.code.insert(va >> 12, p);
-        Some(p | va & 4095)
+        let l = runs(sys, va, self.asid.is_some())?;
+        self.note(va, &l);
+        self.code.insert(va >> 12, l.page);
+        Some(l.page | va & 4095)
     }
 }
 
-pub fn runs(sys: &Sys, va: u64, el0: bool) -> Option<u64> {
+pub fn runs(sys: &Sys, va: u64, el0: bool) -> Option<Leaf> {
     let l = sys.walk(va).ok()?;
     if l.may >> if el0 { EL0 } else { 0 } & RUN == 0 { return None }
     sys.ram.host(l.page, 4096)?;
-    Some(l.page)
+    Some(l)
 }
