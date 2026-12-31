@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -146,18 +146,18 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-a64"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "sphyrna-fuzz"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "iced-x86",
 ]
 
 [[package]]
 name = "sphyrna-jit"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "iced-x86",
  "libc",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-linux"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libc",
  "sphyrna-x86",
@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-machine"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libc",
  "rustix",
@@ -186,14 +186,14 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-mem"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "sphyrna-thunk"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libc",
  "sphyrna-x86",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-x86"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "iced-x86",
  "sphyrna-mem",
