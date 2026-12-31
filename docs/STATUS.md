@@ -188,13 +188,13 @@ distributions.
 
 ## Unit tests
 
-`cargo test --workspace` runs 147 tests on arm64 and x86-64 together. No computer runs all of them:
+`cargo test --workspace` runs 150 tests on arm64 and x86-64 together. No computer runs all of them:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
 | `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
-| `sphyrna-machine` | 45 | drivers written for the tests, Linux's idea of the tables | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
-| `sphyrna-kvm` | 10 | another decoder of x86-64, the interpreter for arm64 | x86-64, with `/dev/kvm` |
+| `sphyrna-machine` | 46 | drivers written for the tests, Linux's idea of the tables | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
+| `sphyrna-kvm` | 12 | another decoder of x86-64, the interpreter for arm64 | x86-64, with `/dev/kvm` |
 | `sphyrna-x86` | 31 | the manual, FIPS 197, small programs | arm64 |
 | `sphyrna-jit` | 7 | a real x86-64 processor, kernels of a few instructions | arm64 |
 | `sphyrna-thunk`, `sphyrna-linux` | 6, 4 | the tables and structures of x86-64 | arm64 |
@@ -247,6 +247,8 @@ translated code. It has page tables made from those of the guest, so an access o
 host, and the processor does the translation of addresses. Each address space of the guest has page tables and a PCID of its own.
 
 - The guest's addresses need all that x86-64 has. A fixed number in the base of `gs` moves them to where they fit.
+  That is for Intel's processors. Those of AMD refuse many of the guest's addresses before they add the base, so there the number is a
+  second register of each access, loaded just before it. `SPHYRNA_GS=0` chooses that way on Intel's processors too, for tests.
 - Twelve registers and thirteen vector registers of the guest are in registers of the host all the time.
 - Blocks are known by their physical address, so programs that share a library share its translation.
 - What the host cannot do in the same way is interpreted: accesses to devices, system instructions, new NaNs, invalid operations.

@@ -151,7 +151,8 @@ jobs:
         if: matrix.arch == 'amd64'
         run: sudo chmod 666 /dev/kvm
       - name: Boot Ubuntu and test all of it
-        run: tests/machine/run.py ${{ matrix.guest }}
+        # The runners have different processors, and an error may be that of one kind only.
+        run: lscpu | grep 'Model name' && tests/machine/run.py ${{ matrix.guest }}
         env:
           SPHYRNA: sphyrna
 
