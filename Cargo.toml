@@ -14,6 +14,8 @@ repository = "https://github.com/andpushkin/sphyrna"
 [workspace.dependencies]
 sphyrna-mem = { path = "crates/sphyrna-mem" }
 sphyrna-machine = { path = "crates/sphyrna-machine" }
+sphyrna-arm = { path = "crates/sphyrna-arm" }
+sphyrna-kvm = { path = "crates/sphyrna-kvm" }
 sphyrna-x86 = { path = "crates/sphyrna-x86" }
 sphyrna-a64 = { path = "crates/sphyrna-a64" }
 sphyrna-jit = { path = "crates/sphyrna-jit" }
@@ -22,6 +24,7 @@ sphyrna-linux = { path = "crates/sphyrna-linux" }
 iced-x86 = { version = "1", default-features = false, features = ["std", "decoder", "instr_info", "intel", "encoder", "op_code_info"] }
 libc = "0.2"
 serde_json = "1"
+miniz_oxide = "0.8"
 rustix = { version = "1", features = ["event", "fs", "net", "process"] }
 
 [profile.release]
