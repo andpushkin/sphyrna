@@ -262,3 +262,128 @@ impl Device for Share {
         for q in q { while let Some(r) = q.pop(ram) { let n = self.serve(ram, &r); q.push(ram, r.head, n) } }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct Guest { ram: Ram, share: Share }
+    impl Guest {
+        /// The answer, or the number of an error.
+        fn ask(&mut self, kind: u32, id: u64, body: &[&[u8]]) -> Result<Vec<u8>, i32> {
+            let body = body.concat();
+            let mut m = vec![0; 40];
+            m[4..8].copy_from_slice(&kind.to_le_bytes());
+            m[8..16].copy_from_slice(&0x1234u64.to_le_bytes());
+            m[16..24].copy_from_slice(&id.to_le_bytes());
+            m.extend(body);
+            self.ram.write_bytes(0x10000, &m);
+            let r = Request { head: 0, input: vec![(0x10000, 40), (0x10028, m.len() as u32 - 40)], output: vec![(0x20000, 16), (0x30000, 0x10000)] };
+            let n = self.share.serve(&self.ram, &r);
+            if n == 0 { return Ok(vec![]) }
+            assert_eq!((self.ram.read::<u32>(0x20000), self.ram.read::<u64>(0x20008)), (n, 0x1234));
+            match self.ram.read::<u32>(0x20004) as i32 { 0 => Ok((0..n as u64 - 16).map(|k| self.ram.read(0x30000 + k)).collect()), e => Err(-e) }
+        }
+        fn look(&mut self, dir: u64, name: &str) -> Result<u64, i32> { self.ask(1, dir, &[name.as_bytes(), b"\0"]).map(|r| u64_at(&r, 0)) }
+        fn open(&mut self, id: u64, flags: OFlags) -> Result<u64, i32> { self.ask(14, id, &[&flags.bits().to_le_bytes(), &[0; 4]]).map(|r| u64_at(&r, 0)) }
+        fn read(&mut self, file: u64, at: u64, n: u32) -> Vec<u8> { self.ask(15, 0, &[&put(&[file, at]), &n.to_le_bytes(), &[0; 20]]).unwrap() }
+    }
+    fn guest(name: &str) -> (Guest, std::path::PathBuf) {
+        let p = std::env::temp_dir().join(format!("sphyrna-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(p.join("in/deep")).unwrap();
+        std::fs::write(p.join("in/a"), "hello").unwrap();
+        symlink("/etc", p.join("in/out")).unwrap();
+        (Guest { ram: Ram::new(1).unwrap(), share: Share::new(&p.join("in"), "tag").unwrap() }, p)
+    }
+
+    #[test]
+    fn files() {
+        let (mut g, p) = guest("files");
+        assert_eq!([0, 2, 3, 36].map(|k| g.share.config(k)), [b't', b'g', 0, 1]);
+        let id = g.look(1, "a").unwrap();
+        assert_eq!(g.look(1, "a"), Ok(id));
+        let f = g.open(id, OFlags::RDWR).unwrap();
+        assert_eq!((g.read(f, 1, 3), g.read(f, 5, 9)), (b"ell".to_vec(), vec![]));
+        // Write, make shorter, and close.
+        let n = g.ask(16, id, &[&put(&[f, 5]), &6u32.to_le_bytes(), &[0; 20], b" world"]).unwrap();
+        assert_eq!(u32_at(&n, 0), 6);
+        assert_eq!(std::fs::read(p.join("in/a")).unwrap(), b"hello world");
+        let mut b = [0; 88];
+        b[0] = 9;
+        b[16] = 4;
+        b[68..72].copy_from_slice(&0o600u32.to_le_bytes());
+        let r = g.ask(4, id, &[&b]).unwrap();
+        assert_eq!(u64_at(&r, 24), 4);
+        assert_eq!(std::fs::metadata(p.join("in/a")).unwrap().permissions().mode() & 0o777, 0o600);
+        g.ask(18, id, &[&put(&[f, 0, 0])]).unwrap();
+        assert_eq!(g.ask(15, 0, &[&put(&[f, 0]), &[9, 0, 0, 0], &[0; 20]]), Err(Errno::BADF.raw_os_error()));
+        // Unknown after it was forgotten as often as it was looked up.
+        g.ask(2, id, &[&put(&[1])]).unwrap();
+        assert!(g.ask(3, id, &[]).is_ok());
+        g.ask(2, id, &[&put(&[1])]).unwrap();
+        assert_eq!(g.ask(3, id, &[]), Err(Errno::STALE.raw_os_error()));
+        std::fs::remove_dir_all(p).unwrap();
+    }
+
+    #[test]
+    fn directories() {
+        let (mut g, p) = guest("directories");
+        let here = p.join("in");
+        // Make a directory and a file in it.
+        let r = g.ask(9, 1, &[&0o755u32.to_le_bytes(), &[0; 4], b"new\0"]).unwrap();
+        let new = u64_at(&r, 0);
+        let flags = (OFlags::WRONLY | OFlags::CREATE).bits();
+        g.ask(35, new, &[&flags.to_le_bytes(), &0o644u32.to_le_bytes(), &[0; 8], b"f\0"]).unwrap();
+        assert!(here.join("new/f").is_file());
+        // Its names, all in one answer, and nothing after the last.
+        let d = u64_at(&g.ask(27, new, &[&[0; 8]]).unwrap(), 0);
+        let mut list = |from: u64| {
+            let r = g.ask(28, new, &[&put(&[d, from]), &4096u32.to_le_bytes(), &[0; 20]]).unwrap();
+            let (mut at, mut v, mut next) = (0, vec![], from);
+            while at < r.len() {
+                let n = u32_at(&r, at + 16) as usize;
+                v.push(String::from_utf8(r[at + 24..at + 24 + n].to_vec()).unwrap());
+                next = u64_at(&r, at + 8);
+                at += (24 + n).next_multiple_of(8)
+            }
+            v.sort();
+            (v, next)
+        };
+        let (names, next) = list(0);
+        assert_eq!(names, [".", "..", "f"]);
+        assert!(list(next).0.is_empty());
+        assert_eq!(g.ask(11, 1, &[b"new\0"]), Err(Errno::NOTEMPTY.raw_os_error()));
+        // Move the file up, then remove both.
+        g.ask(12, new, &[&put(&[1]), b"f\0g\0"]).unwrap();
+        assert!(here.join("g").is_file());
+        g.ask(10, 1, &[b"g\0"]).unwrap();
+        g.ask(11, 1, &[b"new\0"]).unwrap();
+        assert!(!here.join("g").exists() && !here.join("new").exists());
+        assert_eq!(g.look(1, "g"), Err(Errno::NOENT.raw_os_error()));
+        std::fs::remove_dir_all(p).unwrap();
+    }
+
+    /// The guest cannot name anything outside of the directory.
+    #[test]
+    fn no_way_out() {
+        let (mut g, p) = guest("inside");
+        std::fs::write(p.join("secret"), "x").unwrap();
+        for n in ["..", ".", "", "../secret", "deep/../../secret", "/etc"] { assert_eq!(g.look(1, n), Err(Errno::INVAL.raw_os_error()), "{n}") }
+        let deep = g.look(1, "deep").unwrap();
+        assert!(g.look(deep, "..").is_err());
+        // A link is a link, which the guest follows in its own files.
+        let link = g.look(1, "out").unwrap();
+        assert_eq!(g.ask(5, link, &[]).unwrap(), b"/etc");
+        assert!(g.look(link, "passwd").is_err());
+        assert!(g.open(link, OFlags::RDONLY).is_err());
+        assert!(g.ask(12, 1, &[&put(&[1]), b"a\0../b\0"]).is_err());
+        assert!(g.ask(9, 1, &[&[0; 8], b"../d\0"]).is_err());
+        // Messages that are cut off, and unknown ones.
+        assert!(g.ask(1, 1, &[b"a"]).is_err());
+        assert!(g.ask(12, 1, &[&[0; 3]]).is_err());
+        assert_eq!(g.ask(9999, 1, &[]), Err(Errno::NOSYS.raw_os_error()));
+        assert_eq!(g.look(77, "a"), Err(Errno::STALE.raw_os_error()));
+        std::fs::remove_dir_all(p).unwrap();
+    }
+}

@@ -91,7 +91,7 @@ impl PcBus for Machine {
     fn port_in(&mut self, port: u16, _size: usize) -> u32 {
         match port {
             COM1..=0x3ff => self.serial.read(port - COM1) as u32,
-            0x71 => calendar(self.clock) as u32,
+            0x71 => calendar(self.clock, crate::seconds()) as u32,
             0x601 => 0,
             _ => u32::MAX,
         }
@@ -117,9 +117,8 @@ impl PcBus for Machine {
     fn interrupt(&mut self) -> Option<u8> { self.local.accept() }
 }
 
-/// The battery-backed clock, in UTC, as binary-coded decimals.
-fn calendar(n: u8) -> u8 {
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+/// The battery-backed clock, in UTC, as binary-coded decimals. `t`: seconds since 1970.
+fn calendar(n: u8, t: u64) -> u8 {
     // Days since 0000-03-01, so that leap days come last in a year.
     let d = t / 86400 + 719_468;
     let (era, of_era) = (d / 146_097, d % 146_097);
@@ -134,4 +133,38 @@ fn calendar(n: u8) -> u8 {
         10 => return 0x26, 11 => return 2, 13 => return 0x80, _ => return 0,
     } as u8;
     v / 10 << 4 | v % 10
+}
+
+#[cfg(test)]
+mod tests {
+    use super::calendar;
+
+    /// Second, minute, hour, day of the week from Sunday, day, month, year and century.
+    fn date(t: u64) -> [u8; 8] { [0, 2, 4, 6, 7, 8, 9, 0x32].map(|n| calendar(n, t)) }
+
+    #[test]
+    fn dates() {
+        assert_eq!(date(0), [0, 0, 0, 5, 1, 1, 0x70, 0x19]);
+        assert_eq!(date(951_782_400), [0, 0, 0, 3, 0x29, 2, 0, 0x20]);
+        assert_eq!(date(1_709_210_096), [0x56, 0x34, 0x12, 5, 0x29, 2, 0x24, 0x20]);
+        assert_eq!(date(4_102_444_799), [0x59, 0x59, 0x23, 5, 0x31, 0x12, 0x99, 0x20]);
+        // 2100 is no leap year.
+        assert_eq!(date(4_107_542_400), [0, 0, 0, 2, 1, 3, 0, 0x21]);
+    }
+
+    /// Every day of 400 years, counted one by one.
+    #[test]
+    fn days_follow_each_other() {
+        let (mut year, mut month, mut day) = (1970u32, 1u32, 1u32);
+        for d in 0..146_097u64 {
+            let bcd = |v: u32| (v / 10 << 4 | v % 10) as u8;
+            assert_eq!(date(d * 86400)[3..], [((d + 4) % 7 + 1) as u8, bcd(day), bcd(month), bcd(year % 100), bcd(year / 100)], "{year}-{month}-{day}");
+            let leap = year % 4 == 0 && year % 100 != 0 || year % 400 == 0;
+            let last = match month { 2 => 28 + leap as u32, 4 | 6 | 9 | 11 => 30, _ => 31 };
+            day += 1;
+            if day > last { (day, month) = (1, month + 1) }
+            if month > 12 { (month, year) = (1, year + 1) }
+        }
+        assert_eq!((year, month, day), (2370, 1, 1));
+    }
 }

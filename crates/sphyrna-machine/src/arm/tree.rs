@@ -41,3 +41,52 @@ impl Tree {
         v
     }
 }
+
+/// All properties of a tree by their paths.
+#[cfg(test)]
+pub fn read(v: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let word = |at: usize| u32::from_be_bytes(v[at..at + 4].try_into().unwrap());
+    let text = |at: usize| std::ffi::CStr::from_bytes_until_nul(&v[at..]).unwrap().to_str().unwrap();
+    assert_eq!((word(0), word(4) as usize), (0xd00d_feed, v.len()));
+    let (mut at, names) = (word(8) as usize, word(12) as usize);
+    let end = at + word(36) as usize;
+    let (mut path, mut all) = (vec![], std::collections::BTreeMap::new());
+    loop {
+        at += 4;
+        match word(at - 4) {
+            1 => { let n = text(at); path.push(n); at += (n.len() + 1).next_multiple_of(4) }
+            2 => { path.pop().unwrap(); }
+            3 => {
+                let n = word(at) as usize;
+                let old = all.insert(format!("{}/{}", path.join("/"), text(names + word(at + 4) as usize)), v[at + 8..at + 8 + n].to_vec());
+                assert!(old.is_none());
+                at += 8 + n.next_multiple_of(4)
+            }
+            9 => break,
+            x => panic!("{x} at {at}"),
+        }
+    }
+    assert!(at == end && path.is_empty());
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_written() {
+        let mut t = Tree::default();
+        t.node("", |t| {
+            t.cells("reg", &[1, 0x0203_0405]);
+            t.node("a@1", |t| { t.text("names", &["x", "yz"]); t.bytes("empty", &[]) });
+            t.node("b", |t| t.bytes("reg", &[7]));
+        });
+        let v = t.finish();
+        let r = read(&v);
+        assert_eq!(r.keys().collect::<Vec<_>>(), ["/a@1/empty", "/a@1/names", "/b/reg", "/reg"]);
+        assert_eq!((&r["/reg"][..], &r["/a@1/names"][..], &r["/b/reg"][..], r["/a@1/empty"].len()), (&[0, 0, 0, 1, 2, 3, 4, 5][..], &b"x\0yz\0"[..], &[7][..], 0));
+        // Each name is there once, also one that ends another.
+        assert!(v.ends_with(b"reg\0names\0empty\0"));
+    }
+}

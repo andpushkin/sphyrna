@@ -50,3 +50,37 @@ impl Alarm {
         if sooner { self.0.1.notify_one() }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn a_call_is_not_lost() {
+        let k = Kick::default();
+        static FLAG: AtomicU64 = AtomicU64::new(0);
+        k.attach(&FLAG);
+        k.now();
+        assert_eq!(FLAG.load(Relaxed), 1);
+        let t = Instant::now();
+        k.sleep(Duration::from_secs(60));
+        assert!(t.elapsed() < Duration::from_secs(30));
+        // It counts once.
+        let t = Instant::now();
+        k.sleep(Duration::from_millis(20));
+        assert!(t.elapsed() >= Duration::from_millis(20));
+    }
+
+    #[test]
+    fn alarms() {
+        // The number is the time that is left in milliseconds, and it never gets less.
+        let k = Arc::new(Kick::default());
+        let a = Alarm::new(k.clone(), Duration::from_millis);
+        a.set(3_600_000);
+        a.set(0);
+        let t = Instant::now();
+        k.sleep(Duration::from_secs(60));
+        assert!(t.elapsed() < Duration::from_secs(30));
+    }
+}

@@ -85,3 +85,48 @@ pub fn write(ram: &Ram, at: u64, cpus: u8, windows: &[Window]) {
     r[32] = r.iter().fold(0u8, |s, b| s.wrapping_sub(*b));
     ram.write_bytes(at, &r);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A length counts itself, and says in its first byte how long it is.
+    #[test]
+    fn lengths() {
+        for n in 0..10_000 {
+            let v = package_length(n);
+            assert_eq!(v[0] as usize >> 6, v.len() - 1);
+            let r = if v.len() == 1 { v[0] as usize & 63 } else { v[1..].iter().rev().fold(0, |r, b| r << 8 | *b as usize) << 4 | v[0] as usize & 15 };
+            assert_eq!(r, n + v.len());
+        }
+    }
+
+    #[test]
+    fn names_as_numbers() { assert_eq!(eisa("PNP0501"), [0x0c, 0x41, 0xd0, 0x05, 0x01]) }
+
+    /// Follow the tables as a kernel does. All bytes of each add up to zero.
+    #[test]
+    fn tables() {
+        let ram = Ram::new(1).unwrap();
+        let bytes = |at: u64, n: u64| (at..at + n).map(|a| ram.read::<u8>(a)).collect::<Vec<_>>();
+        let sum = |b: &[u8]| b.iter().fold(0u8, |s, b| s.wrapping_add(*b));
+        let table = |at: u64, name: &[u8]| {
+            let b = bytes(at, ram.read::<u32>(at + 4) as u64);
+            assert_eq!((&b[..4], sum(&b)), (name, 0));
+            b
+        };
+        let long = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+        write(&ram, 0xe0000, 3, &[Window { at: 0xd000_0000, size: 0x1000, pin: 5 }, Window { at: 0xd000_1000, size: 0x1000, pin: 6 }]);
+        let r = bytes(0xe0000, 36);
+        assert_eq!((&r[..8], sum(&r[..20]), sum(&r)), (&b"RSD PTR "[..], 0, 0));
+        let x = table(long(&r, 24), b"XSDT");
+        assert_eq!(x.len(), 36 + 16);
+        let f = table(long(&x, 36), b"FACP");
+        assert_eq!((f.len(), f[131]), (276, 3));
+        let d = table(long(&f, 140), b"DSDT");
+        for n in [&b"COM1"[..], b"RTC0", b"VI00", b"VI01", b"_S5_"] { assert_eq!(d.windows(4).filter(|w| *w == n).count(), 1) }
+        let m = table(long(&x, 44), b"APIC");
+        // Three processors and an I/O APIC.
+        assert_eq!((m.len(), m[44], m[45], m[44 + 16 + 3], m[44 + 24]), (44 + 3 * 8 + 12, 0, 8, 2, 1));
+    }
+}

@@ -141,3 +141,86 @@ impl Device for Block {
     }
 }
 impl Drop for Block { fn drop(&mut self) { if self.keep { let _ = self.file.sync_data(); } } }
+
+#[cfg(test)]
+mod tests {
+    use super::super::driver::Driver;
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    struct Disk { ram: Arc<Ram>, kick: Arc<Kick>, driver: Driver, queue: [Queue; 1], block: Block }
+    impl Disk {
+        fn new(path: &Path, access: Access) -> Disk {
+            let (ram, kick) = (Arc::new(Ram::new(1).unwrap()), Arc::new(Kick::default()));
+            let (driver, queue) = Driver::new(0x1000);
+            Disk { block: Block::new(path, access, ram.clone(), kick.clone()).unwrap(), ram, kick, driver, queue: [queue] }
+        }
+        /// The result, and how many bytes were written.
+        fn ask(&mut self, kind: u32, sector: u64, data: &[Piece]) -> (u8, u32) {
+            self.ram.write(0x5000, kind);
+            self.ram.write(0x5008, sector);
+            self.ram.write(0x5010, 0xffu8);
+            let (mut input, mut output) = (vec![(0x5000, 16)], vec![]);
+            if matches!(kind, READ | NAME) { output.extend(data) } else { input.extend(data) }
+            output.push((0x5010, 1));
+            self.driver.ask(&self.ram, &input, &output);
+            let t = Instant::now();
+            loop {
+                self.block.work(&mut self.queue, &self.ram);
+                if let Some((_, n)) = self.driver.taken(&self.ram) { return (self.ram.read(0x5010), n) }
+                assert!(t.elapsed() < Duration::from_secs(30), "no answer");
+                self.kick.sleep(Duration::from_millis(100))
+            }
+        }
+    }
+    /// A file with eight sectors, each of them full of its number and 1.
+    fn file(name: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("sphyrna-{name}-{}", std::process::id()));
+        std::fs::write(&p, (0..8 * 512).map(|k| (k / 512) as u8 + 1).collect::<Vec<_>>()).unwrap();
+        p
+    }
+
+    #[test]
+    fn reads_and_writes() {
+        let p = file("disk");
+        let mut d = Disk::new(&p, Access::Write);
+        assert_eq!((0..8).fold(0, |v, k| v | (d.block.config(k) as u64) << (8 * k)), 8);
+        assert_eq!(d.ask(READ, 2, &[(0x6000, 512), (0x8000, 1024)]), (0, 1537));
+        assert_eq!([0x6000, 0x61ff, 0x6200, 0x8000, 0x8200, 0x83ff].map(|a| d.ram.read::<u8>(a)), [3, 3, 0, 4, 5, 5]);
+        assert_eq!(d.ask(WRITE, 7, &[(0x6000, 512)]), (0, 1));
+        assert_eq!(d.ask(FLUSH, 0, &[]), (0, 1));
+        assert_eq!(std::fs::read(&p).unwrap()[7 * 512..], [3; 512]);
+        // Beyond the end, also where the number is too large to add to.
+        assert_eq!(d.ask(READ, 7, &[(0x6000, 1024)]).0, 1);
+        assert_eq!(d.ask(WRITE, u64::MAX, &[(0x6000, 512)]).0, 1);
+        // Not memory; and no known request.
+        assert_eq!(d.ask(READ, 0, &[(1 << 40, 512)]).0, 1);
+        assert_eq!(d.ask(99, 0, &[]).0, 1);
+        assert_eq!(d.ask(NAME, 0, &[(0x9000, 20)]), (0, 21));
+        assert_eq!(d.ram.read::<u64>(0x9000), u64::from_le_bytes(*b"sphyrna\0"));
+        // Zeros in sectors 1 and 2.
+        d.ram.write(0x6000, 1u64);
+        d.ram.write(0x6008, 2u32);
+        assert_eq!(d.ask(ZERO, 0, &[(0x6000, 16)]).0, 0);
+        let b = std::fs::read(&p).unwrap();
+        assert_eq!((b.len(), b[511], b[512], b[1535], b[1536]), (4096, 1, 0, 0, 4));
+        std::fs::remove_file(p).unwrap();
+    }
+
+    #[test]
+    fn what_may_not_change() {
+        let p = file("kept");
+        let before = std::fs::read(&p).unwrap();
+        let mut d = Disk::new(&p, Access::Read);
+        assert_eq!((d.ask(WRITE, 0, &[(0x6000, 512)]).0, d.ask(ZERO, 0, &[(0x6000, 16)]).0, d.ask(READ, 1, &[(0x6000, 512)]).0), (1, 1, 0));
+        // The guest sees its own writes, and nobody else does.
+        let mut d = Disk::new(&p, Access::Temporary);
+        assert_eq!(d.ask(WRITE, 5, &[(0x6000, 512)]).0, 0);
+        assert_eq!(d.ask(READ, 5, &[(0x7000, 512)]).0, 0);
+        assert_eq!(d.ram.read::<u8>(0x7000), 0);
+        assert_eq!(d.ask(READ, 4, &[(0x7000, 512)]).0, 0);
+        assert_eq!(d.ram.read::<u8>(0x7000), 5);
+        assert_eq!(std::fs::read(&p).unwrap(), before);
+        std::fs::remove_file(p).unwrap();
+    }
+}

@@ -284,9 +284,90 @@ impl ArmBus for Machine {
 /// The clock PL031: seconds since 1970, and the numbers that say what it is.
 fn clock_register(at: u64) -> u64 {
     match at {
-        0 => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32 as u64),
+        0 => crate::seconds() as u32 as u64,
         0x0c => 1,
         0xfe0..=0xfff => [0x31, 0x10, 0x04, 0, 0x0d, 0xf0, 0x05, 0xb1][(at as usize - 0xfe0) / 4],
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A machine that does not read from the terminal.
+    fn machine() -> Machine {
+        let kick = Arc::new(Kick::default());
+        Machine { ram: Arc::new(Ram::new(4 << 20).unwrap()), alarm: Alarm::new(kick.clone(), clock::until_host), processors: 1, controller: Controller::Own(gic::Gic::new()), kind: Interrupts::V3,
+            timers: Default::default(), due: u64::MAX, serial: serial::Serial::quiet(), kick, over: None, windows: vec![] }
+    }
+
+    #[test]
+    fn timers() {
+        let mut m = machine();
+        let (control, at, left) = ((3, 14, 3, 1), (3, 14, 3, 2), (3, 14, 3, 0));
+        m.reg_write(at, 0).unwrap();
+        assert_eq!(m.reg_read(control), Some(0));
+        // On, and due long ago: bit 2 says so, and the line is up. Bit 1 keeps the line down.
+        m.reg_write(control, 1).unwrap();
+        assert_eq!(m.reg_read(control), Some(5));
+        let lines = |m: &Machine| match &m.controller { Controller::Own(g) => g.lines, _ => unreachable!() };
+        assert_eq!(lines(&m), 1 << 27);
+        m.reg_write(control, 3).unwrap();
+        assert_eq!(lines(&m), 0);
+        // An hour from now, by the register that counts down.
+        let hour = 3600 * clock::host_hz();
+        let v = hour.min(i32::MAX as u64);
+        m.reg_write(left, v).unwrap();
+        m.reg_write(control, 1).unwrap();
+        assert_eq!((m.reg_read(control), lines(&m)), (Some(1), 0));
+        let r = m.reg_read(left).unwrap();
+        assert!(r <= v && r > v / 2);
+        // The physical timer has a line of its own.
+        m.reg_write((3, 14, 2, 1), 1).unwrap();
+        assert_eq!(lines(&m), 1 << 30);
+        assert_eq!(m.reg_read((3, 14, 5, 0)), None);
+    }
+
+    #[test]
+    fn firmware() {
+        let mut m = machine();
+        let mut call = |f: u64, a: u64| { let mut x = [f, a, 0, 0]; m.call(&mut x); (x[0] as i32, m.over()) };
+        assert_eq!(call(0x8400_0000, 0), (0x1_0000, None));
+        assert_eq!(call(0x8400_000a, 0x8400_0008), (0, None));
+        assert_eq!(call(0x8400_000a, 0x8400_00ff), (-1, None));
+        assert_eq!(call(0xc400_0003, 1), (-2, None));
+        assert_eq!(call(0x1234, 0), (-1, None));
+        assert_eq!(call(0x8400_0009, 0), (0, Some(End::Reset)));
+        assert_eq!(call(0x8400_0008, 0), (0, Some(End::Off)));
+    }
+
+    #[test]
+    fn devices_at_their_places() {
+        let mut m = machine();
+        m.add(Box::new(virtio::Entropy::new().unwrap()));
+        m.write(SERIAL + 7, 1, 0x5a);
+        assert_eq!((m.read(SERIAL + 7, 1), m.read(SERIAL + 5, 1)), (0x5a, 0x60));
+        assert_eq!([0, 4, 8].map(|k| m.read(WINDOWS + k, 4)), [0x7472_6976, 2, 4]);
+        assert_eq!(m.read(WINDOWS + 0x1000, 4), 0);
+        // The numbers by which Linux finds a PL031.
+        assert_eq!((0..8).map(|k| m.read(CLOCK + 0xfe0 + 4 * k, 4)).collect::<Vec<_>>(), [0x31, 0x10, 0x04, 0, 0x0d, 0xf0, 0x05, 0xb1]);
+        assert!(m.read(CLOCK, 4) > 1_700_000_000);
+    }
+
+    #[test]
+    fn description() {
+        let mut m = machine();
+        m.add(Box::new(virtio::Entropy::new().unwrap()));
+        m.processors = 2;
+        let t = tree::read(&m.describe("console=ttyS0", Some((0x30_0000, 0x1_0000_0000))));
+        assert_eq!(t["/chosen/bootargs"], b"console=ttyS0\0");
+        assert_eq!(t["/chosen/linux,initrd-end"], [0, 0, 0, 1, 0, 0, 0, 0]);
+        assert_eq!(t["/memory@200000/reg"], [0, 0, 0, 0, 0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0x20, 0, 0]);
+        assert_eq!((&t["/cpus/cpu@0/reg"][..], &t["/cpus/cpu@1/reg"][..]), (&[0, 0, 0, 0][..], &[0, 0, 0, 1][..]));
+        assert_eq!(t["/virtio_mmio@d0000000/interrupts"], [0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1]);
+        assert!(!t.contains_key("/virtio_mmio@d0001000/interrupts"));
+        assert_eq!(t["/interrupt-controller@e0000000/compatible"], b"arm,gic-v3\0");
+        assert!(t["/chosen/rng-seed"].iter().any(|b| *b != 0));
     }
 }

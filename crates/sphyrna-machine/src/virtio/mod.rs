@@ -194,3 +194,203 @@ impl Window {
         false
     }
 }
+
+/// The guest's side of a queue, for tests.
+#[cfg(test)]
+pub(crate) mod driver {
+    use super::*;
+
+    pub struct Driver { at: u64, next: u16, seen: u16, free: u16 }
+    const SIZE: u16 = 8;
+    impl Driver {
+        /// The queue is in the three pages from `at` on.
+        pub fn new(at: u64) -> (Driver, Queue) {
+            (Driver { at, next: 0, seen: 0, free: 0 }, Queue { size: SIZE as u32, ready: true, descriptors: at, available: at + 0x1000, used: at + 0x2000, ..Queue::default() })
+        }
+        pub fn describe(&self, ram: &Ram, n: u16, p: Piece, flags: u16, next: u16) {
+            let d = self.at + 16 * n as u64;
+            ram.write(d, p.0);
+            ram.write(d + 8, p.1);
+            ram.write(d + 12, flags);
+            ram.write(d + 14, next)
+        }
+        /// Make the descriptor `head` and those behind it a request.
+        pub fn offer(&mut self, ram: &Ram, head: u16) {
+            ram.write(self.at + 0x1004 + 2 * (self.next % SIZE) as u64, head);
+            self.next = self.next.wrapping_add(1);
+            ram.write(self.at + 0x1002, self.next)
+        }
+        /// A request with these pieces, in the next free descriptors.
+        pub fn ask(&mut self, ram: &Ram, input: &[Piece], output: &[Piece]) -> u16 {
+            let (head, n) = (self.free, input.len() + output.len());
+            for (k, p) in input.iter().chain(output).enumerate() {
+                let own = (head + k as u16) % SIZE;
+                self.describe(ram, own, *p, (k + 1 < n) as u16 | if k < input.len() { 0 } else { 2 }, (own + 1) % SIZE)
+            }
+            self.free = (head + n as u16) % SIZE;
+            self.offer(ram, head);
+            head
+        }
+        /// What came back next: which one, and how many bytes were written.
+        pub fn taken(&mut self, ram: &Ram) -> Option<(u16, u32)> {
+            if ram.read::<u16>(self.at + 0x2002) == self.seen { return None }
+            let e = self.at + 0x2004 + 8 * (self.seen % SIZE) as u64;
+            self.seen = self.seen.wrapping_add(1);
+            Some((ram.read::<u32>(e) as u16, ram.read(e + 4)))
+        }
+        pub fn flags(&self, ram: &Ram, v: u16) { ram.write(self.at + 0x1000, v) }
+        /// Interrupt when this many were given back.
+        pub fn event(&self, ram: &Ram, v: u16) { ram.write(self.at + 0x1004 + 2 * SIZE as u64, v) }
+        pub fn armed(&self, ram: &Ram) -> u16 { ram.read(self.at + 0x2004 + 8 * SIZE as u64) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::driver::Driver;
+    use super::*;
+
+    #[test]
+    fn pieces() {
+        let v = [(0x100, 4), (0x200, 0), (0x300, 6)];
+        assert_eq!(total(&v), 10);
+        assert_eq!(total(&[(0, u32::MAX), (0, 2)]), u32::MAX);
+        assert_eq!(part(&v, 0, 4), [(0x100, 4)]);
+        assert_eq!(part(&v, 2, 5), [(0x102, 2), (0x300, 3)]);
+        assert_eq!(part(&v, 4, 100), [(0x300, 6)]);
+        assert_eq!(part(&v, 10, 1), []);
+        let ram = Ram::new(1).unwrap();
+        assert_eq!(scatter(&ram, &v, b"abcdefgh"), 8);
+        assert_eq!((ram.read::<u8>(0x103), ram.read::<u8>(0x300), ram.read::<u8>(0x304)), (b'd', b'e', 0));
+        let mut b = [1; 12];
+        assert_eq!(gather(&ram, &v, &mut b), 10);
+        assert_eq!(&b, b"abcdefgh\0\0\x01\x01");
+        assert_eq!(gather(&ram, &v, &mut b[..3]), 3);
+    }
+
+    #[test]
+    fn requests() {
+        let ram = Ram::new(1).unwrap();
+        let (mut d, mut q) = Driver::new(0x1000);
+        assert!(q.pop(&ram).is_none());
+        // More than once around the ring.
+        for k in 0..20u32 {
+            let head = d.ask(&ram, &[(0x5000, 16), (0x6000, k)], &[(0x7000, 1)]);
+            let r = q.pop(&ram).unwrap();
+            assert_eq!((r.head, &r.input[..], &r.output[..]), (head, &[(0x5000, 16), (0x6000, k)][..], &[(0x7000, 1)][..]));
+            assert!(q.pop(&ram).is_none() && d.taken(&ram).is_none());
+            q.push(&ram, r.head, k);
+            assert_eq!(d.taken(&ram), Some((head, k)));
+        }
+        // One that is given back to the guest's side is there again.
+        let head = d.ask(&ram, &[(1, 1)], &[]);
+        assert_eq!(q.pop(&ram).unwrap().head, head);
+        q.unpop();
+        assert_eq!(q.pop(&ram).unwrap().head, head);
+    }
+
+    #[test]
+    fn requests_by_a_table() {
+        let ram = Ram::new(1).unwrap();
+        let (mut d, mut q) = Driver::new(0x1000);
+        let table = Driver::new(0x5000).0;
+        table.describe(&ram, 0, (0x100, 1), 1, 2);
+        table.describe(&ram, 2, (0x200, 2), 2, 0);
+        d.describe(&ram, 3, (0x5000, 48), 4, 0);
+        d.offer(&ram, 3);
+        let r = q.pop(&ram).unwrap();
+        assert_eq!((r.head, r.input, r.output), (3, vec![(0x100, 1)], vec![(0x200, 2)]));
+    }
+
+    /// Whatever the guest writes, a request ends.
+    #[test]
+    fn broken_requests() {
+        let ram = Ram::new(1).unwrap();
+        let (mut d, mut q) = Driver::new(0x1000);
+        // A ring of descriptors; one that is not there; tables in themselves.
+        d.describe(&ram, 0, (0x100, 1), 1, 0);
+        d.offer(&ram, 0);
+        assert_eq!(q.pop(&ram).unwrap().input.len(), 1024);
+        d.offer(&ram, 99);
+        let r = q.pop(&ram).unwrap();
+        assert_eq!((r.head, r.input.len(), r.output.len()), (99, 0, 0));
+        d.describe(&ram, 1, (0x1010, 16), 4, 0);
+        d.offer(&ram, 1);
+        assert_eq!(q.pop(&ram).unwrap().input.len(), 0);
+        d.describe(&ram, 2, (u64::MAX - 7, 160), 4, 0);
+        d.offer(&ram, 2);
+        assert!(q.pop(&ram).is_some());
+    }
+
+    #[test]
+    fn interrupts() {
+        let ram = Ram::new(1).unwrap();
+        let (d, mut q) = Driver::new(0x1000);
+        assert!(!q.wanted(&ram, false));
+        q.push(&ram, 0, 0);
+        assert!(q.wanted(&ram, false) && !q.wanted(&ram, false));
+        d.flags(&ram, 1);
+        q.push(&ram, 0, 0);
+        assert!(!q.wanted(&ram, false));
+        // By index: when the third is there, and not before. Two were given back.
+        d.event(&ram, 3);
+        q.push(&ram, 0, 0);
+        assert!(!q.wanted(&ram, true));
+        q.push(&ram, 0, 0);
+        q.push(&ram, 0, 0);
+        assert!(q.wanted(&ram, true));
+        q.push(&ram, 0, 0);
+        assert!(!q.wanted(&ram, true));
+    }
+
+    /// Gives back what it gets.
+    struct Echo(u64);
+    impl Device for Echo {
+        fn kind(&self) -> u32 { 77 }
+        fn features(&self) -> u64 { 5 }
+        fn config(&self, at: u64) -> u8 { at as u8 + 1 }
+        fn start(&mut self, f: u64) { self.0 = f }
+        fn work(&mut self, q: &mut [Queue], ram: &Ram) {
+            while let Some(r) = q[0].pop(ram) {
+                let mut b = [0; 64];
+                let n = gather(ram, &r.input, &mut b);
+                let n = scatter(ram, &r.output, &b[..n]);
+                q[0].push(ram, r.head, n as u32)
+            }
+        }
+    }
+
+    /// As a driver begins.
+    #[test]
+    fn a_window() {
+        let ram = Ram::new(1).unwrap();
+        let mut w = Window::new(Box::new(Echo(0)));
+        assert_eq!([0, 4, 8, 0x34, 0x44, 0x70, 0xb0].map(|a| w.read(a, 4)), [0x7472_6976, 2, 77, 256, 0, 0, 0xffff_ffff]);
+        assert_eq!((w.read(0x100, 4), w.read(0x102, 2), w.read(0x107, 1)), (0x0403_0201, 0x0403, 8));
+        let mut offered = 0;
+        for k in 0..3 { w.write(0x14, k, &ram); offered |= (w.read(0x10, 4) as u128) << (32 * k) }
+        assert_eq!(offered, (VERSION_1 | EVENT_INDEX | INDIRECT | 5) as u128);
+        // What was not offered cannot be had.
+        for (page, v) in [(0, !0), (1, !0)] { w.write(0x24, page, &ram); w.write(0x20, v, &ram); }
+        assert_eq!(w.features as u128, offered);
+        let mut d = Driver::new(0x1000).0;
+        for (at, v) in [(0x30, 0), (0x38, 7), (0x38, 512), (0x38, 8), (0x80, 0x1000), (0x90, 0x2000), (0xa0, 0x3000), (0x44, 1)] { w.write(at, v, &ram); }
+        assert_eq!((w.queues[0].size, w.read(0x44, 4)), (8, 1));
+        ram.write(0x5000, 0x1234u16);
+        d.ask(&ram, &[(0x5000, 2)], &[(0x6000, 8)]);
+        // Not before the driver is ready.
+        assert!(!w.write(0x50, 0, &ram) && d.taken(&ram).is_none());
+        w.write(0x70, 15, &ram);
+        assert!(w.write(0x50, 0, &ram));
+        assert_eq!((d.taken(&ram), ram.read::<u16>(0x6000), d.armed(&ram)), (Some((0, 2)), 0x1234, 1));
+        assert_eq!(w.read(0x60, 4), 1);
+        w.write(0x64, 1, &ram);
+        assert_eq!(w.read(0x60, 4), 0);
+        // There is no second queue.
+        w.write(0x30, 1, &ram);
+        assert!(!w.write(0x44, 1, &ram) && w.read(0x34, 4) == 0);
+        w.write(0x70, 0, &ram);
+        w.write(0x30, 0, &ram);
+        assert_eq!((w.read(0x44, 4), w.features), (0, 0));
+    }
+}

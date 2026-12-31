@@ -356,3 +356,231 @@ fn datagram(mac: [u8; 6], from: Address, to: Address, d: &[u8]) -> Vec<u8> {
     b.extend_from_slice(d);
     b
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::virtio::driver::Driver;
+    use std::io::{Read, Write};
+
+    const FIN: u8 = 1;
+    const CARD: [u8; 6] = [2, 0, 0, 0, 0, 7];
+    fn number(b: &[u8]) -> u32 { b.iter().fold(0, |v, b| v << 8 | *b as u32) }
+
+    /// A guest that sends and gets one packet at a time.
+    struct Guest { ram: Ram, nat: Nat, driver: Driver, queue: Queue, waits: bool }
+    impl Guest {
+        fn new(doors: Vec<(Door, u16)>) -> Guest {
+            let (driver, queue) = Driver::new(0x1000);
+            Guest { ram: Ram::new(1).unwrap(), nat: Nat::new(Default::default(), doors).unwrap(), driver, queue, waits: false }
+        }
+        fn send(&mut self, kind: u16, data: &[u8]) {
+            let f = [&[0; 12][..], &MAC, &CARD, &kind.to_be_bytes(), data].concat();
+            self.ram.write_bytes(0x10000, &f);
+            // In two pieces, as Linux does.
+            self.nat.from_guest(&self.ram, &[(0x10000, 12), (0x1000c, f.len() as u32 - 12)])
+        }
+        fn send_ip(&mut self, protocol: u8, to: Ipv4Addr, data: &[u8]) {
+            let mut p = vec![0x45, 0];
+            p.extend((20 + data.len() as u16).to_be_bytes());
+            p.extend([0, 0, 0x40, 0, 64, protocol, 0, 0]);
+            p.extend(GUEST.octets());
+            p.extend(to.octets());
+            p.extend(data);
+            self.send(0x800, &p)
+        }
+        fn send_tcp(&mut self, to: Address, port: u16, seq: u32, ack: u32, flags: u8, data: &[u8]) {
+            let mut t = [port.to_be_bytes(), to.1.to_be_bytes()].concat();
+            t.extend(seq.to_be_bytes());
+            t.extend(ack.to_be_bytes());
+            t.extend([5 << 4, flags, 0xff, 0xff, 0, 0, 0, 0]);
+            t.extend(data);
+            self.send_ip(6, to.0, &t)
+        }
+        /// The next packet without what virtio puts in front.
+        fn get(&mut self) -> Option<Vec<u8>> {
+            if !self.waits { self.driver.ask(&self.ram, &[], &[(0x20000, 0x8000)]); self.waits = true }
+            self.nat.to_guest(&self.ram, &mut self.queue);
+            let (_, n) = self.driver.taken(&self.ram)?;
+            self.waits = false;
+            Some((12..n as u64).map(|k| self.ram.read(0x20000 + k)).collect())
+        }
+        /// The first packet for which `f` has an answer.
+        fn until<T>(&mut self, mut f: impl FnMut(&[u8]) -> Option<T>) -> T {
+            let t = Instant::now();
+            loop {
+                match self.get() { Some(p) => if let Some(r) = f(&p) { return r }, None => std::thread::sleep(Duration::from_millis(1)) }
+                assert!(t.elapsed() < Duration::from_secs(10), "no packet")
+            }
+        }
+        /// The next segment with these flags: its numbers, ports and data.
+        fn tcp(&mut self, flags: u8) -> (u32, u32, [u16; 2], Vec<u8>) {
+            self.until(|p| {
+                check(p, 6);
+                let t = &p[34..];
+                (t[13] & flags == flags).then(|| (number(&t[4..8]), number(&t[8..12]), [number(&t[..2]) as u16, number(&t[2..4]) as u16], t[(t[12] >> 4) as usize * 4..].to_vec()))
+            })
+        }
+    }
+    /// Whether the host lets one look into a TCP socket from a place on: Linux since 6.9, but not QEMU for single programs.
+    fn can_peek() -> bool {
+        use rustix::fd::AsFd;
+        let s = sock::socket(AddressFamily::INET, SocketType::STREAM, None).unwrap();
+        let yes = poll::peek_from(s.as_fd(), 0).is_ok();
+        if !yes { eprintln!("not tested: this kernel has no SO_PEEK_OFF for TCP") }
+        yes
+    }
+    /// A packet by IP that is right in itself.
+    fn check(p: &[u8], protocol: u8) {
+        assert_eq!((&p[6..12], &p[12..15], p[23]), (&MAC[..], &[8, 0, 0x45][..], protocol));
+        assert_eq!((sum(&p[14..34], 0), number(&p[16..18]) as usize), (0xffff, p.len() - 14));
+    }
+
+    /// The example of RFC 1071, and a number of bytes that is odd.
+    #[test]
+    fn sums() {
+        assert_eq!(sum(&[0, 1, 0xf2, 3, 0xf4, 0xf5, 0xf6, 0xf7], 0), 0xddf2);
+        assert_eq!(sum(&[1, 2, 3], 0), 0x0402);
+        assert_eq!(sum(&[0xff; 40], 0xffff), 0xffff);
+    }
+
+    #[test]
+    fn who_is_there() {
+        let mut g = Guest::new(vec![]);
+        let ask = |who: Ipv4Addr| [&[0, 1, 8, 0, 6, 4, 0, 1][..], &CARD, &GUEST.octets(), &[0; 6], &who.octets()].concat();
+        g.send(0x806, &ask(ROUTER));
+        let p = g.get().unwrap();
+        assert_eq!((&p[..6], &p[6..12], &p[12..14], p[21]), (&CARD[..], &MAC[..], &[8, 6][..], 2));
+        assert_eq!((&p[22..28], &p[28..32], &p[32..38], &p[38..42]), (&MAC[..], &ROUTER.octets()[..], &CARD[..], &GUEST.octets()[..]));
+        // Not the guest itself, nor others: it would find its own address in use.
+        g.send(0x806, &ask(GUEST));
+        g.send(0x806, &ask(Ipv4Addr::new(10, 0, 2, 9)));
+        assert!(g.get().is_none());
+    }
+
+    #[test]
+    fn ping() {
+        let mut g = Guest::new(vec![]);
+        g.send_ip(1, ROUTER, &[8, 0, 0, 0, 1, 2, 3, 4, 5]);
+        let p = g.get().unwrap();
+        check(&p, 1);
+        assert_eq!((&p[26..30], &p[30..34], sum(&p[34..], 0)), (&ROUTER.octets()[..], &GUEST.octets()[..], 0xffff));
+        assert_eq!((p[34], &p[38..]), (0, &[1, 2, 3, 4, 5][..]));
+    }
+
+    #[test]
+    fn an_address() {
+        let mut g = Guest::new(vec![]);
+        for (kind, answer) in [(1, 2), (3, 5)] {
+            let mut d = vec![0; 240];
+            d[..4].copy_from_slice(&[1, 1, 6, 0]);
+            d[4..8].copy_from_slice(b"four");
+            d[236..].copy_from_slice(&[99, 130, 83, 99]);
+            d.extend([0, 12, 1, b'x', 53, 1, kind, 255]);
+            let u = [&[0, 68, 0, 67][..], &(8 + d.len() as u16).to_be_bytes(), &[0, 0], &d].concat();
+            g.send_ip(17, Ipv4Addr::BROADCAST, &u);
+            let p = g.get().unwrap();
+            check(&p, 17);
+            let d = &p[42..];
+            assert_eq!((&p[34..38], &d[4..8], &d[16..20], &d[240..243]), (&[0, 67, 0, 68][..], &b"four"[..], &GUEST.octets()[..], &[53, 1, answer][..]));
+        }
+    }
+
+    /// Pieces of nonsense do no harm, and get no answer.
+    #[test]
+    fn broken_packets() {
+        let mut g = Guest::new(vec![]);
+        for n in 0..70 { g.send(0x800, &vec![0x45; n]); g.send(0x806, &vec![0; n]); g.send(0x86dd, &vec![0; n]) }
+        for protocol in [1, 6, 17] { for n in 0..30 { g.send_ip(protocol, ROUTER, &vec![0xff; n]) } }
+        while let Some(p) = g.get() { assert_eq!(p[23], 6) }
+    }
+
+    /// Neither the host by its loopback address, nor this network.
+    #[test]
+    fn closed_addresses() {
+        for a in ["127.0.0.1", "127.9.9.9", "0.0.0.0", "255.255.255.255", "224.0.0.1", "10.0.2.2", "10.0.2.77"] { assert!(closed(a.parse().unwrap()), "{a}") }
+        for a in ["1.1.1.1", "10.0.3.2", "192.168.1.1"] { assert!(!closed(a.parse().unwrap()), "{a}") }
+        let mut g = Guest::new(vec![]);
+        g.send_tcp((Ipv4Addr::LOCALHOST, 80), 5000, 77, 0, SYN, &[]);
+        let (_, ack, ports, _) = g.tcp(RST | ACK);
+        assert_eq!((ack, ports), (78, [80, 5000]));
+    }
+
+    /// The name server is the one address of the host that the guest reaches, so it is what these talk to.
+    #[test]
+    fn a_question_by_udp() {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut g = Guest::new(vec![]);
+        let SocketAddr::V4(at) = server.local_addr().unwrap() else { unreachable!() };
+        g.nat.names = at;
+        g.send_ip(17, NAMES, &[&[0x12, 0x34, 0, 53, 0, 13, 0, 0][..], b"where"].concat());
+        let mut b = [0; 100];
+        server.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let (n, from) = server.recv_from(&mut b).unwrap();
+        assert_eq!(&b[..n], b"where");
+        server.send_to(b"here", from).unwrap();
+        let p = g.until(|p| Some(p.to_vec()));
+        check(&p, 17);
+        assert_eq!((&p[26..30], &p[34..40], &p[42..]), (&NAMES.octets()[..], &[0, 53, 0x12, 0x34, 0, 12][..], &b"here"[..]));
+    }
+
+    #[test]
+    fn a_connection_from_the_guest() {
+        if !can_peek() { return }
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut g = Guest::new(vec![]);
+        let SocketAddr::V4(at) = server.local_addr().unwrap() else { unreachable!() };
+        g.nat.names = at;
+        let to = (NAMES, 53);
+        g.send_tcp(to, 5000, 1000, 0, SYN, &[]);
+        let (start, ack, ports, _) = g.tcp(SYN | ACK);
+        assert_eq!((ack, ports), (1001, [53, 5000]));
+        let theirs = start.wrapping_add(1);
+        g.send_tcp(to, 5000, 1001, theirs, ACK, b"hello");
+        // The same again, with more behind it, as after a loss.
+        g.send_tcp(to, 5000, 1001, theirs, ACK, b"hello you");
+        let (mut s, _) = server.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut b = [0; 9];
+        s.read_exact(&mut b).unwrap();
+        assert_eq!(&b, b"hello you");
+        s.write_all(b"yes").unwrap();
+        let (seq, data) = g.until(|p| (p.len() > 54).then(|| (number(&p[38..42]), p[54..].to_vec())));
+        assert_eq!((seq, &data[..]), (theirs, &b"yes"[..]));
+        // Both ends close.
+        g.send_tcp(to, 5000, 1010, theirs + 3, FIN | ACK, &[]);
+        assert_eq!(s.read(&mut b).unwrap(), 0);
+        drop(s);
+        let (seq, ack, ..) = g.tcp(FIN | ACK);
+        assert_eq!((seq, ack), (theirs + 3, 1011));
+        g.send_tcp(to, 5000, 1011, theirs + 4, ACK, &[]);
+        let t = Instant::now();
+        while !g.nat.flows.is_empty() { g.get(); assert!(t.elapsed() < Duration::from_secs(10)) }
+    }
+
+    #[test]
+    fn a_connection_to_the_guest() {
+        if !can_peek() { return }
+        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = door.local_addr().unwrap();
+        let mut g = Guest::new(vec![(Door::Tcp(door), 80)]);
+        let mut s = std::net::TcpStream::connect(at).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.write_all(b"knock").unwrap();
+        let (start, _, [from, to], _) = g.tcp(SYN);
+        assert_eq!(to, 80);
+        let peer = (ROUTER, from);
+        g.send_tcp(peer, 80, 500, start + 1, SYN | ACK, &[]);
+        let data = g.until(|p| (p.len() > 54).then(|| p[54..].to_vec()));
+        assert_eq!(data, b"knock");
+        g.send_tcp(peer, 80, 501, start + 6, ACK, b"come in");
+        let mut b = [0; 7];
+        s.read_exact(&mut b).unwrap();
+        assert_eq!(&b, b"come in");
+        // The guest ends it at once.
+        g.send_tcp(peer, 80, 508, start + 6, RST, &[]);
+        let t = Instant::now();
+        while !g.nat.flows.is_empty() { g.get(); assert!(t.elapsed() < Duration::from_secs(10)) }
+        assert!(matches!(s.read(&mut b), Ok(0) | Err(_)));
+    }
+}

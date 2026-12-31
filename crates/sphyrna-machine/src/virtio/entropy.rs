@@ -14,3 +14,13 @@ impl Device for Entropy {
         }
     }
 }
+
+#[test]
+fn numbers() {
+    let ram = Ram::new(1).unwrap();
+    let (mut d, q) = super::driver::Driver::new(0x1000);
+    d.ask(&ram, &[], &[(0x5000, 64)]);
+    Entropy::new().unwrap().work(&mut [q], &ram);
+    assert_eq!(d.taken(&ram), Some((0, 64)));
+    assert!((0..8).any(|k| ram.read::<u64>(0x5000 + 8 * k) != 0));
+}

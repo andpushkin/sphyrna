@@ -22,8 +22,8 @@ pub struct Serial {
 impl Serial {
     /// Takes input from standard input on a thread of its own.
     pub fn new(kick: Arc<Kick>) -> Serial {
-        let typed = Arc::new(Mutex::new(VecDeque::new()));
-        let to = typed.clone();
+        let s = Serial::quiet();
+        let to = s.typed.clone();
         std::thread::Builder::new().name("terminal".into()).spawn(move || {
             let mut b = [0; 256];
             let mut keys = terminal::raw().then(terminal::Keys::default);
@@ -39,7 +39,11 @@ impl Serial {
                 kick.now();
             }
         }).expect("cannot start a thread");
-        Serial { typed, out: vec![], enable: 0, line: 0, modem: 0, scratch: 0, divisor: [1, 0], fifo: false, empty: false, told: false }
+        s
+    }
+    /// Nobody types.
+    pub(crate) fn quiet() -> Serial {
+        Serial { typed: Default::default(), out: vec![], enable: 0, line: 0, modem: 0, scratch: 0, divisor: [1, 0], fifo: false, empty: false, told: false }
     }
     pub fn has_output(&self) -> bool { !self.out.is_empty() }
     fn has_input(&self) -> bool { !self.typed.lock().unwrap().is_empty() }
@@ -101,5 +105,56 @@ impl Serial {
             _ => {}
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registers() {
+        let mut s = Serial::quiet();
+        for (n, v) in [(3, 3), (4, 0xb), (7, 0x5a)] { s.write(n, v); assert_eq!(s.read(n), v) }
+        // The divisor hides behind the data and interrupt registers.
+        s.write(3, 0x83);
+        s.write(0, 12);
+        s.write(1, 1);
+        assert_eq!((s.read(0), s.read(1)), (12, 1));
+        s.write(3, 3);
+        assert_eq!((s.read(0), s.read(1)), (0, 0));
+        // In a loop, which drivers test: RTS comes back as CTS, DTR as DSR, and so on.
+        for (out, seen) in [(0x11, 0x20), (0x12, 0x10), (0x14, 0x40), (0x18, 0x80)] { s.write(4, out); assert_eq!(s.read(6), seen) }
+        s.write(0, b'x');
+        assert!(!s.has_output());
+        s.write(2, 1);
+        assert_eq!(s.read(2), 0xc1);
+    }
+
+    #[test]
+    fn input() {
+        let mut s = Serial::quiet();
+        s.typed.lock().unwrap().extend(b"ab");
+        assert!(!s.poll());
+        s.write(1, 1);
+        // One interrupt for all of it.
+        assert!(s.poll() && !s.poll());
+        assert_eq!((s.read(5), s.read(2)), (0x61, 4));
+        assert_eq!((s.read(0), s.read(5), s.read(0), s.read(5)), (b'a', 0x61, b'b', 0x60));
+        assert_eq!((s.read(2), s.read(0)), (1, 0));
+        s.typed.lock().unwrap().extend(b"c");
+        assert!(s.poll());
+    }
+
+    #[test]
+    fn output() {
+        let mut s = Serial::quiet();
+        assert!(!s.write(0, b' '));
+        assert!(s.has_output());
+        // An interrupt says that there is room, once.
+        assert!(s.write(1, 2));
+        assert_eq!((s.read(2), s.read(2)), (2, 1));
+        assert!(s.write(0, b' '));
+        assert_eq!((s.read(2), s.read(2)), (2, 1));
     }
 }

@@ -13,3 +13,6 @@ pub mod terminal;
 pub mod virtio;
 
 pub use kick::Kick;
+
+/// The time, in seconds since 1970.
+fn seconds() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
