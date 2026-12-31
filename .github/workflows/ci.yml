@@ -16,6 +16,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  NFPM: 2.49.2
 
 jobs:
   test:
@@ -65,75 +66,44 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: proofs/verify.sh
 
-  deb:
-    name: Package (${{ matrix.arch }})
+  packages:
+    name: Packages (${{ matrix.arch }})
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - { arch: arm64, runner: ubuntu-24.04-arm }
-          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm, nfpm: arm64 }
+          - { arch: amd64, runner: ubuntu-24.04, nfpm: x86_64 }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --no-self-update
-      - run: packaging/deb.sh old
+      - name: Install nfpm
+        run: |
+          file=nfpm_${NFPM}_Linux_${{ matrix.nfpm }}.tar.gz
+          base=https://github.com/goreleaser/nfpm/releases/download/v$NFPM
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 -O "$base/$file" -O "$base/checksums.txt"
+          sha256sum --ignore-missing --strict -c checksums.txt
+          mkdir -p nfpm && tar xzf "$file" -C nfpm nfpm
+          echo "$PWD/nfpm" >>"$GITHUB_PATH"
+      - run: packaging/build.sh
       - uses: actions/upload-artifact@v7
         with:
-          name: deb-${{ matrix.arch }}
-          path: dist/*_${{ matrix.arch }}.deb
+          name: packages-${{ matrix.arch }}
+          path: dist/*
           if-no-files-found: error
-
-  install:
-    name: Install (arm64, ${{ matrix.image }})
-    needs: deb
-    strategy:
-      fail-fast: false
-      matrix:
-        image: ["debian:11", "debian:stable", "ubuntu:22.04", "ubuntu:latest"]
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with: { name: deb-arm64, path: dist }
-      - name: Build an x86-64 program
+      - name: What the test needs
         run: |
-          sudo apt-get update && sudo apt-get install -y gcc-x86-64-linux-gnu
-          x86_64-linux-gnu-gcc -static -O2 -mavx2 -mfma -o dist/avx tests/x86/avx.c -lm
-      - name: Install the package and run the program
-        run: |
-          docker run --rm -v "$PWD/dist:/dist:ro" ${{ matrix.image }} sh -euxc '
-            apt-get update -q && apt-get install -qy --no-install-recommends /dist/*.deb
-            sphyrna /dist/avx
-            apt-get remove -qy sphyrna'
-
-  install-amd64:
-    name: Install (amd64, ${{ matrix.image }})
-    needs: deb
-    strategy:
-      fail-fast: false
-      matrix:
-        image: ["debian:11", "debian:stable", "ubuntu:22.04", "ubuntu:latest"]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with: { name: deb-amd64, path: dist }
-      - name: Get a small arm64 machine
-        run: tests/boot/alpine.sh dist
-      - name: Install the package and boot the machine
-        run: |
-          docker run --rm --device /dev/kvm -v "$PWD/dist:/dist:ro" ${{ matrix.image }} sh -euxc '
-            apt-get update -q && apt-get install -qy --no-install-recommends /dist/*.deb
-            timeout 120 sphyrna boot --memory 512 --kernel /dist/kernel --initrd /dist/initrd --append "console=ttyS0 quiet rdinit=/hello" </dev/null | tee /tmp/said
-            grep "hello from aarch64" /tmp/said
-            apt-get remove -qy sphyrna'
+          sudo apt-get update
+          if [ ${{ matrix.arch }} = arm64 ]; then sudo apt-get install -y gcc-x86-64-linux-gnu; else sudo apt-get install -y cpio; fi
+      - name: Install and use them on several distributions
+        run: packaging/test.sh
 
   machine:
     name: Machine (${{ matrix.guest }} on ${{ matrix.arch }})
-    needs: deb
+    needs: packages
     strategy:
       fail-fast: false
       matrix:
@@ -146,7 +116,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
-        with: { name: "deb-${{ matrix.arch }}", path: dist }
+        with: { name: "packages-${{ matrix.arch }}", path: dist }
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ./dist/*.deb
       - name: Let everybody use KVM
         if: matrix.arch == 'amd64'
@@ -159,7 +129,7 @@ jobs:
 
   docker:
     name: sphyrna docker (${{ matrix.arch }})
-    needs: deb
+    needs: packages
     strategy:
       fail-fast: false
       matrix:
@@ -170,7 +140,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@v8
-        with: { name: "deb-${{ matrix.arch }}", path: dist }
+        with: { name: "packages-${{ matrix.arch }}", path: dist }
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ./dist/*.deb
       - name: Let everybody use KVM
         if: matrix.arch == 'amd64'
@@ -192,19 +162,25 @@ jobs:
   release:
     name: Release
     if: github.ref_type == 'tag'
-    needs: [test, x86-64, proofs, install, install-amd64, machine, docker]
+    needs: [test, x86-64, proofs, packages, machine, docker]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v7
       - name: The tag must be the version in Cargo.toml
         run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
       - uses: actions/download-artifact@v8
-        with: { pattern: deb-*, merge-multiple: true, path: dist }
-      - run: test "$(find dist -name '*.deb' | wc -l)" = 2
+        with: { pattern: packages-*, merge-multiple: true, path: dist }
+      - run: test "$(find dist -type f | wc -l)" = 10 # five for each architecture
       - run: cd dist && sha256sum -- * >SHA256SUMS && cat SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+      # A release that is made with this token does not start other workflows by itself.
+      - name: Put the new packages into the repositories
+        run: gh workflow run pages.yml --ref main
         env:
           GH_TOKEN: ${{ github.token }}

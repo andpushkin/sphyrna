@@ -1,0 +1,45 @@
+# For nfpm, see build.sh
+name: sphyrna
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: otherosfs
+maintainer: Andrei Pushkin <andpushkin@users.noreply.github.com>
+description: |
+  Fast emulator for arm64 and x86-64 machines
+  Runs whole arm64 and x86-64 machines on either kind of computer, and x86-64
+  Docker containers, without root. On arm64 it also runs single x86-64
+  programs, with the graphics and C libraries of the computer. On x86-64 it
+  needs /dev/kvm to be fast, and for arm64 machines a processor with AVX2.
+  "sphyrna docker" is the ordinary docker command, with a machine that is
+  made on first use.
+homepage: https://andpushkin.github.io/sphyrna/
+license: MIT
+contents:
+  - src: ${PROGRAM}
+    dst: /usr/bin/sphyrna
+    expand: true
+    file_info: { mode: 0755 }
+  - src: README.md
+    dst: /usr/share/doc/sphyrna/README.md
+    file_info: { mode: 0644 }
+  - src: docs/*.md
+    dst: /usr/share/doc/sphyrna/docs/
+    file_info: { mode: 0644 }
+  - src: LICENSE
+    dst: /usr/share/doc/sphyrna/copyright
+    file_info: { mode: 0644 }
+# `sphyrna docker` calls docker and curl. Nothing else does, so nobody has to have them.
+overrides:
+  deb:
+    depends: [libc6 (>= 2.28), libgcc-s1]
+    recommends: [docker-cli | docker-ce-cli | docker.io, curl, ca-certificates]
+  rpm:
+    depends: [glibc >= 2.28, libgcc]
+    recommends: [docker-cli, curl]
+  archlinux:
+    depends: [glibc, gcc-libs]
+    suggests: ["docker: for sphyrna docker", "curl: for sphyrna docker"]
+rpm:
+  # Old versions of rpm have no zstd
+  compression: gzip
