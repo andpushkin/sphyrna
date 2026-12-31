@@ -326,16 +326,32 @@ mod tests {
         0xc7, 0x58, 0xc3,
     ];
 
+    /// Puts code where programs of the guest are: below 2^47, at an address that nothing else ever had. Code further up that belongs
+    /// to a library or to this very program counts as native.
+    fn place(code: &[u8]) -> *mut u8 {
+        static NEXT: AtomicU64 = AtomicU64::new(0x10_0000_0000);
+        let at = NEXT.fetch_add(1 << 16, Relaxed);
+        // SAFETY: a new mapping, as long as the code needs.
+        unsafe {
+            let p = libc::mmap(at as _, 1 << 16, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE, -1, 0);
+            assert_eq!(p as u64, at);
+            std::ptr::copy_nonoverlapping(code.as_ptr(), p as *mut u8, code.len());
+            p as *mut u8
+        }
+    }
+
     /// What a real x86-64 processor leaves behind, translated and interpreted.
     #[test]
     fn as_a_real_processor() {
+        let code = place(&PROGRAM) as u64;
         for interpret in [false, true] {
             let mut table = [0u64; 32];
             let mut stack = [0u64; 64];
-            let mut c = Cpu { rip: PROGRAM.as_ptr() as u64, ..Cpu::default() };
+            let mut c = Cpu { rip: code, ..Cpu::default() };
             c.gpr[4] = &raw mut stack[60] as u64;
             c.gpr[7] = table.as_mut_ptr() as u64;
-            assert!(matches!(Thread::new(interpret).run(&mut c), Exit::Trap(Trap::Syscall)));
+            let e = Thread::new(interpret).run(&mut c);
+            assert!(matches!(e, Exit::Trap(Trap::Syscall)), "{e:?} at {:#x}", c.rip);
             assert_eq!(c.gpr[0], 0x9115_32c4_2679_9aa9);
             assert_eq!(c.gpr[2..4], [0, 0x1e9]);
             assert_eq!(c.gpr[8..11], [0xf3a6_a3d5_8c59_5c2a, 1, 0x9115_32c4_2679_9aa9]);
@@ -349,15 +365,10 @@ mod tests {
         }
     }
 
-    /// The address of a program on the stack, where another test may have had one.
-    fn fresh(code: &[u8]) -> u64 { let at = code.as_ptr() as u64; changed(at, code.len() as u64, false); at }
-
     /// Code that changed is translated again, once somebody says so.
     #[test]
     fn changed_code() {
-        let mut code = [0xb8, 1, 0, 0, 0, 0x0f, 0x05]; // mov eax, 1; syscall
-        fresh(&code);
-        let at = code.as_mut_ptr();
+        let at = place(&[0xb8, 1, 0, 0, 0, 0x0f, 0x05]); // mov eax, 1; syscall
         let mut t = Thread::new(false);
         let mut run = || {
             let mut c = Cpu { rip: at as u64, ..Cpu::default() };
@@ -365,7 +376,7 @@ mod tests {
             (c.gpr[0], c.rip - at as u64)
         };
         assert_eq!(run(), (1, 7));
-        // SAFETY: inside of `code`, which nobody else uses.
+        // SAFETY: inside of the code, which nobody else uses.
         unsafe { at.add(1).write_volatile(2) }
         changed(at as u64, 7, false);
         assert_eq!(run(), (2, 7));
@@ -373,9 +384,8 @@ mod tests {
 
     #[test]
     fn faults() {
-        let code = [0x48, 0x8b, 0x03, 0x0f, 0x05]; // mov rax, [rbx]; syscall
-        let zero = [0x31, 0xc9, 0xf7, 0xf1]; // xor ecx, ecx; div ecx
-        let (code, zero) = (fresh(&code), fresh(&zero));
+        let code = place(&[0x48, 0x8b, 0x03, 0x0f, 0x05]) as u64; // mov rax, [rbx]; syscall
+        let zero = place(&[0x31, 0xc9, 0xf7, 0xf1]) as u64; // xor ecx, ecx; div ecx
         for interpret in [false, true] {
             let mut t = Thread::new(interpret);
             let mut c = Cpu { rip: code, ..Cpu::default() };
