@@ -7,6 +7,10 @@ license.workspace = true
 description.workspace = true
 repository.workspace = true
 
+# Count where the time of arm64 machines on x86-64 goes, and say it at the end.
+[features]
+stats = []
+
 [dependencies]
 sphyrna-arm.workspace = true
 sphyrna-mem.workspace = true

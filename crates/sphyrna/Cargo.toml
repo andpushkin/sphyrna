@@ -7,6 +7,9 @@ license.workspace = true
 description.workspace = true
 repository.workspace = true
 
+[features]
+stats = ["sphyrna-kvm/stats"]
+
 [dependencies]
 sphyrna-arm.workspace = true
 sphyrna-kvm.workspace = true

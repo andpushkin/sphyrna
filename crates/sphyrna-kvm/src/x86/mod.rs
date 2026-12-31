@@ -3,6 +3,7 @@
 mod asm;
 mod simd;
 mod space;
+mod stats;
 #[cfg(test)]
 mod tests;
 mod translate;
@@ -166,6 +167,7 @@ impl Engine {
 
     /// Forget all translated code.
     fn flush(&mut self) {
+        stats::flushed();
         self.blocks.clear();
         self.known.clear();
         self.pages.clear();
@@ -286,6 +288,7 @@ impl Engine {
         let base = c.sys.ram.host(pa & !4095, 4096)? as *const u32;
         // SAFETY: the page is in the guest's memory. That can change at any time, hence the volatile access.
         let page = |n: usize| (n < 1024).then(|| unsafe { base.add(n).read_volatile() });
+        let t = stats::now();
         let out = translate::Block::translate(&page, (pa & 4095) as usize / 4, p.mode, self.gs, &mut self.constants);
         if self.free + out.code.len() + 16 > CODE_SIZE {
             self.flush()
@@ -297,12 +300,14 @@ impl Engine {
             // SAFETY: there is a place for each of them.
             unsafe { (vm::window(CONSTANTS + 16 * k) as *mut u128).write(*v) }
         }
+        let (instructions, bytes) = (out.instructions, out.code.len());
         let n = self.blocks.len() as u32;
         let faults = out.faults.into_iter().map(|f| Fault { at: f.at + at, ..f }).collect();
         let links = out.links.into_iter().map(|l| Link { site: l.site + at, back: l.back + at, ..l }).collect();
         self.blocks.push(Block { at, entry: at + out.entry, pa, mode: p.mode, stale: false, faults, links });
         self.known.insert(key(pa, &p.mode), n);
         self.pages.entry(pa & !4095).or_default().push(n);
+        stats::translated(t, instructions, bytes);
         Some(n)
     }
     /// The block with this place in it.
@@ -356,7 +361,9 @@ impl Processor {
         let mut end = None;
         // SAFETY: `Processor` is the only owner.
         let (c, pending) = (unsafe { &mut *self.cpu }, self.pending());
+        stats::at_signal();
         self.vm.inside(|| end = Some(run(c, pending)))?;
+        stats::show();
         Ok(end.unwrap())
     }
 }
@@ -407,7 +414,7 @@ fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
         // As long as the place stays the same.
         loop {
             // SAFETY: translated code, with page tables that have it.
-            let why = unsafe { vm::enter(at, p.root, base, all) };
+            let why = unsafe { let t = stats::before(p.mode.el); let why = vm::enter(at, p.root, base, all); stats::after(t, why, p.mode.el); why };
             all = false;
             let back = c.jit[vm::RIP];
             // Code of the kernel goes from page to page without saying so.
@@ -506,6 +513,7 @@ fn same(e: &mut Engine, c: &mut Cpu, p: &Place) -> Option<u32> {
 
 /// Interpret one instruction, `i`, or 0 if it is not known. False: it did not end in the usual way.
 fn one(e: &mut Engine, c: &mut Cpu, i: u32) -> bool {
+    stats::interpreted(c, i);
     fold(c);
     let user = if c.el == 1 { user_access(c, i) } else { None };
     let r = step(c);
@@ -531,7 +539,7 @@ fn exception(e: &mut Engine, c: &mut Cpu, p: &Place, kind: u32, at: u64) -> bool
         let write = c.jit[vm::ERROR] & 2 != 0;
         loop {
             let r = e.space(w).fill(&c.sys, c.jit[vm::CR2], p.bias, write);
-            match r { Some(true) => return true, Some(false) => break, None => e.scarce() }
+            match r { Some(true) => { stats::filled(); return true } Some(false) => break, None => e.scarce() }
         }
     }
     // The interpreter says better whether the operation is invalid.

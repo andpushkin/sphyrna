@@ -8,6 +8,7 @@
 //!
 //! The guest's flags stay in the host's as long as nothing changes those, and go to `Cpu::flags` only if something may read them later.
 use super::asm::*;
+use super::stats;
 use crate::numbers::{ends, is_branch, is_direct, reads_flags, JUMP_SLOTS, PAGE_SLOTS};
 use super::vm::{CODE, JUMPS, JUMPS_SIZE, PAGES, PINNED, STATE, USERS};
 use sphyrna_arm::sys::{self, key};
@@ -79,6 +80,7 @@ pub struct Out {
     pub links: Vec<Link>,
     /// Where jumps go that need not look for interrupts.
     pub entry: u32,
+    pub instructions: usize,
 }
 
 /// Where the guest's flags are.
@@ -157,6 +159,7 @@ impl<'a> Block<'a> {
         let s = b.a.jcc(NE);
         b.late.push(Late::Exit(s, POLL | (4 * first as u32) << 8));
         let entry = b.a.at() as u32;
+        b.count(stats::BLOCKS);
         while b.index < n && !b.done {
             let i = page(b.index).unwrap_or(0);
             let before = reads_flags(i) || needed[b.index - first] && !sets_flags(i);
@@ -179,8 +182,8 @@ impl<'a> Block<'a> {
         }
         if !b.done { b.save(); b.jump(4 * b.index as i32) }
         b.a.raw(&[0x0f, 0x1f, 0x80, 0, 0, 0, 0]);
-        let links = b.finish();
-        Out { code: b.a.code, faults: b.faults, links, entry }
+        let (links, instructions) = (b.finish(), b.index - first);
+        Out { code: b.a.code, faults: b.faults, links, entry, instructions }
     }
 
     /// Whether the code that a branch leads to reads the flags before it sets them.
@@ -333,7 +336,7 @@ impl<'a> Block<'a> {
     /// Go to an address of the page or near it.
     fn jump(&mut self, to: i32) {
         if (0..4096).contains(&to) || self.mode.fixed.is_some() { let s = self.a.jmp(); self.link(s, to) }
-        else { self.address(RAX, to as i64); self.lookup() }
+        else { self.address(RAX, to as i64); self.count_programs(stats::FAR); self.lookup() }
     }
     fn jump_if(&mut self, cc: u8, to: i32) {
         let s = self.a.jcc(cc);
@@ -343,6 +346,7 @@ impl<'a> Block<'a> {
     /// Go to the address in rax. One table has the pages of this address space with code, and the place of each in the guest's memory.
     /// The other has the translated code by that place, whatever program it is for.
     fn lookup(&mut self) {
+        self.count(stats::LOOKUPS);
         let a = &mut self.a;
         a.clobber = true;
         a.mov(false, RCX, RAX);
@@ -378,6 +382,7 @@ impl<'a> Block<'a> {
                 Late::Far(sites, to) => {
                     for s in sites { self.a.here(s) }
                     self.address(RAX, to as i64);
+                    self.count_programs(stats::FAR_IF);
                     self.lookup();
                     // What that left for later is the last thing.
                     if let Some(Late::Miss(s, t)) = self.late.pop() { self.miss(s, t) }
@@ -403,6 +408,11 @@ impl<'a> Block<'a> {
         self.a.store(8, state(field!(pc)), RAX);
         self.exit(MISSING)
     }
+
+    /// For `stats`: count that this ran.
+    fn count(&mut self, n: usize) { if stats::ON { self.a.op(0, true, &[0x83], ADD, state(jit(n + self.mode.el as usize)), false); self.a.byte(1) } }
+    /// The same for programs only.
+    fn count_programs(&mut self, n: usize) { if self.mode.el == 0 { self.count(n) } }
 
     // Constants for vector instructions.
 
@@ -909,6 +919,7 @@ impl<'a> Block<'a> {
                     self.address(RCX, here as i64 + 4);
                     self.set(30, RCX)
                 }
+                self.count_programs(if i & 0xff_fc1f == 0x5f_0000 { stats::RETURNS } else { stats::OTHERS });
                 self.lookup();
                 self.done = true
             }
