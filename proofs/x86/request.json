@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../crates/sphyrna-x86/src",
+    "crate_root": "numbers.rs",
+    "crate_name": "numbers",
+    "source_files": ["numbers.rs"]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": ["mask", "sext", "element", "times2", "tlb_slot", "lut_slot", "canonical", "base_of", "limit_of"]
+  },
+  "proof": {
+    "source_root": "..",
+    "sources": [
+      { "module": "Words", "path": "Words.lean", "role": "specification" },
+      { "module": "Spec", "path": "x86/Spec.lean", "role": "specification" },
+      { "module": "Numbers", "path": "Numbers.lean", "role": "proof" },
+      { "module": "Ways", "path": "x86/Ways.lean", "role": "proof" },
+      { "module": "Proof", "path": "x86/Proof.lean", "role": "proof" }
+    ]
+  }
+}
