@@ -6,7 +6,7 @@ pub fn mask(size: usize) -> u64 { if size >= 8 { u64::MAX } else { (1 << (size *
 /// The low `size` bytes of `v`, as a signed number.
 pub fn sext(v: u64, size: usize) -> i64 { (v << (64 - size * 8)) as i64 >> (64 - size * 8) }
 /// Element `k` of `size` bytes.
-pub fn at(v: u128, size: u32, k: u32, signed: bool) -> i64 {
+pub fn element(v: u128, size: u32, k: u32, signed: bool) -> i64 {
     let x = (v >> (8 * size * k)) as u64;
     let s = 64 - 8 * size;
     if signed { (x << s) as i64 >> s } else { (x << s >> s) as i64 }

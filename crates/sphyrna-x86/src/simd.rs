@@ -3,7 +3,7 @@
 //! Most of AVX and AVX2 is the older instructions again, for both halves of a register and with
 //! a destination of its own. So `base` gives the older name, and `shape` says how the halves go together.
 use crate::interp::{address, load, op_size, reg, set_reg, store, Trap};
-use crate::numbers::{at, times2};
+use crate::numbers::{element, times2};
 use crate::sse::*;
 use crate::{Cpu, C, Z};
 use iced_x86::{EncodingKind, Instruction, Mnemonic, OpKind, Register};
@@ -76,7 +76,7 @@ fn pairs(a: u128, b: u128, size: u32, f: impl Fn(i64, i64) -> i64) -> u128 {
     let m = u128::MAX >> (128 - 8 * size);
     (0..n).fold(0, |r, k| {
         let (v, j) = if k < n / 2 { (a, k) } else { (b, k - n / 2) };
-        r | (f(at(v, size, 2 * j, true), at(v, size, 2 * j + 1, true)) as u128 & m) << (8 * size * k)
+        r | (f(element(v, size, 2 * j, true), element(v, size, 2 * j + 1, true)) as u128 & m) << (8 * size * k)
     })
 }
 fn fp(size: u32, op: Fp, a: u128, b: u128) -> u128 { if size == 4 { fp32(op, a as u32, b as u32) as u128 } else { fp64(op, a as u64, b as u64) as u128 } }
@@ -156,9 +156,9 @@ fn aes(v: u128, back: bool) -> u128 {
 pub(crate) fn newer(c: &Cpu, m: Mnemonic, a: u128, b: u128, imm: u128) -> Option<u128> {
     use Mnemonic::*;
     let sat = |v: i64| v.clamp(-32768, 32767);
-    let widen = |from: u32, to: u32, signed| (0..16 / to).fold(0u128, |r, k| r | (at(b, from, k, signed) as u128 & u128::MAX >> (128 - 8 * to)) << (8 * to * k));
+    let widen = |from: u32, to: u32, signed| (0..16 / to).fold(0u128, |r, k| r | (element(b, from, k, signed) as u128 & u128::MAX >> (128 - 8 * to)) << (8 * to * k));
     let ordered = |size: u32, signed: bool, max: bool| select(a, b, size, |k| {
-        let (x, y) = (at(a, size, k, signed), at(b, size, k, signed));
+        let (x, y) = (element(a, size, k, signed), element(b, size, k, signed));
         if max { y > x } else { y < x }
     });
     Some(match m {
@@ -195,13 +195,13 @@ pub(crate) fn newer(c: &Cpu, m: Mnemonic, a: u128, b: u128, imm: u128) -> Option
         Pmulld => l32(a, b, u32::wrapping_mul),
         Pcmpeqq => l64(a, b, |x, y| if x == y { !0 } else { 0 }),
         Pcmpgtq => l64(a, b, |x, y| if x as i64 > y as i64 { !0 } else { 0 }),
-        Packusdw => (0..8).fold(0, |r, k| r | (at(if k < 4 { a } else { b }, 4, k & 3, true).clamp(0, 65535) as u128) << (16 * k)),
+        Packusdw => (0..8).fold(0, |r, k| r | (element(if k < 4 { a } else { b }, 4, k & 3, true).clamp(0, 65535) as u128) << (16 * k)),
         Pminsb => ordered(1, true, false), Pminsd => ordered(4, true, false), Pminuw => ordered(2, false, false), Pminud => ordered(4, false, false),
         Pmaxsb => ordered(1, true, true), Pmaxsd => ordered(4, true, true), Pmaxuw => ordered(2, false, true), Pmaxud => ordered(4, false, true),
-        Phminposuw => { let k = (0..8).min_by_key(|k| (at(b, 2, *k, false), *k)).unwrap(); at(b, 2, k, false) as u128 | (k as u128) << 16 }
+        Phminposuw => { let k = (0..8).min_by_key(|k| (element(b, 2, *k, false), *k)).unwrap(); element(b, 2, k, false) as u128 | (k as u128) << 16 }
         Mpsadbw => {
             let (x, y) = (a >> (32 * (imm >> 2 & 1)), b >> (32 * (imm & 3)));
-            (0..8).fold(0, |r, k| r | ((0..4).map(|j| at(x, 1, k + j, false).abs_diff(at(y, 1, j, false))).sum::<u64>() as u128) << (16 * k))
+            (0..8).fold(0, |r, k| r | ((0..4).map(|j| element(x, 1, k + j, false).abs_diff(element(y, 1, j, false))).sum::<u64>() as u128) << (16 * k))
         }
         Roundps => l32(b, 0, |x, _| round32(c, x, imm)), Roundpd => l64(b, 0, |x, _| round64(c, x, imm)),
         Roundss => a & !LOW32 | round32(c, b as u32, imm) as u128, Roundsd => a & !LOW64 | round64(c, b as u64, imm) as u128,
@@ -263,7 +263,7 @@ pub(crate) fn special(c: &mut Cpu, i: &Instruction, m: Mnemonic) -> Option<Resul
         Pextrb | Pextrw | Pextrd | Pextrq | Extractps => {
             let size = match m { Pextrb => 1, Pextrw => 2, Pextrq => 8, _ => 4 };
             let n = i.immediate(2) as u32 & (16 / size - 1);
-            let r = at(get(c, i, 1), size, n, false) as u64;
+            let r = element(get(c, i, 1), size, n, false) as u64;
             if to_mem { store(c, address(c, i), size as usize, r) } else { set_reg(c, i.op0_register(), r) }
         }
         Pinsrb | Pinsrw | Pinsrd | Pinsrq => {
@@ -382,7 +382,7 @@ pub(crate) fn vex(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
             let mut r = if to_mem { get2(c, i, 2) } else { [0, 0] };
             for j in (0..n).filter(|j| on(*j)) {
                 let (h, s, p) = ((j * size / 16) as usize, 8 * size * (j % (16 / size)), a.wrapping_add((j * size) as u64));
-                if to_mem { store(c, p, size as usize, at(r[h] >> s, size, 0, false) as u64) } else { r[h] |= (load(c, p, size as usize) as u128) << s }
+                if to_mem { store(c, p, size as usize, element(r[h] >> s, size, 0, false) as u64) } else { r[h] |= (load(c, p, size as usize) as u128) << s }
             }
             if !to_mem { put2(c, d, r) }
             return Ok(());
@@ -458,7 +458,7 @@ fn gather(c: &mut Cpu, i: &Instruction, m: Mnemonic) -> Result<(), Trap> {
         let mask = [c.xmm[k.number()], c.high[k.number()]][h];
         if mask >> (s + 8 * size - 1) & 1 != 0 {
             let (xh, xo) = place(e, index);
-            let v = load(c, a.wrapping_add((at(xs[xh] >> xo, index, 0, true) as u64).wrapping_mul(i.memory_index_scale() as u64)), size as usize) as u128;
+            let v = load(c, a.wrapping_add((element(xs[xh] >> xo, index, 0, true) as u64).wrapping_mul(i.memory_index_scale() as u64)), size as usize) as u128;
             let r = if h == 0 { &mut c.xmm[d.number()] } else { &mut c.high[d.number()] };
             *r = *r & !(l << s) | v << s;
         }
