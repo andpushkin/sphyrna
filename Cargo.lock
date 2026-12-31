@@ -65,6 +65,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "seam-mem"
+version = "0.0.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "seam-thunk"
 version = "0.0.0"
 dependencies = [
