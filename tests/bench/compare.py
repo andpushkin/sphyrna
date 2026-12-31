@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Speed of bench.c with seam, box64 and QEMU, in percent of the same source built for this machine.
+"""Speed of bench.c with sphyrna, box64 and QEMU, in percent of the same source built for this machine.
 
 Build it for arm64, and for x86-64 at each level (dynamic: box64 cannot run static programs):
 
     gcc -O3 -ffp-contract=off -o DIR/bench.arm bench.c -lm
     x86_64-linux-gnu-gcc -O3 -ffp-contract=off -march=x86-64-v3 -o DIR/bench.v3 bench.c -lm
 
-    compare.py [--cpu N] [--seam X] [--box64 X] [--qemu X] DIR SYSROOT v1 v2 v3
+    compare.py [--cpu N] [--sphyrna X] [--box64 X] [--qemu X] DIR SYSROOT v1 v2 v3
 
 SYSROOT has the files of an x86-64 system. All run one after another on one processor.
 A `!` marks a result that differs from the native one. An engine whose program is not found is left out.
@@ -19,7 +19,7 @@ import subprocess
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("--cpu", default="7")
-p.add_argument("--seam", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../target/release/seam"))
+p.add_argument("--sphyrna", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../target/release/sphyrna"))
 p.add_argument("--box64", default="box64")
 p.add_argument("--qemu", default="qemu-x86_64")
 p.add_argument("dir")
@@ -28,7 +28,7 @@ p.add_argument("level", nargs="+")
 a = p.parse_args()
 
 env = {**os.environ, "BOX64_LOG": "0", "BOX64_NOBANNER": "1", "BOX64_LD_LIBRARY_PATH": f"{a.sysroot}/usr/lib/x86_64-linux-gnu"}
-engines = {"seam": [a.seam, "--sysroot", a.sysroot], "box64": [a.box64], "qemu": [a.qemu, "-cpu", "max", "-L", a.sysroot]}
+engines = {"sphyrna": [a.sphyrna, "--sysroot", a.sysroot], "box64": [a.box64], "qemu": [a.qemu, "-cpu", "max", "-L", a.sysroot]}
 engines = {n: c for n, c in engines.items() if shutil.which(c[0])}
 
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Boot, log in on the serial console, run commands, power off. Prints how long each part took.
    session.py LIMIT COMMAND... -- MACHINE [ARGUMENT...]
+The user is `ubuntu`, the password is that in PASSWORD, or `ubuntu`.
 With SHELL_ONLY=1 the machine must have been told init=/bin/bash: no other program disturbs measurements."""
 import os, pty, re, select, sys, time
 limit = float(sys.argv[1]); cut = sys.argv.index("--"); todo = sys.argv[2:cut]; cmd = sys.argv[cut + 1:]
@@ -24,8 +25,8 @@ wait(rb"as init process"); note("kernel is up")
 alone = "SHELL_ONLY" in os.environ
 if alone: wait(rb"# ")
 else:
-    wait(rb"seam login: "); note("login prompt")
-    say("ubuntu"); wait(rb"Password: "); say("seam"); wait(rb"\$ "); note("logged in")
+    wait(rb"\w login: "); note("login prompt")
+    say("ubuntu"); wait(rb"Password: "); say(os.environ.get("PASSWORD", "ubuntu")); wait(rb"\$ "); note("logged in")
 # Written so that the echo of this line is not taken for the prompt itself.
 say("stty -echo; bind 'set enable-bracketed-paste off'; unset PROMPT_COMMAND PS0; PS1='#g''o# '"); wait(rb"#go# ")
 for c in todo:

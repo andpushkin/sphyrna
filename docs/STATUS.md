@@ -19,7 +19,7 @@ or input, only a headless desktop and screenshots. `vkcube` draws with Vulkan.
 
 ## Speed
 
-| | native | seam | |
+| | native | sphyrna | |
 |---|---|---|---|
 | 7-Zip `b 1 -mmt1 -md20`, cpu 7 (MIPS) | 7088 | 4833 | 68 % |
 | 7-Zip `b 1 -mmt1 -md18`, cpus 4–6 | 6126 | 4120 | 67 % |
@@ -41,7 +41,7 @@ cost little, not that translated code is that fast; 7-Zip and Doom show that.
 source built for arm64. One after another on cpu 7; box64 0.3.8, QEMU 10.2.1 (user mode). box86
 itself runs only 32-bit programs, so its sibling box64 stands in for it. The results were right everywhere.
 
-| | v1: seam | box64 | QEMU | v2: seam | box64 | QEMU | v3: seam | box64 | QEMU |
+| | v1: sphyrna | box64 | QEMU | v2: sphyrna | box64 | QEMU | v3: sphyrna | box64 | QEMU |
 |---|---|---|---|---|---|---|---|---|---|
 | integer | 48 | 48 | 36 | 48 | 48 | 36 | 48 | 48 | 36 |
 | bits | 35 | 68 | 9 | 42 | 81 | 10 | 61 | 62 | 17 |
@@ -57,7 +57,7 @@ More than 100 % for `matmul` means that GCC made a better loop for AVX than for 
 
 Whole programs, also on cpu 7:
 
-| | native | seam | box64 | QEMU |
+| | native | sphyrna | box64 | QEMU |
 |---|---|---|---|---|
 | 7-Zip `b 1 -mmt1 -md20` (MIPS) | 7051 | 4643 (66 %) | 4905 (70 %) | 708 (10 %) |
 | OpenSSL AES-256-GCM (MB/s) | 2370 | 1147 (48 %) | aborts | 172 (7 %) |
@@ -66,7 +66,7 @@ Whole programs, also on cpu 7:
 | OpenSSL SHA-256 (MB/s) | 1681 | 270 (16 %) | aborts | 150 (9 %) |
 
 So on 7-Zip box64 is a little faster, mostly in decompression. OpenSSL stops with a signal in this box64; it was
-not looked into, and can be the setup here. For SHA-256 the native program uses instructions for it, and seam does not offer those of x86.
+not looked into, and can be the setup here. For SHA-256 the native program uses instructions for it, and sphyrna does not offer those of x86.
 
 ### A whole machine
 
@@ -74,14 +74,14 @@ Ubuntu 26.04 (minimal cloud image, kernel 7.0), its first boot with cloud-init, 
 2 GiB, one processor, cpu 7, one after another. QEMU 10.2.1 with TCG had the same kernel, disk image and
 command line, `-cpu Haswell`, and its devices on PCI.
 
-| | seam | QEMU | |
+| | sphyrna | QEMU | |
 |---|---|---|---|
 | kernel, to the first program | 2.6–2.9 s | 9.6–9.7 s | 3.5× |
 | login prompt | 51–58 s (3 runs) | 246 and 251 s | 4.5× |
 
 Then the same machine with nothing but a shell, so that no other program disturbs. One run each:
 
-| | seam | QEMU | |
+| | sphyrna | QEMU | |
 |---|---|---|---|
 | Python, 3 million rounds of a loop | 1.80 s | 8.89 s | 4.9× |
 | `sha256sum` of 60 MB | 1.02 s | 6.31 s | 6.2× |
@@ -99,14 +99,14 @@ translation and interpreted system instructions. box86 and box64 cannot run a wh
 
 200 MB between a program in the guest and one on the same phone; QEMU with its user-mode network:
 
-| | seam | QEMU | |
+| | sphyrna | QEMU | |
 |---|---|---|---|
 | to the guest | 434 MB/s | 25 MB/s | 18× |
 | from the guest | 473 MB/s | 13 MB/s | 36× |
 
-The machine that `seam docker` makes, the same disk in both, on cpu 7:
+The machine that `sphyrna docker` makes, the same disk in both, on cpu 7:
 
-| | seam | QEMU | |
+| | sphyrna | QEMU | |
 |---|---|---|---|
 | start until Docker answers | 19 s | 112–114 s | 5.9× |
 | `docker run --rm alpine true`, first and second | 2.8, 1.6 s | 11–12, 9.0 s | 4×, 5.5× |
@@ -117,7 +117,7 @@ An idle machine takes 1 to 2 % of one processor, and about 1 GB of memory after 
 
 ## Tests
 
-- **Random instruction sequences**, `seam-fuzz`: translated and interpreted code agree, with and
+- **Random instruction sequences**, `sphyrna-fuzz`: translated and interpreted code agree, with and
   without `--ordered`. The interpreter was compared with QEMU for 699 kinds of instructions. The differences
   left are in cases where QEMU seems wrong: which of two NaNs an operation gives; `rcl` and `rcr` of 8 and 16 bits by
   as many places as change nothing; and `pcmpestri` and `pcmpestrm` with lengths of 64 bits, of which QEMU takes 32
@@ -137,13 +137,13 @@ The files in `tests/x86` need an x86-64 compiler, and are not run by `cargo test
 ## How native calls work
 
 `tools/thunks.py` lets the C++ compiler itself say what every function in a header takes. There are
-about 6,400 functions in `crates/seam-thunk/tables`. When the program opens such a library, it gets one made in memory,
+about 6,400 functions in `crates/sphyrna-thunk/tables`. When the program opens such a library, it gets one made in memory,
 whose functions are only marks; the translator puts the native call there. On x86-64 a function may
 change most registers, so little has to be saved.
 
 - **Pointers to functions** become small pieces of native code, and the other way round.
 - **Pointers inside structures** need no description. The guest's memory is never executable on the host, so a
-  native library that calls such a pointer faults at exactly that address, and `seam` goes on there.
+  native library that calls such a pointer faults at exactly that address, and `sphyrna` goes on there.
 - **Threads of a native library** (SDL2's timers and sound) get a partner: a real thread of the
   guest that runs the callback, so its thread-local data is right.
 - **libc and libm** stay the guest's own. Only `memcpy`, `strlen` and the like, and functions such as `sin`,
@@ -178,7 +178,7 @@ In `full` mode:
 - Shared directories have no extended attributes, and giving a file to another user does nothing but says it did.
   A slow disk of the host makes the guest wait.
 
-With `seam docker`:
+With `sphyrna docker`:
 
 - `-p` for UDP, and `-p 127.0.0.1:…`, work inside of the machine only. Without an address, a port is open to this computer only anyway.
 - `-v` with a path outside of the shared directory gives an empty directory of the machine.

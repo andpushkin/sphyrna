@@ -21,7 +21,7 @@ int main(int n, char **v) {
     SDL_AudioSpec want = { .freq = 48000, .format = AUDIO_S16, .channels = 2, .samples = 512, .callback = sound, .userdata = &sounds }, have;
     SDL_AudioDeviceID dev = SDL_OpenAudioDevice(0, 0, &want, &have, 0); SDL_PauseAudioDevice(dev, 0);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES); SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
-    SDL_Window *w = SDL_CreateWindow("seam", 0, 0, 640, 480, SDL_WINDOW_OPENGL);
+    SDL_Window *w = SDL_CreateWindow("sphyrna", 0, 0, 640, 480, SDL_WINDOW_OPENGL);
     SDL_GLContext c = w ? SDL_GL_CreateContext(w) : 0;
     CHECK("window and context", c != 0);
     if (!c) { puts(SDL_GetError()); return 1; }

@@ -16,7 +16,7 @@ set (ISA) to the other**.
 Call that place the *seam*. The further up it is, the less code is translated.
 The lower it is, the more general the machine.
 
-**seam lets each machine choose the place.** One translator, one device model
+**sphyrna lets each machine choose the place.** One translator, one device model
 and one configuration format serve all positions:
 
 | Mode | Seam at | Guest | Needs KVM |
@@ -26,7 +26,7 @@ and one configuration format serve all positions:
 | `full` | hardware | any x86 system, unmodified | no, but much faster with it |
 | `native` | none | a system with the host's ISA | yes |
 
-A user should not have to know this table. `seam run` takes the highest position
+A user should not have to know this table. `sphyrna run` takes the highest position
 that can run what it was given, and says which one it took.
 
 ### What the speed can be
@@ -106,16 +106,16 @@ x86-64 and i386 (with KVM also arm64), nested virtualization, AVX-512, old PC ha
 
 | Crate | Contents | `unsafe` |
 |---|---|---|
-| `seam-x86` | guest state, instruction semantics as IR | no |
-| `seam-ir` | IR, optimizer, register allocation | no |
-| `seam-a64` | arm64 encoder | no |
-| `seam-jit` | code cache, block linking, entry and exit | yes |
-| `seam-mem` | guest memory, the views of section 5 | yes |
-| `seam-thunk` | calls into native libraries | yes |
-| `seam-linux` | x86 Linux system calls on arm64 Linux | some |
-| `seam-stub` | `no_std` supervisor inside the VM for `full` mode | yes |
-| `seam-machine` | devices; the platform of each guest architecture, now `pc`; snapshots | little |
-| `seam` | command line, configuration, control API | no |
+| `sphyrna-x86` | guest state, instruction semantics as IR | no |
+| `sphyrna-ir` | IR, optimizer, register allocation | no |
+| `sphyrna-a64` | arm64 encoder | no |
+| `sphyrna-jit` | code cache, block linking, entry and exit | yes |
+| `sphyrna-mem` | guest memory, the views of section 5 | yes |
+| `sphyrna-thunk` | calls into native libraries | yes |
+| `sphyrna-linux` | x86 Linux system calls on arm64 Linux | some |
+| `sphyrna-stub` | `no_std` supervisor inside the VM for `full` mode | yes |
+| `sphyrna-machine` | devices; the platform of each guest architecture, now `pc`; snapshots | little |
+| `sphyrna` | command line, configuration, control API | no |
 
 From elsewhere: [rust-vmm](https://github.com/rust-vmm) for KVM, guest memory and
 virtio queues, `iced-x86` for decoding, and device back ends over vhost-user, so
@@ -217,7 +217,7 @@ How the page tables are filled depends on the host:
 
 | Host | Filled by | Notes |
 |---|---|---|
-| A. KVM | `seam-stub` at EL1, writing arm64 page tables directly | as in Captive; one ASID per guest address space and privilege |
+| A. KVM | `sphyrna-stub` at EL1, writing arm64 page tables directly | as in Captive; one ASID per guest address space and privilege |
 | B. no KVM, helper module | a small kernel module that sets and clears many entries per call | not measured; to be tried before it is relied on |
 | C. no KVM, no module | software TLB, and `mmap` for pages that stay | see below |
 
@@ -317,7 +317,7 @@ back. That needs a CPU model that both sides can provide, chosen when the machin
 created. It would let the same image run at full speed on a server and be examined
 on a phone.
 
-**Docker.** Not changed, and not known to the translator. `seam docker` gives it an environment: a `full` machine with
+**Docker.** Not changed, and not known to the translator. `sphyrna docker` gives it an environment: a `full` machine with
 Ubuntu's Docker, and the ordinary command of the host pointed to it. What stops at the edge of a machine is carried over
 from outside: published ports by asking Docker what it publishes, directories by virtio-fs at the same path.
 
@@ -333,13 +333,13 @@ What a new guest architecture needs, and what it finds:
 
 | Part | For all guests | Per architecture |
 |---|---|---|
-| `seam-mem` | RAM, `Bus`: device accesses, waiting, power off | what else its processor can ask, as x86's `PcBus`: ports, MSRs, vectors |
-| `seam-machine` | virtio, serial port, terminal, waking up | a module beside `pc`: interrupt controllers, ACPI or device tree, the kernel's boot protocol |
-| processor state, interpreter, page tables | | a crate beside `seam-x86` |
-| `seam-a64` | the encoder for the host | |
-| `seam-jit` | code memory, linking, the table of code addresses, the software TLB's check | templates and flags, now mixed with the common part in `block.rs` |
+| `sphyrna-mem` | RAM, `Bus`: device accesses, waiting, power off | what else its processor can ask, as x86's `PcBus`: ports, MSRs, vectors |
+| `sphyrna-machine` | virtio, serial port, terminal, waking up | a module beside `pc`: interrupt controllers, ACPI or device tree, the kernel's boot protocol |
+| processor state, interpreter, page tables | | a crate beside `sphyrna-x86` |
+| `sphyrna-a64` | the encoder for the host | |
+| `sphyrna-jit` | code memory, linking, the table of code addresses, the software TLB's check | templates and flags, now mixed with the common part in `block.rs` |
 
-`seam-jit` is the part that is **not** cut yet: its register map and its flags are those of x86.
+`sphyrna-jit` is the part that is **not** cut yet: its register map and its flags are those of x86.
 That is to be done with the second architecture at hand, because one example does not show where the
 line is. Two things are known already. RISC-V has no flags and 31 registers, so it fits the host with one or
 two registers in memory. An arm64 guest on an arm64 host needs little translation: most
@@ -399,7 +399,7 @@ going on.
 | 4 | `full` on host C: APIC, ACPI, software TLB, virtio | Ubuntu boots to a login; faster than QEMU TCG | |
 | 4b | Docker in that guest: a network, more disk | a container from a registry runs | |
 | 5 | Direct views, then the helper module | ≥ 1.3× QEMU TCG for a kernel build | drop views; keep the software TLB |
-| 6 | KVM: `native`, `hybrid`, then `seam-stub` | `full` ≥ 2× QEMU TCG | |
+| 6 | KVM: `native`, `hybrid`, then `sphyrna-stub` | `full` ≥ 2× QEMU TCG | |
 | 7 | Islands | ≥ 1.2× on a TLS or file copy test | drop section 6.2 |
 | 8 | Snapshots between x86 KVM and arm64 | a running Debian moves both ways | |
 | 9 | A second guest architecture (section 7.1) | its Linux boots, with the devices unchanged | |

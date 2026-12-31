@@ -1,0 +1,9 @@
+[package]
+name = "sphyrna-thunk"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+sphyrna-x86.workspace = true
+libc.workspace = true

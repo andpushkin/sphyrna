@@ -89,83 +89,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "seam"
-version = "0.0.0"
-dependencies = [
- "libc",
- "seam-jit",
- "seam-linux",
- "seam-machine",
- "seam-mem",
- "seam-thunk",
- "seam-x86",
- "serde_json",
-]
-
-[[package]]
-name = "seam-a64"
-version = "0.0.0"
-
-[[package]]
-name = "seam-fuzz"
-version = "0.0.0"
-dependencies = [
- "iced-x86",
-]
-
-[[package]]
-name = "seam-jit"
-version = "0.0.0"
-dependencies = [
- "iced-x86",
- "libc",
- "seam-a64",
- "seam-mem",
- "seam-thunk",
- "seam-x86",
-]
-
-[[package]]
-name = "seam-linux"
-version = "0.0.0"
-dependencies = [
- "libc",
- "seam-x86",
-]
-
-[[package]]
-name = "seam-machine"
-version = "0.0.0"
-dependencies = [
- "libc",
- "rustix",
- "seam-mem",
-]
-
-[[package]]
-name = "seam-mem"
-version = "0.0.0"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "seam-thunk"
-version = "0.0.0"
-dependencies = [
- "libc",
- "seam-x86",
-]
-
-[[package]]
-name = "seam-x86"
-version = "0.0.0"
-dependencies = [
- "iced-x86",
- "seam-mem",
-]
-
-[[package]]
 name = "serde"
 version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -205,6 +128,83 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "sphyrna"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "sphyrna-jit",
+ "sphyrna-linux",
+ "sphyrna-machine",
+ "sphyrna-mem",
+ "sphyrna-thunk",
+ "sphyrna-x86",
+]
+
+[[package]]
+name = "sphyrna-a64"
+version = "0.0.0"
+
+[[package]]
+name = "sphyrna-fuzz"
+version = "0.0.0"
+dependencies = [
+ "iced-x86",
+]
+
+[[package]]
+name = "sphyrna-jit"
+version = "0.0.0"
+dependencies = [
+ "iced-x86",
+ "libc",
+ "sphyrna-a64",
+ "sphyrna-mem",
+ "sphyrna-thunk",
+ "sphyrna-x86",
+]
+
+[[package]]
+name = "sphyrna-linux"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "sphyrna-x86",
+]
+
+[[package]]
+name = "sphyrna-machine"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "sphyrna-mem",
+]
+
+[[package]]
+name = "sphyrna-mem"
+version = "0.0.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "sphyrna-thunk"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "sphyrna-x86",
+]
+
+[[package]]
+name = "sphyrna-x86"
+version = "0.0.0"
+dependencies = [
+ "iced-x86",
+ "sphyrna-mem",
 ]
 
 [[package]]

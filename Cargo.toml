@@ -9,13 +9,13 @@ edition = "2021"
 publish = false
 
 [workspace.dependencies]
-seam-mem = { path = "crates/seam-mem" }
-seam-machine = { path = "crates/seam-machine" }
-seam-x86 = { path = "crates/seam-x86" }
-seam-a64 = { path = "crates/seam-a64" }
-seam-jit = { path = "crates/seam-jit" }
-seam-thunk = { path = "crates/seam-thunk" }
-seam-linux = { path = "crates/seam-linux" }
+sphyrna-mem = { path = "crates/sphyrna-mem" }
+sphyrna-machine = { path = "crates/sphyrna-machine" }
+sphyrna-x86 = { path = "crates/sphyrna-x86" }
+sphyrna-a64 = { path = "crates/sphyrna-a64" }
+sphyrna-jit = { path = "crates/sphyrna-jit" }
+sphyrna-thunk = { path = "crates/sphyrna-thunk" }
+sphyrna-linux = { path = "crates/sphyrna-linux" }
 iced-x86 = { version = "1", default-features = false, features = ["std", "decoder", "instr_info", "intel", "encoder", "op_code_info"] }
 libc = "0.2"
 serde_json = "1"

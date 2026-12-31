@@ -1,5 +1,5 @@
 // Litmus tests of x86 memory ordering. Outcomes that x86 forbids must never be seen.
-// All accesses are plain machine loads and stores. Built for arm64 and run without seam, the
+// All accesses are plain machine loads and stores. Built for arm64 and run without sphyrna, the
 // same source shows what the hardware does with no ordering added: a check of the test itself.
 #define _GNU_SOURCE
 #include <pthread.h>

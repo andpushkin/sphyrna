@@ -1,0 +1,15 @@
+[package]
+name = "sphyrna"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+sphyrna-x86.workspace = true
+sphyrna-mem.workspace = true
+sphyrna-machine.workspace = true
+sphyrna-linux.workspace = true
+libc.workspace = true
+sphyrna-jit.workspace = true
+sphyrna-thunk.workspace = true
+serde_json.workspace = true

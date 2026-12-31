@@ -1,5 +1,5 @@
 // Small CPU benchmarks. Each prints a checksum and its speed; the best of several runs in 0.4 s counts.
-// compare.py runs them natively, with seam, box64 and QEMU.
+// compare.py runs them natively, with sphyrna, box64 and QEMU.
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>

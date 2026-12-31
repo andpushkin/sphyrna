@@ -1,4 +1,4 @@
-// Functions of libc and libm that seam replaces: results, errno, and speed.
+// Functions of libc and libm that sphyrna replaces: results, errno, and speed.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <math.h>
