@@ -3,6 +3,8 @@
 //! The guest sees a library of its own kind, whose functions are only a mark: an
 //! invalid instruction with a number. The translator puts a native call there.
 //! What each function takes comes from tables made from the C headers, see `tools/thunks.py`.
+// It runs programs for x86-64 on arm64 only.
+#![cfg(target_arch = "aarch64")]
 mod callback;
 mod elf;
 mod helper;

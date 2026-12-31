@@ -4,6 +4,8 @@
 //! runs. Blocks jump to each other directly. Nothing in the code cache is ever
 //! moved or freed, so return addresses in it stay valid: a block that is out of
 //! date gets a jump to a fresh translation as its first instruction.
+// It runs programs for x86-64 on arm64 only.
+#![cfg(target_arch = "aarch64")]
 mod block;
 mod cache;
 pub mod full;
