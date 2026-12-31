@@ -11,6 +11,7 @@ Linux 7.3, no KVM), with Ubuntu 26.04 programs for x86-64 and arm64.
 | 2 | Tier 1, ordering, threads, signals | 7-Zip ≥ 50 % of native; litmus tests pass | goal reached **without tier 1**, which does not exist |
 | 3 | Thunks | glmark2 ≥ 95 % of native; three games run | reached; "run" means below |
 | 4 | `full`: a whole machine, software TLB | Ubuntu boots to a login; faster than QEMU TCG | reached |
+| 4b | Docker in that machine | a container from a registry runs | reached |
 
 **Games.** Neverball, Chromium B.S.U. (both OpenGL) and Chocolate Doom with Freedoom start and draw
 correctly. Doom also plays its demo to the end. Nobody has *played* them: there was no screen, sound
@@ -94,6 +95,26 @@ translation and interpreted system instructions. box86 and box64 cannot run a wh
 
 `tests/boot/session.py` does all this: it boots, logs in on the serial port, runs commands and powers off.
 
+### Network and containers
+
+200 MB between a program in the guest and one on the same phone; QEMU with its user-mode network:
+
+| | seam | QEMU | |
+|---|---|---|---|
+| to the guest | 434 MB/s | 25 MB/s | 18× |
+| from the guest | 473 MB/s | 13 MB/s | 36× |
+
+The machine that `seam docker` makes, the same disk in both, on cpu 7:
+
+| | seam | QEMU | |
+|---|---|---|---|
+| start until Docker answers | 19 s | 112–114 s | 5.9× |
+| `docker run --rm alpine true`, first and second | 2.8, 1.6 s | 11–12, 9.0 s | 4×, 5.5× |
+| `docker exec box true` | 0.25–0.33 s | 1.2–1.3 s | 4× |
+| `docker run` of a Python loop | 4.7 s | 23.3 s | 5.0× |
+
+An idle machine takes 1 to 2 % of one processor, and about 1 GB of memory after some use.
+
 ## Tests
 
 - **Random instruction sequences**, `seam-fuzz`: translated and interpreted code agree, with and
@@ -151,7 +172,19 @@ moves, `pdep`, `pext`, `bextr`, the string comparisons of SSE4.2, `mpsadbw`, `ph
 
 In `full` mode:
 
-- One processor, at most 3 GiB of memory. No network yet, no PCI, no graphics: a serial port, disks and random numbers.
+- One processor, at most 3 GiB of memory. No PCI, no graphics: a serial port, disks, a network card, a shared directory and random numbers.
+- The network is IPv4 only, with TCP, UDP and ping to the router. The guest can reach other computers as this user can, but
+  not this computer's loopback address.
+- Shared directories have no extended attributes, and giving a file to another user does nothing but says it did.
+  A slow disk of the host makes the guest wait.
+
+With `seam docker`:
+
+- `-p` for UDP, and `-p 127.0.0.1:…`, work inside of the machine only. Without an address, a port is open to this computer only anyway.
+- `-v` with a path outside of the shared directory gives an empty directory of the machine.
+- A container with `--network host` that may also read raw packets, which is Docker's default, could listen to
+  the commands that go to Docker. Use that option only with images that you trust.
+- The machine has your home directory. What breaks out of a container has it too, as with `docker` itself.
 - The kernel is given as a file; there is no firmware, so no boot loader and no Windows.
 - Only raw disk images.
 - No SMEP and SMAP, no nested virtualization, no performance counters.

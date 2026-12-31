@@ -317,6 +317,10 @@ back. That needs a CPU model that both sides can provide, chosen when the machin
 created. It would let the same image run at full speed on a server and be examined
 on a phone.
 
+**Docker.** Not changed, and not known to the translator. `seam docker` gives it an environment: a `full` machine with
+Ubuntu's Docker, and the ordinary command of the host pointed to it. What stops at the edge of a machine is carried over
+from outside: published ports by asking Docker what it publishes, directories by virtio-fs at the same path.
+
 ### 7.1 Other engines and other guests
 
 Two things are to come later, and the parts are cut so that each is an addition, not a change:

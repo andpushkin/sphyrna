@@ -9,7 +9,9 @@ guests on arm64 Linux hosts.
 - `app`: runs x86-64 Linux programs on arm64 Linux, like box64;
 - `full`: a whole x86-64 machine. It boots Ubuntu 26.04 to the login, runs its programs and powers off.
 
-The modes `hybrid` and `native`, KVM, networking and guests of other architectures are only a
+On top of `full`, `seam docker` runs x86-64 containers with the ordinary, unchanged Docker.
+
+The modes `hybrid` and `native`, KVM and guests of other architectures are only a
 [design](docs/DESIGN.md). This is a young program with [known gaps](docs/STATUS.md#known-gaps).
 `seam` is a working name.
 
@@ -37,6 +39,7 @@ A whole machine, first boot of the Ubuntu cloud image, one processor
 | to the login prompt | 51–58 s | 246–251 s |
 | Python loop | 1.8 s | 8.9 s |
 | start 300 programs | 0.9 s | 7.0 s |
+| `docker run alpine true` | 1.6 s | 9.0 s |
 
 The idea in one sentence: box86 is fast because it changes from one instruction
 set to the other at a *cheap place* (a library call), and QEMU is flexible
@@ -63,6 +66,22 @@ target/release/seam --sysroot DIR DIR/usr/bin/program    # DIR: files of an x86-
 - `--interp`: interpret, do not translate. Slow; the reference for tests
 - `SEAM_STATS=1`, `SEAM_TRACE=1`: say more
 
+x86-64 containers. `seam docker` is the ordinary `docker` command, with a machine made for it:
+
+```sh
+target/release/seam docker run -it --rm ubuntu bash
+target/release/seam docker run -d --name web -p 8080:80 -v ~/site:/usr/share/nginx/html nginx
+target/release/seam docker exec -it web sh
+```
+
+The first use makes the machine: it downloads Ubuntu's minimal image and installs Ubuntu's own Docker in it, which
+takes about three minutes. It needs the `docker` command and `curl` on this computer, but no Docker daemon and no root.
+`seam machine start|stop|status|remove` is for the machine itself; it keeps running until it is stopped.
+
+- `-p` opens the port on 127.0.0.1. `SEAM_PUBLISH=0.0.0.0` lets other computers in
+- `-v` works for paths below your home directory. `SEAM_SHARE=/other/dir` shares another one instead, and an empty value none
+- `SEAM_MEMORY=3072`: memory of the machine in MiB. These three count when the machine starts
+
 A whole machine, from a kernel (bzImage) and raw disk images:
 
 ```sh
@@ -70,6 +89,8 @@ target/release/seam boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1
 ```
 
 - `--disk FILE`, `FILE,ro` or `FILE,temporary`: the last keeps no changes. More than one is possible
+- `--net`: a network card with a way out, without root. `--forward 2222=22` leads a port here to one of the guest
+- `--share NAME=DIRECTORY`: for `mount -t virtiofs NAME /somewhere` in the guest
 - `--initrd FILE`, `--memory MIB` (up to 3072), `--cpu`, `--interp`
 - Ctrl-A x stops the machine. The exit code is 0 after a power off and 3 after a reset
 
