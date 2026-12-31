@@ -498,3 +498,54 @@ fn structures(c: &mut Cpu, i: u32) -> R {
     if post { c.x[n as usize] = base.wrapping_add(if m == 31 { at - base } else { c.r(m) }) }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Numbers at the edges of 32 and 64 bits.
+    const EDGES: [u64; 12] = [0, 1, 2, 0x7fff_ffff, 0x8000_0000, 0xffff_fffe, 0xffff_ffff, 1 << 32, i64::MAX as u64, 1 << 63, u64::MAX - 1, u64::MAX];
+
+    #[test]
+    fn sums_and_their_flags() {
+        for a in EDGES { for b in EDGES { for carry in [false, true] { for wide in [false, true] {
+            let n = if wide { 64 } else { 32 };
+            let low = |v: u64| if wide { v } else { v as u32 as u64 };
+            let signed = |v: u64| if wide { v as i64 as i128 } else { v as i32 as i128 };
+            let exact = low(a) as u128 + low(b) as u128 + carry as u128;
+            let as_signed = signed(a) + signed(b) + carry as i128;
+            let r = low(exact as u64);
+            let want = (signed(r) < 0) as u32 * 8 + (r == 0) as u32 * 4 + (exact >> n != 0) as u32 * 2 + (as_signed != signed(r)) as u32;
+            assert_eq!(add(a, b, carry, wide), (r, want), "{a:#x} + {b:#x} + {carry}, wide: {wide}");
+        } } } }
+    }
+
+    /// A constant is a run of ones, rotated and repeated. There are 5334 of them with 64 bits and 1302 with 32.
+    #[test]
+    fn logical_constants() {
+        for (wide, count) in [(true, 5334), (false, 1302)] {
+            let mut all = std::collections::HashSet::new();
+            for n in 0..2 { for immr in 0..64 { for imms in 0..64 {
+                // The place of the highest one in N and the inverted `imms` gives the size.
+                let size = (1..=6).rev().find(|k| (n << 6 | !imms & 63) >> k & 1 != 0).map(|k| 1u32 << k);
+                let want = size.filter(|s| imms % s != s - 1 && (wide || n == 0)).map(|s| {
+                    (0..if wide { 64 } else { 32 }).fold(0u64, |v, k| v | (((k + immr) % s <= imms % s) as u64) << k)
+                });
+                assert_eq!(mask(n, immr, imms, wide), want, "{n} {immr} {imms}, wide: {wide}");
+                all.extend(want);
+            } } }
+            assert_eq!(all.len(), count);
+        }
+    }
+
+    /// The check values that every description of these two sums has.
+    #[test]
+    fn check_sums() {
+        for (castagnoli, want) in [(false, 0xcbf4_3926), (true, 0xe306_9283)] {
+            let bytes = b"123456789".iter().fold(!0, |v, b| crc(v, *b as u64, 1, castagnoli));
+            assert_eq!(!bytes, want);
+            let whole = crc(!0, u64::from_le_bytes(*b"12345678"), 8, castagnoli);
+            assert_eq!(!crc(whole, b'9' as u64, 1, castagnoli), want);
+        }
+    }
+}

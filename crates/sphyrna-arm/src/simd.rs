@@ -775,3 +775,87 @@ fn sha_two(c: &mut Cpu, i: u32) -> R {
     };
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elements() {
+        let v = 0xfedc_ba98_7654_3210_8000_7fff_0001_ffffu128;
+        for s in 0..4 { for k in 0..16 >> s {
+            let mut r = v;
+            put(&mut r, s, k, el(v, s, k));
+            assert_eq!(r, v);
+            put(&mut r, s, k, 0);
+            assert_eq!(v - r, (el(v, s, k) as u128) << ((8 << s) * k));
+        } }
+        assert_eq!((sel(v, 1, 0), num(v, 1, 0, true), sel(v, 1, 3), sel(v, 3, 1)), (-1, 0xffff, -0x8000, 0xfedc_ba98_7654_3210u64 as i64 as i128));
+    }
+
+    #[test]
+    fn saturated() {
+        for s in 0..4 {
+            let n = 8 << s;
+            for unsigned in [false, true] {
+                let (low, high) = if unsigned { (0, (1i128 << n) - 1) } else { (-(1i128 << (n - 1)), (1i128 << (n - 1)) - 1) };
+                for (x, want, qc) in [(low, low, 0), (high, high, 0), (0, 0, 0), (low - 1, low, QC), (high + 1, high, QC), (i128::MIN, low, QC), (i128::MAX, high, QC)] {
+                    let mut flags = 0;
+                    assert_eq!(saturate(x, s, unsigned, &mut flags), want as u64);
+                    assert_eq!(flags, qc, "{x} in {n} bits, unsigned: {unsigned}");
+                }
+            }
+        }
+    }
+
+    /// All shifts of all numbers of 8 bits, compared with multiplications and divisions.
+    #[test]
+    fn shifts() {
+        let same = |a: i128, by: i32, round: bool, limit: Option<bool>| {
+            let mut flags = 0;
+            let r = shifted(a, by, 0, round, limit, &mut flags) as u8;
+            let exact = if by >= 0 { a * (1i128 << by) } else { let d = 1i128 << -by; (a + if round { d / 2 } else { 0 }).div_euclid(d) };
+            let want = match limit { None => exact, Some(true) => exact.clamp(0, 255), Some(false) => exact.clamp(-128, 127) };
+            assert_eq!(r, want as u8, "{a} by {by}, rounded: {round}, limit: {limit:?}");
+            assert_eq!(flags != 0, want != exact, "{a} by {by}, rounded: {round}, limit: {limit:?}");
+        };
+        for by in -20..=20 { for round in [false, true] {
+            for a in -128..128 { same(a, by, round, None); same(a, by, round, Some(false)); same(a, by, round, Some(true)) }
+            for a in 128..256 { same(a, by, round, None); same(a, by, round, Some(true)) }
+        } }
+    }
+
+    /// Products of polynomials, whose coefficients are 0 and 1.
+    #[test]
+    fn polynomials() {
+        assert_eq!(poly(3, 3, 8), 5);
+        assert_eq!(poly(0xff, 0xff, 8), 0x5555);
+        assert_eq!(poly(1 << 63, 1 << 63, 64), 1 << 126);
+        let (a, b, c) = (0x1234_5678_9abc_def0, 0xfedc_ba98_7654_3210, 0x0f1e_2d3c_4b5a_6978);
+        assert_eq!(poly(a, b, 64), poly(b, a, 64));
+        assert_eq!(poly(a, b ^ c, 64), poly(a, b, 64) ^ poly(a, c, 64));
+    }
+
+    /// Twice the product, and the upper half of that.
+    #[test]
+    fn upper_halves() {
+        for round in [false, true] { for x in [-32768i128, -32767, -300, -1, 0, 1, 300, 32767] { for y in [-32768i128, -5, 0, 1, 77, 32767] {
+            let mut flags = 0;
+            let exact = (2 * x * y + if round { 32768 } else { 0 }).div_euclid(65536);
+            assert_eq!(high(x, y, 1, round, &mut flags) as i16 as i128, exact.min(32767));
+            // Only -1 times -1 does not fit.
+            assert_eq!(flags, if x == -32768 && y == -32768 { QC } else { 0 });
+        } } }
+    }
+
+    #[test]
+    fn constants() {
+        for (mode, op, want) in [
+            (0, false, 0x0000_00a5_0000_00a5), (2, true, 0x0000_a500_0000_a500), (4, false, 0x00a5_0000_00a5_0000), (6, false, 0xa500_0000_a500_0000),
+            (8, false, 0x00a5_00a5_00a5_00a5), (10, false, 0xa500_a500_a500_a500), (12, false, 0x0000_a5ff_0000_a5ff), (13, false, 0x00a5_ffff_00a5_ffff),
+            (14, false, 0xa5a5_a5a5_a5a5_a5a5), (14, true, 0xff00_ff00_00ff_00ff),
+        ] { assert_eq!(constant(mode, op, 0xa5), want, "{mode} {op}") }
+        assert_eq!(constant(15, false, 0x70), 0x3f80_0000_3f80_0000);
+        assert_eq!(constant(15, true, 0x70), 1f64.to_bits());
+    }
+}

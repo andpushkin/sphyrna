@@ -9,3 +9,7 @@ repository.workspace = true
 
 [dependencies]
 sphyrna-mem.workspace = true
+
+# Assembles the programs of the tests.
+[dev-dependencies]
+sphyrna-a64.workspace = true

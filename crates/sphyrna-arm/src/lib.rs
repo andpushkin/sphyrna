@@ -10,6 +10,8 @@ mod numbers;
 mod run;
 mod simd;
 pub mod sys;
+#[cfg(test)]
+mod tests;
 
 pub use int::{mask as logical_mask, step};
 pub use numbers::{bit, bits, cond_holds, flags, signed};

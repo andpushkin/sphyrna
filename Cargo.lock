@@ -169,6 +169,7 @@ version = "0.1.0"
 name = "sphyrna-arm"
 version = "0.1.0"
 dependencies = [
+ "sphyrna-a64",
  "sphyrna-mem",
 ]
 
