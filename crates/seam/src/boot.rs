@@ -37,6 +37,8 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
     }
     m.add(Box::new(Entropy::new().unwrap_or_else(|e| fail(&format!("/dev/urandom: {e}")))));
     m.describe();
+    // Without fixed ACPI hardware Linux prefers UEFI or the BIOS for a reset, which are not here.
+    if !append.split(' ').any(|w| w.starts_with("reboot=")) { append.push_str(" reboot=a") }
     let start = boot::linux(&m.ram, &kernel, initrd.as_ref(), &append).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
     let (ram, kick) = (m.ram.clone(), m.kick.clone());
 
