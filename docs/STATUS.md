@@ -104,7 +104,7 @@ had the same kernel and disk image, `-M virt,gic-version=3,dtb-randomness=off -c
 Linux keeps its page tables from programs, which slows system calls down. sphyrna gives no such number, so QEMU does not either.)
 The machine has nothing but a shell. Three runs for sphyrna, the middle one is given; one for QEMU:
 
-| | sphyrna | QEMU | |
+| | sphyrna | QEMU | sphyrna is faster |
 |---|---|---|---|
 | Python, 3 million rounds of a loop | 0.68 s | 4.52 s | 6.6× |
 | `sha256sum` of 60 MB | 0.09 s | 0.97 s | 11× |
@@ -112,7 +112,7 @@ The machine has nothing but a shell. Three runs for sphyrna, the middle one is g
 | `/bin/true` 300 times | 0.26 s | 4.75 s | 18× |
 | `find /usr`, first and second time | 0.17, 0.05 s | 0.84, 0.30 s | 4.9×, 6× |
 | `awk`, 2 million `sin` and `sqrt` | 0.23 s | 1.55 s | 6.7× |
-| OpenSSL AES-128-GCM, blocks of 16 KiB | 2,424 MB/s | 161 MB/s | 15× |
+| OpenSSL AES-128-GCM, blocks of 16 KiB (more is better) | 2,424 MB/s | 161 MB/s | 15× |
 
 SHA-256 and AES use the instructions that both processors have for them. The times vary by about a tenth with the temperature of this laptop,
 and the first run of the Python loop took up to 1.5 s.

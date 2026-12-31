@@ -69,12 +69,12 @@ A whole machine, first boot of the Ubuntu cloud image, one processor
 An arm64 machine on an x86-64 computer (Core Ultra 7 155H), Ubuntu 24.04 for arm64 with nothing but a shell
 ([details](docs/STATUS.md#an-arm64-machine-on-x86-64)):
 
-| | sphyrna | QEMU (TCG) |
-|---|---|---|
-| Python loop | 0.67 s | 4.5 s |
-| start 300 programs | 0.25 s | 4.8 s |
-| `gzip` of the Python binary | 0.36 s | 1.5 s |
-| AES-128-GCM | 2,450 MB/s | 161 MB/s |
+| | sphyrna | QEMU (TCG) | sphyrna is faster |
+|---|---|---|---|
+| Python loop | 0.68 s | 4.52 s | 6.6× |
+| start 300 programs | 0.26 s | 4.75 s | 18× |
+| `gzip` of the Python binary | 0.36 s | 1.50 s | 4.2× |
+| AES-128-GCM, 1 GB encrypted | 0.41 s | 6.2 s | 15× |
 
 The speed of `native` was not measured: no arm64 computer with KVM was at hand.
 
