@@ -5,7 +5,7 @@
 
 /// Whether `len` bytes at `at` are all inside of a memory of `size` bytes. The sum may be more than 64 bits hold.
 pub fn fits(at: u64, len: u64, size: u64) -> bool {
-    (len <= size) & (at <= size.wrapping_sub(len))
+    len <= size && at <= size - len
 }
 
 #[cfg(test)]
