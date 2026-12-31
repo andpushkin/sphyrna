@@ -18,6 +18,7 @@ seam-thunk = { path = "crates/seam-thunk" }
 seam-linux = { path = "crates/seam-linux" }
 iced-x86 = { version = "1", default-features = false, features = ["std", "decoder", "instr_info", "intel", "encoder", "op_code_info"] }
 libc = "0.2"
+rustix = { version = "1", features = ["event", "net"] }
 
 [profile.release]
 debug = 1

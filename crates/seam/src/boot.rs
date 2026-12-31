@@ -1,6 +1,7 @@
 //! `seam boot`: a whole machine that runs a kernel.
 use crate::fail;
-use seam_machine::virtio::{Access, Block, Entropy};
+use seam_machine::net::{Door, Nat};
+use seam_machine::virtio::{Access, Block, Entropy, Net};
 use seam_machine::pc::{boot, Machine};
 use seam_mem::End;
 use seam_x86::sys::{Sys, Table};
@@ -8,12 +9,13 @@ use seam_x86::Cpu;
 use std::ffi::OsString;
 use std::fs::File;
 
-const USAGE: &str = "usage: seam boot --kernel FILE [--initrd FILE] [--append TEXT] [--memory MIB] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]...\nCtrl-A x stops the machine.";
+const USAGE: &str = "usage: seam boot --kernel FILE [--initrd FILE] [--append TEXT] [--memory MIB] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]...\nCtrl-A x stops the machine.";
 
 pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
     let mut interpret = false;
     let (mut kernel, mut initrd, mut append, mut memory) = (None, None, String::from("console=ttyS0"), 2048u64);
     let mut disks = vec![];
+    let (mut net, mut doors) = (false, vec![]);
     while let Some(a) = args.next() {
         let a = a.to_string_lossy().into_owned();
         let mut value = || args.next().unwrap_or_else(|| fail(&format!("{a} needs a value\n{USAGE}")));
@@ -23,6 +25,8 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
             "--append" => append = value().to_string_lossy().into_owned(),
             "--memory" => memory = value().to_str().and_then(|s| s.parse().ok()).unwrap_or_else(|| fail("--memory needs a number of MiB")),
             "--disk" => disks.push(value().to_string_lossy().into_owned()),
+            "--net" => net = true,
+            "--forward" => doors.push(door(&value().to_string_lossy())),
             "--interp" => interpret = true,
             "--cpu" => seam_x86::limit(crate::cpu_level(value().to_str())),
             _ => { eprintln!("{USAGE}"); std::process::exit(if a == "--help" || a == "-h" { 0 } else { 127 }) }
@@ -36,6 +40,10 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
         m.add(Box::new(b));
     }
     m.add(Box::new(Entropy::new().unwrap_or_else(|e| fail(&format!("/dev/urandom: {e}")))));
+    if net || !doors.is_empty() {
+        let n = Nat::new(m.kick.clone(), doors).unwrap_or_else(|e| fail(&format!("no network: {e}")));
+        m.add(Box::new(Net::new(n)));
+    }
     m.describe();
     // Without fixed ACPI hardware Linux prefers UEFI or the BIOS for a reset, which are not here.
     if !append.split(' ').any(|w| w.starts_with("reboot=")) { append.push_str(" reboot=a") }
@@ -55,3 +63,18 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
 }
 
 fn open(p: OsString) -> File { File::open(&p).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display()))) }
+
+/// A place on the host that leads to a port of the guest. Ports are open to this computer only, unless an address is given.
+fn door(s: &str) -> (Door, u16) {
+    let (from, to) = s.rsplit_once('=').and_then(|(a, b)| Some((a, b.parse().ok()?))).unwrap_or_else(|| fail(&format!("--forward {s}: say where from and to, such as 8080=80")));
+    let bad = |e| -> ! { fail(&format!("--forward {s}: {e}")) };
+    let door = if from.contains('/') {
+        // Left over from a machine that ended.
+        use std::os::unix::fs::FileTypeExt;
+        let socket = std::fs::symlink_metadata(from).is_ok_and(|m| m.file_type().is_socket());
+        if socket && std::os::unix::net::UnixStream::connect(from).is_err() { let _ = std::fs::remove_file(from); }
+        Door::Unix(std::os::unix::net::UnixListener::bind(from).unwrap_or_else(|e| bad(e)))
+    } else if from.contains(':') { Door::Tcp(std::net::TcpListener::bind(from).unwrap_or_else(|e| bad(e))) }
+    else { Door::Tcp(std::net::TcpListener::bind(("127.0.0.1", from.parse().unwrap_or_else(|_| fail(&format!("--forward {s}: which port?"))))).unwrap_or_else(|e| bad(e))) };
+    (door, to)
+}

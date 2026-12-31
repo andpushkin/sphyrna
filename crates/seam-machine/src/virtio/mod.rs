@@ -1,9 +1,11 @@
 //! virtio 1.x devices behind a window of memory ("virtio-mmio"), and their queues in guest memory.
 mod block;
 mod entropy;
+mod net;
 
 pub use block::{Access, Block};
 pub use entropy::Entropy;
+pub use net::Net;
 
 use seam_mem::Ram;
 use std::sync::atomic::{fence, Ordering::SeqCst};
@@ -48,6 +50,8 @@ impl Queue {
         }
         Some(r)
     }
+    /// The last one was not needed after all.
+    pub fn unpop(&mut self) { self.next = self.next.wrapping_sub(1) }
     /// Give a request back, with this many bytes written.
     pub fn push(&mut self, ram: &Ram, head: u16, len: u32) {
         let e = self.used + 4 + 8 * (self.done & (self.size as u16 - 1)) as u64;
@@ -67,6 +71,31 @@ impl Queue {
     }
     /// Ask to be told about the next request.
     fn arm(&self, ram: &Ram) { ram.write(self.used + 4 + 8 * self.size as u64, self.next) }
+}
+
+/// `len` bytes of these pieces, after the first `skip`.
+pub fn part(v: &[Piece], mut skip: u32, mut len: u32) -> Vec<Piece> {
+    let mut to = Vec::with_capacity(v.len());
+    for &(at, n) in v {
+        if skip >= n { skip -= n; continue }
+        let k = (n - skip).min(len);
+        if k == 0 { break }
+        to.push((at + skip as u64, k));
+        (skip, len) = (0, len - k);
+    }
+    to
+}
+pub fn total(v: &[Piece]) -> u32 { v.iter().fold(0u32, |s, p| s.saturating_add(p.1)) }
+/// Small things only: headers and the like. Says how many bytes there were.
+pub fn gather(ram: &Ram, v: &[Piece], to: &mut [u8]) -> usize {
+    let mut n = 0;
+    for &(at, len) in v { for k in 0..len as u64 { if n == to.len() { return n } to[n] = ram.read(at + k); n += 1 } }
+    n
+}
+pub fn scatter(ram: &Ram, v: &[Piece], from: &[u8]) -> usize {
+    let mut n = 0;
+    for &(at, len) in v { let k = (len as usize).min(from.len() - n); ram.write_bytes(at, &from[n..n + k]); n += k }
+    n
 }
 
 pub trait Device: Send {

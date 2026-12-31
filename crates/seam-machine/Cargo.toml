@@ -7,3 +7,4 @@ publish.workspace = true
 [dependencies]
 seam-mem.workspace = true
 libc.workspace = true
+rustix.workspace = true

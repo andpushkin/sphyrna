@@ -95,12 +95,17 @@ impl Ram {
         true
     }
 
+    /// The pieces as the kernel wants them, if all are RAM.
+    fn vectors(&self, v: &[(u64, u32)]) -> std::io::Result<Vec<libc::iovec>> {
+        v.iter().map(|&(at, len)| Some(libc::iovec { iov_base: self.host(at, len as u64)? as _, iov_len: len as usize }))
+            .collect::<Option<_>>().ok_or_else(|| std::io::Error::from_raw_os_error(libc::EFAULT))
+    }
+    fn wrote_pieces(&self, v: &[(u64, u32)], mut left: u64) { for &(at, len) in v { let n = left.min(len as u64); self.wrote(at, n); left -= n } }
+
     /// Let the kernel move data between a file and the pieces of memory in `to`, without a copy here.
     /// Says how many bytes were moved.
     pub fn transfer(&self, f: &impl AsRawFd, offset: Option<u64>, to: &[(u64, u32)], into_file: bool) -> std::io::Result<usize> {
-        let bad = || std::io::Error::from_raw_os_error(libc::EFAULT);
-        let v = to.iter().map(|&(at, len)| Some(libc::iovec { iov_base: self.host(at, len as u64)? as _, iov_len: len as usize }))
-            .collect::<Option<Vec<_>>>().ok_or_else(bad)?;
+        let v = self.vectors(to)?;
         let (fd, p, n) = (f.as_raw_fd(), v.as_ptr(), v.len() as i32);
         // SAFETY: every piece was checked to be RAM.
         let r = unsafe { match (offset, into_file) {
@@ -110,11 +115,28 @@ impl Ram {
             (None, false) => libc::readv(fd, p, n),
         } };
         if r < 0 { return Err(std::io::Error::last_os_error()) }
-        if !into_file {
-            let mut left = r as u64;
-            for &(at, len) in to { let n = left.min(len as u64); self.wrote(at, n); left -= n }
-        }
+        if !into_file { self.wrote_pieces(to, r as u64) }
         Ok(r as usize)
+    }
+    /// Send these pieces over a socket, as much as goes without waiting.
+    pub fn send(&self, s: &impl AsRawFd, from: &[(u64, u32)]) -> std::io::Result<usize> { self.message(s, from, true) }
+    /// Receive from a socket what is there already, and leave it there.
+    pub fn peek(&self, s: &impl AsRawFd, to: &[(u64, u32)]) -> std::io::Result<usize> {
+        let n = self.message(s, to, false)?;
+        self.wrote_pieces(to, n as u64);
+        Ok(n)
+    }
+    fn message(&self, s: &impl AsRawFd, pieces: &[(u64, u32)], send: bool) -> std::io::Result<usize> {
+        let mut v = self.vectors(pieces)?;
+        // SAFETY: every piece was checked to be RAM, and all else in the header may be zero.
+        let r = unsafe {
+            let mut m: libc::msghdr = std::mem::zeroed();
+            m.msg_iov = v.as_mut_ptr();
+            m.msg_iovlen = v.len() as _;
+            if send { libc::sendmsg(s.as_raw_fd(), &m, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) }
+            else { libc::recvmsg(s.as_raw_fd(), &mut m, libc::MSG_DONTWAIT | libc::MSG_PEEK) }
+        };
+        if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(r as usize) }
     }
 
     /// Ask to be told when this page changes in another way than by the engine itself.
