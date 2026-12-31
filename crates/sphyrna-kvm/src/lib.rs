@@ -5,6 +5,8 @@ mod numbers;
 #[cfg(target_arch = "aarch64")]
 pub mod native;
 #[cfg(target_arch = "x86_64")]
+pub mod pc;
+#[cfg(target_arch = "x86_64")]
 pub mod x86;
 
 fn ioctl(fd: i32, what: u64, arg: u64) -> std::io::Result<i32> {

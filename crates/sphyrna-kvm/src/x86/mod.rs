@@ -6,7 +6,7 @@ mod space;
 #[cfg(test)]
 mod tests;
 mod translate;
-mod vm;
+pub(crate) mod vm;
 
 use crate::numbers::{control, page_slot, slot, JUMP_SLOTS, PAGE_SLOTS};
 use space::{Space, HIGH, LOW};

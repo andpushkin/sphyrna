@@ -26,28 +26,39 @@ pub struct Machine {
     clock: u8,
     over: Option<End>,
     windows: Vec<virtio::Window>,
+    processors: usize,
+    /// Whoever brings interrupts to the processors, if that is not done here: it gets the pin of the I/O APIC.
+    other: Option<Box<dyn FnMut(u32) + Send>>,
 }
 
 impl Machine {
-    pub fn new(memory: u64) -> std::io::Result<Machine> {
+    pub fn new(memory: u64) -> std::io::Result<Machine> { Machine::with(memory, 1, None) }
+    /// A machine whose APICs are somebody else's work.
+    pub fn native(memory: u64, processors: usize, raise: Box<dyn FnMut(u32) + Send>) -> std::io::Result<Machine> { Machine::with(memory, processors, Some(raise)) }
+    fn with(memory: u64, processors: usize, other: Option<Box<dyn FnMut(u32) + Send>>) -> std::io::Result<Machine> {
         // Devices begin at 3 GiB, and nothing is above them yet.
         if memory > 3 << 30 { return Err(std::io::Error::other("no more than 3 GiB of memory yet")) }
         let ram = Arc::new(Ram::new(memory)?);
         let kick = Arc::new(Kick::default());
         Ok(Machine { ram, alarm: Alarm::new(kick.clone(), sphyrna_mem::clock::until), local: apic::Local::new(), board: apic::Board::new(), serial: serial::Serial::new(kick.clone()),
-            kick, clock: 0, over: None, windows: vec![] })
+            kick, clock: 0, over: None, windows: vec![], processors, other })
     }
     /// Describe the machine to the guest. After all devices are there.
     pub fn describe(&self) {
         let w: Vec<_> = (0..self.windows.len()).map(|k| acpi::Window { at: WINDOWS as u32 + 0x1000 * k as u32, size: 0x1000, pin: (PINS + k) as u32 }).collect();
-        acpi::write(&self.ram, boot::ACPI, 1, &w)
+        acpi::write(&self.ram, boot::ACPI, self.processors as u8, &w)
     }
     pub fn add(&mut self, d: Box<dyn virtio::Device>) {
         assert!(PINS + self.windows.len() < apic::PINS, "too many devices");
         self.windows.push(virtio::Window::new(d))
     }
 
-    fn raise(&mut self, pin: usize) { self.board.raise(pin, &mut self.local) }
+    fn raise(&mut self, pin: usize) { match &mut self.other { None => self.board.raise(pin, &mut self.local), Some(f) => f(pin as u32) } }
+
+    /// Whether there is text that nobody has seen yet.
+    pub fn has_output(&self) -> bool { self.serial.has_output() }
+    /// The machine is to start again, says somebody else.
+    pub fn stop(&mut self, how: End) { self.over = Some(how) }
 }
 
 impl Bus for Machine {

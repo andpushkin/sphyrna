@@ -291,34 +291,34 @@ macro_rules! gate { ($n:ident) => { { #[allow(unused_unsafe)] let s = unsafe { &
 const DEFAULT_MXCSR: u32 = 0x1f80;
 
 // KVM's interface, as far as it is used here.
-const CREATE_VM: u64 = 0xae01;
-const RUN_SIZE: u64 = 0xae04;
-const CREATE_VCPU: u64 = 0xae41;
-const SET_MEMORY: u64 = 0x4020_ae46;
-const RUN: u64 = 0xae80;
+pub(crate) const CREATE_VM: u64 = 0xae01;
+pub(crate) const RUN_SIZE: u64 = 0xae04;
+pub(crate) const CREATE_VCPU: u64 = 0xae41;
+pub(crate) const SET_MEMORY: u64 = 0x4020_ae46;
+pub(crate) const RUN: u64 = 0xae80;
 const GET_REGS: u64 = 0x8090_ae81;
-const SET_REGS: u64 = 0x4090_ae82;
-const GET_SREGS: u64 = 0x8138_ae83;
-const SET_SREGS: u64 = 0x4138_ae84;
-const SET_MSRS: u64 = 0x4008_ae89;
-const GET_CPUID: u64 = 0xc008_ae05;
-const SET_CPUID: u64 = 0x4008_ae90;
+pub(crate) const SET_REGS: u64 = 0x4090_ae82;
+pub(crate) const GET_SREGS: u64 = 0x8138_ae83;
+pub(crate) const SET_SREGS: u64 = 0x4138_ae84;
+pub(crate) const SET_MSRS: u64 = 0x4008_ae89;
+pub(crate) const GET_CPUID: u64 = 0xc008_ae05;
+pub(crate) const SET_CPUID: u64 = 0x4008_ae90;
 const SET_XCRS: u64 = 0x4188_aea7;
 const SET_ATTRIBUTE: u64 = 0x4018_aee1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Segment { base: u64, limit: u32, selector: u16, kind: u8, present: u8, dpl: u8, db: u8, s: u8, l: u8, g: u8, avl: u8, unusable: u8, pad: u8 }
+pub(crate) struct Segment { pub base: u64, pub limit: u32, pub selector: u16, pub kind: u8, pub present: u8, pub dpl: u8, pub db: u8, pub s: u8, pub l: u8, pub g: u8, pub avl: u8, pub unusable: u8, pub pad: u8 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Table { base: u64, limit: u16, pad: [u16; 3] }
+pub(crate) struct Table { pub base: u64, pub limit: u16, pub pad: [u16; 3] }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Sregs { cs: Segment, ds: Segment, es: Segment, fs: Segment, gs: Segment, ss: Segment, tr: Segment, ldt: Segment, gdt: Table, idt: Table,
-    cr0: u64, cr2: u64, cr3: u64, cr4: u64, cr8: u64, efer: u64, apic: u64, bitmap: [u64; 4] }
+pub(crate) struct Sregs { pub cs: Segment, pub ds: Segment, pub es: Segment, pub fs: Segment, pub gs: Segment, pub ss: Segment, pub tr: Segment, ldt: Segment, pub gdt: Table, pub idt: Table,
+    pub cr0: u64, cr2: u64, pub cr3: u64, pub cr4: u64, cr8: u64, pub efer: u64, apic: u64, bitmap: [u64; 4] }
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
-struct Regs { rax: u64, rbx: u64, rcx: u64, rdx: u64, rsi: u64, rdi: u64, rsp: u64, rbp: u64, r8: [u64; 8], rip: u64, rflags: u64 }
+pub(crate) struct Regs { pub rax: u64, pub rbx: u64, pub rcx: u64, pub rdx: u64, pub rsi: u64, pub rdi: u64, pub rsp: u64, pub rbp: u64, pub r8: [u64; 8], pub rip: u64, pub rflags: u64 }
 
 /// What the host and the code inside share. There is one machine in a program, and one thread that runs it.
 struct Shared {
