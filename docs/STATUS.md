@@ -176,17 +176,27 @@ For arm64 guests:
   through it the code of others.
 - **Large pages**, `tests/boot/pages.py`: run inside of the guest, it checks that all of such a page is forgotten when it goes.
 
+## A whole machine, tested in CI
+
+`tests/machine/run.py x86-64` or `arm64` boots Ubuntu 26.04 with the installed program, and works without root. A small
+program is the first one of the machine; the script talks to it from outside. Together they check that a signal ends loops of
+every form (one of them once kept interrupts out, and `sphyrna docker` hung), the time of day, sleeping, eight threads with
+programs and pipes, a disk and a file system with `e2fsck`, six downloads of 24 MB and four uploads of 12 MB at a time, a
+connection into the machine, what the disk's file has afterwards, and the power off. CI does this for x86-64 machines on
+arm64 and for arm64 machines on x86-64 before anything is released, next to `sphyrna docker` with two containers and the
+packages in four distributions.
+
 ## Unit tests
 
-`cargo test --workspace` runs 144 tests on arm64 and x86-64 together. No computer runs all of them:
+`cargo test --workspace` runs 147 tests on arm64 and x86-64 together. No computer runs all of them:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
 | `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
-| `sphyrna-machine` | 43 | drivers written for the tests, Linux's idea of the tables | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
+| `sphyrna-machine` | 45 | drivers written for the tests, Linux's idea of the tables | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
 | `sphyrna-kvm` | 10 | another decoder of x86-64, the interpreter for arm64 | x86-64, with `/dev/kvm` |
 | `sphyrna-x86` | 31 | the manual, FIPS 197, small programs | arm64 |
-| `sphyrna-jit` | 6 | a real x86-64 processor, kernels of a few instructions | arm64 |
+| `sphyrna-jit` | 7 | a real x86-64 processor, kernels of a few instructions | arm64 |
 | `sphyrna-thunk`, `sphyrna-linux` | 6, 4 | the tables and structures of x86-64 | arm64 |
 | `sphyrna-a64` | 3 | an assembler, the definition of logical immediates | everywhere; the assembler on arm64 only |
 | `sphyrna-mem`, `sphyrna` | 3, 3 | | everywhere; one of `sphyrna` on arm64 |

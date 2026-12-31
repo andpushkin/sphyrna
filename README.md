@@ -131,7 +131,7 @@ sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubu
 - `--cpus N`: for arm64 machines on arm64 with KVM only. All others have one processor
 - Ctrl-A x stops the machine. The exit code is 0 after a power off and 3 after a reset
 
-The kernel decides what kind of machine it is: a bzImage makes one for x86-64, an arm64 `Image` (also packed with gzip) one for
+The kernel decides what kind of machine it is: a bzImage makes one for x86-64, an arm64 `Image` (also packed with gzip or zstd, as Ubuntu does) one for
 arm64. The latter needs `/dev/kvm`, on both kinds of computer. On x86-64 it also needs a processor with AVX2, BMI2, FMA, F16C and AES.
 
 `sphyrna` in `app` mode is no sandbox: the program has all the rights of the user who starts it.
@@ -150,6 +150,7 @@ cargo run --release -- 7    # the number of the CPU to measure; arm64 Linux with
 ```sh
 cargo test --release --workspace
 cargo build --release && tests/programs.sh    # on arm64; needs gcc-x86-64-linux-gnu
+tests/machine/run.py arm64                    # boots Ubuntu and tests the whole machine; x86-64 on arm64
 proofs/verify.sh                              # on x86-64; needs Anneal, which takes 4 GB
 ```
 
