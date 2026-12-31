@@ -3,21 +3,26 @@
 [![CI](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml/badge.svg)](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml)
 
 Runs x86-64 Linux programs, Docker containers and whole machines on arm64 Linux, without KVM and without root.
+The other way round it runs whole arm64 machines on x86-64 Linux, with KVM. On arm64 it runs those natively.
 Written in Rust. Its aim is the flexibility of QEMU/KVM with, where the workload allows it, the speed of box86/box64.
 
 ```sh
 sphyrna docker run -it --rm ubuntu bash    # an x86-64 container, with the ordinary, unchanged Docker
 sphyrna ./x86-64-program                   # one program, like box64
 sphyrna boot --kernel vmlinuz --disk ubuntu.raw --append "console=ttyS0 root=/dev/vda1"    # a whole machine
+sphyrna boot --kernel arm64-Image --disk arm64.raw,temporary --append "console=ttyS0 root=/dev/vda1"  # one for arm64, also on x86-64
 ```
 
-**Status:** a young program with [known gaps](docs/STATUS.md#known-gaps). Two modes work: `app` for single programs, and
-`full` for a whole x86-64 machine, which boots Ubuntu 26.04 and carries `sphyrna docker`. The modes `hybrid` and
-`native`, KVM, and guests of other architectures are only a [design](docs/DESIGN.md).
+**Status:** a young program with [known gaps](docs/STATUS.md#known-gaps). These work: `app` for single programs,
+`full` for a whole x86-64 machine, which boots Ubuntu 26.04 and carries `sphyrna docker`, `full` for a whole arm64 machine
+on an x86-64 computer, and `native` for arm64 machines on arm64 with KVM. The mode `hybrid`, and KVM for x86-64 machines,
+are only a [design](docs/DESIGN.md).
 
 *Sphyrna* is the genus of the hammerhead sharks.
 
 ## Install
+
+The package is for arm64. On x86-64, build from the source: there `sphyrna boot` for arm64 machines is all there is.
 
 On arm64, with Debian 11, Ubuntu 22.04 or later:
 
@@ -60,6 +65,18 @@ A whole machine, first boot of the Ubuntu cloud image, one processor
 | Python loop | 1.8 s | 8.9 s |
 | start 300 programs | 0.9 s | 7.0 s |
 | `docker run alpine true` | 1.6 s | 9.0 s |
+
+An arm64 machine on an x86-64 computer (Core Ultra 7 155H), Ubuntu 24.04 for arm64 with nothing but a shell
+([details](docs/STATUS.md#an-arm64-machine-on-x86-64)):
+
+| | sphyrna | QEMU (TCG) |
+|---|---|---|
+| Python loop | 0.67 s | 4.5 s |
+| start 300 programs | 0.25 s | 4.8 s |
+| `gzip` of the Python binary | 0.36 s | 1.5 s |
+| AES-128-GCM | 2,450 MB/s | 161 MB/s |
+
+The speed of `native` was not measured: no arm64 computer with KVM was at hand.
 
 The idea in one sentence: box86 is fast because it changes from one instruction
 set to the other at a *cheap place* (a library call), and QEMU is flexible
@@ -111,7 +128,11 @@ sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubu
 - `--net`: a network card with a way out, without root. `--forward 2222=22` leads a port here to one of the guest
 - `--share NAME=DIRECTORY`: for `mount -t virtiofs NAME /somewhere` in the guest
 - `--initrd FILE`, `--memory MIB` (up to 3072), `--cpu`, `--interp`
+- `--cpus N`: for arm64 machines on arm64 with KVM only. All others have one processor
 - Ctrl-A x stops the machine. The exit code is 0 after a power off and 3 after a reset
+
+The kernel decides what kind of machine it is: a bzImage makes one for x86-64, an arm64 `Image` (also packed with gzip) one for
+arm64. The latter needs `/dev/kvm`, on both kinds of computer. On x86-64 it also needs a processor with AVX2, BMI2, FMA, F16C and AES.
 
 `sphyrna` in `app` mode is no sandbox: the program has all the rights of the user who starts it.
 
@@ -128,7 +149,7 @@ cargo run --release -- 7    # the number of the CPU to measure; arm64 Linux with
 
 ```sh
 cargo test --release --workspace
-cargo build --release && tests/programs.sh    # needs gcc-x86-64-linux-gnu
+cargo build --release && tests/programs.sh    # on arm64; needs gcc-x86-64-linux-gnu
 ```
 
 ## Licence

@@ -1,6 +1,6 @@
 # Status
 
-31 December 2026. All numbers are from one phone, a Galaxy S20 FE (Snapdragon 865,
+31 December 2026. Unless it says otherwise, numbers are from one phone, a Galaxy S20 FE (Snapdragon 865,
 Linux 7.3, no KVM), with Ubuntu 26.04 programs for x86-64 and arm64.
 
 ## The steps of the plan
@@ -12,6 +12,8 @@ Linux 7.3, no KVM), with Ubuntu 26.04 programs for x86-64 and arm64.
 | 3 | Thunks | glmark2 ≥ 95 % of native; three games run | reached; "run" means below |
 | 4 | `full`: a whole machine, software TLB | Ubuntu boots to a login; faster than QEMU TCG | reached |
 | 4b | Docker in that machine | a container from a registry runs | reached |
+| | arm64 machines on x86-64, translated inside of KVM | ≥ 2× QEMU TCG | reached |
+| | `native`: arm64 machines on arm64 with KVM | ≥ 98 % of QEMU with KVM | works; **speed not measured** |
 
 **Games.** Neverball, Chromium B.S.U. (both OpenGL) and Chocolate Doom with Freedoom start and draw
 correctly. Doom also plays its demo to the end. Nobody has *played* them: there was no screen, sound
@@ -95,6 +97,35 @@ translation and interpreted system instructions. box86 and box64 cannot run a wh
 
 `tests/boot/session.py` does all this: it boots, logs in on the serial port, runs commands and powers off.
 
+### An arm64 machine on x86-64
+
+Core Ultra 7 155H, Linux 7.0. Ubuntu 24.04 for arm64 (cloud image, kernel 6.8), one processor, one engine after the other. QEMU with TCG
+had the same kernel and disk image, `-M virt,gic-version=3,dtb-randomness=off -cpu cortex-a76`. (With a random address for the kernel
+Linux keeps its page tables from programs, which slows system calls down. sphyrna gives no such number, so QEMU does not either.)
+The machine has nothing but a shell. Three runs for sphyrna, the middle one is given; one for QEMU:
+
+| | sphyrna | QEMU | |
+|---|---|---|---|
+| Python, 3 million rounds of a loop | 0.68 s | 4.52 s | 6.6× |
+| `sha256sum` of 60 MB | 0.09 s | 0.97 s | 11× |
+| `gzip` of the Python binary | 0.36 s | 1.50 s | 4.2× |
+| `/bin/true` 300 times | 0.26 s | 4.75 s | 18× |
+| `find /usr`, first and second time | 0.17, 0.05 s | 0.84, 0.30 s | 4.9×, 6× |
+| `awk`, 2 million `sin` and `sqrt` | 0.23 s | 1.55 s | 6.7× |
+| OpenSSL AES-128-GCM, blocks of 16 KiB | 2,424 MB/s | 161 MB/s | 15× |
+
+SHA-256 and AES use the instructions that both processors have for them. The times vary by about a tenth with the temperature of this laptop,
+and the first run of the Python loop took up to 1.5 s.
+
+A boot to the login prompt took 13 to 18 s, of which 2 s or more are for the copy of the disk image that `temporary` makes.
+QEMU (as a cortex-a57) had not got there after 55 s.
+
+### An arm64 machine on arm64
+
+There the processor runs the guest's code itself, and the kernel does interrupts, timers and calls to the firmware. **No speed was measured**,
+because no arm64 computer with KVM was at hand. That it works was tested on a computer that QEMU emulates (`virtualization=on`), with
+Alpine Linux as host and guest: three processors, a disk, power off and reset, with GICv3 and with GICv2.
+
 ### Network and containers
 
 200 MB between a program in the guest and one on the same phone; QEMU with its user-mode network:
@@ -133,6 +164,30 @@ An idle machine takes 1 to 2 % of one processor, and about 1 GB of memory after 
 - **Programs**: bash, coreutils, perl, Python, sqlite3, openssl, 7-Zip, and GCC 15, which built these tests.
 
 The files in `tests/x86` need an x86-64 compiler, and are not run by `cargo test`.
+
+For arm64 guests:
+
+- **Random instructions**, `sphyrna-fuzz-arm`: the same sequences run here and in QEMU, and registers, flags, memory and the
+  exceptions are compared. More than 200,000 sequences of integer, memory, atomic, floating-point and SIMD
+  instructions were compared; what differed was looked into and repaired. One sequence differs only in the company of others, also when it is interpreted: it
+  reads memory outside of what a sequence is given.
+- **Ubuntu 24.04** boots, all units start, and hashes, AES and sums of `sin` and `sqrt` are the same as on the host.
+- **The engine's own memory**, `tests/boot/window.py`: run inside of the guest, it checks that programs cannot change it.
+
+## How arm64 machines work on x86-64
+
+The translated code runs inside of a KVM machine, as in Captive. In ring 0 of that machine is sphyrna itself, at its ordinary addresses:
+translator, interpreter and devices are ordinary Rust code, and system calls of theirs go through to the host. In ring 3 is the
+translated code. It has page tables made from those of the guest, so an access of the guest is one instruction of the
+host, and the processor does the translation of addresses. Each address space of the guest has page tables and a PCID of its own.
+
+- The guest's addresses need all that x86-64 has. A fixed number in the base of `gs` moves them to where they fit.
+- Twelve registers and thirteen vector registers of the guest are in registers of the host all the time.
+- Blocks are known by their physical address, so programs that share a library share its translation.
+- What the host cannot do in the same way is interpreted: accesses to devices, system instructions, new NaNs, invalid operations.
+
+The engine needs some memory of its own at an address in ring 3, the *window*, and a program of the guest can reach it at
+0x5500_0000_0000. It can only read there, but for the page with its own registers. Linux gives such an address only to a program that asks for it.
 
 ## How native calls work
 
@@ -177,6 +232,19 @@ In `full` mode:
   not this computer's loopback address.
 - Shared directories have no extended attributes, and giving a file to another user does nothing but says it did.
   A slow disk of the host makes the guest wait.
+
+Arm64 machines:
+
+- One processor when translated, at most 3 GiB of memory. `hybrid` and snapshots do not exist.
+- The first 2 MiB of the guest's memory are not told to it, and 512 GiB of a program's addresses from 0x5500_0000_0000 do not work as they should
+  on x86-64: see above.
+- The processor is an ARMv8.0 with LSE, CRC32, AES, PMULL, SHA-1, SHA-256, PAN and LDAPR. No SVE, half precision, or pointer authentication.
+- Flush-to-zero and default NaN are interpreted, which is slow. The flags for underflow and for denormal numbers can differ from those of arm64.
+- The guest's kernel gets no random address, and no debug registers or performance counters.
+- `native` gives the guest no SVE and no pointer authentication, even where the processor has them.
+- Page sizes of 16 and 64 KiB in the guest are for `native` only.
+- KVM keeps the guest's code in the machine, but on x86-64 sphyrna's own code is in ring 0 of the same machine and does the
+  system calls. It is new and nobody has audited it. Do not run a hostile guest.
 
 With `sphyrna docker`:
 

@@ -23,7 +23,7 @@ and one configuration format serve all positions:
 |---|---|---|---|
 | `app` | library and system call | one x86 Linux program on the host's kernel | no |
 | `hybrid` | library and system call, inside a VM | arm64 kernel, x86 programs | yes |
-| `full` | hardware | any x86 system, unmodified | no, but much faster with it |
+| `full` | hardware | any x86 system, unmodified; on x86-64 any arm64 system | no, but much faster with it; for arm64 systems yes |
 | `native` | none | a system with the host's ISA | yes |
 
 A user should not have to know this table. `sphyrna run` takes the highest position
@@ -74,13 +74,13 @@ parts. The first two are mostly engineering; the third is a risk.
 | `full` without KVM | ≥ 1.3× | QEMU TCG, same guest |
 | `native` | ≥ 98 % | QEMU with KVM |
 
-These are goals, not results. Nothing has been built.
+These are goals. What has been built, and how fast it is, is in [STATUS.md](STATUS.md).
 
 Correct by default: x86 memory ordering, precise exceptions and 80-bit x87. Each
 shortcut is an option that names what it breaks.
 
-**Not goals** for the first version: hosts other than arm64 Linux, guests other than
-x86-64 and i386 (with KVM also arm64), nested virtualization, AVX-512, old PC hardware
+**Not goals** for the first version: hosts other than arm64 Linux (x86-64 Linux for arm64 systems
+only), guests other than x86-64, i386 and arm64, nested virtualization, AVX-512, old PC hardware
 (floppy, ISA, Cirrus), and being cycle-accurate.
 
 ## 3. Parts
@@ -112,6 +112,8 @@ x86-64 and i386 (with KVM also arm64), nested virtualization, AVX-512, old PC ha
 | `sphyrna-jit` | code cache, block linking, entry and exit | yes |
 | `sphyrna-mem` | guest memory, the views of section 5 | yes |
 | `sphyrna-thunk` | calls into native libraries | yes |
+| `sphyrna-arm` | arm64 guest state, and an interpreter: the reference, and for what is rare | little |
+| `sphyrna-kvm` | arm64 machines with KVM: natively on arm64, translated on x86-64 | yes |
 | `sphyrna-linux` | x86 Linux system calls on arm64 Linux | some |
 | `sphyrna-stub` | `no_std` supervisor inside the VM for `full` mode | yes |
 | `sphyrna-machine` | devices; the platform of each guest architecture, now `pc`; snapshots | little |
