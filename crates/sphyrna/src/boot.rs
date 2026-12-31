@@ -2,29 +2,32 @@
 use crate::fail;
 use sphyrna_machine::net::{Door, Nat};
 use sphyrna_machine::virtio::{Access, Block, Entropy, Net, Share};
-use sphyrna_machine::pc::{boot, Machine};
-use sphyrna_mem::End;
-use sphyrna_x86::sys::{Sys, Table};
-use sphyrna_x86::Cpu;
+use sphyrna_machine::virtio::Device;
+use sphyrna_machine::{arm, Kick};
+use sphyrna_mem::{End, Ram};
 use std::ffi::OsString;
 use std::fs::File;
+use std::sync::Arc;
 
-const USAGE: &str = "usage: sphyrna boot --kernel FILE [--initrd FILE] [--append TEXT] [--memory MIB] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]... [--publish DOCKERSOCKET]\n                 [--share NAME=DIRECTORY]...\nCtrl-A x stops the machine.";
+const USAGE: &str = "usage: sphyrna boot --kernel FILE [--initrd FILE] [--append TEXT] [--memory MIB] [--cpus N] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]... [--publish DOCKERSOCKET]\n                 [--share NAME=DIRECTORY]...\nCtrl-A x stops the machine.";
 
 pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
-    let mut interpret = false;
-    let (mut kernel, mut initrd, mut append, mut memory) = (None, None, String::from("console=ttyS0"), 2048u64);
+    let mut o = Options { interpret: false, processors: 1, memory: 2048 << 20, append: "console=ttyS0".into(), initrd: None };
+    let mut kernel = None;
     let mut disks = vec![];
     let mut shares = vec![];
-    let (mut net, mut doors, mut publish) = (false, vec![], None);
+    let (mut net, mut doors) = (false, vec![]);
+    #[cfg(target_arch = "aarch64")]
+    let mut publish = None;
     while let Some(a) = args.next() {
         let a = a.to_string_lossy().into_owned();
         let mut value = || args.next().unwrap_or_else(|| fail(&format!("{a} needs a value\n{USAGE}")));
         match a.as_str() {
             "--kernel" => kernel = Some(open(value())),
-            "--initrd" => initrd = Some(open(value())),
-            "--append" => append = value().to_string_lossy().into_owned(),
-            "--memory" => memory = value().to_str().and_then(|s| s.parse().ok()).unwrap_or_else(|| fail("--memory needs a number of MiB")),
+            "--initrd" => o.initrd = Some(open(value())),
+            "--append" => o.append = value().to_string_lossy().into_owned(),
+            "--memory" => o.memory = value().to_str().and_then(|s| s.parse::<u64>().ok()).filter(|m| *m < 1 << 40).unwrap_or_else(|| fail("--memory needs a number of MiB")) << 20,
+            "--cpus" => o.processors = value().to_str().and_then(|s| s.parse().ok()).filter(|n| (1..=64).contains(n)).unwrap_or_else(|| fail("--cpus needs a number up to 64")),
             "--disk" => disks.push(value().to_string_lossy().into_owned()),
             // Held as long as this runs, so that others can see it.
             "--lock" => {
@@ -35,33 +38,55 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
             "--net" => net = true,
             "--forward" => doors.push(door(&value().to_string_lossy())),
             "--share" => shares.push(value().to_string_lossy().into_owned()),
+            #[cfg(target_arch = "aarch64")]
             "--publish" => publish = Some(value()),
-            "--interp" => interpret = true,
-            "--cpu" => sphyrna_x86::limit(crate::cpu_level(value().to_str())),
+            "--interp" => o.interpret = true,
+            #[cfg(target_arch = "aarch64")]
+            "--cpu" => sphyrna_x86::limit(crate::app::cpu_level(value().to_str())),
             _ => { eprintln!("{USAGE}"); std::process::exit(if a == "--help" || a == "-h" { 0 } else { 127 }) }
         }
     }
     let kernel = kernel.unwrap_or_else(|| fail(USAGE));
-    let mut m = Machine::new(memory << 20).unwrap_or_else(|e| fail(&format!("cannot make the machine: {e}")));
-    for d in disks {
-        let (path, access) = match d.rsplit_once(',') { Some((p, "ro")) => (p, Access::Read), Some((p, "temporary")) => (p, Access::Temporary), _ => (&d[..], Access::Write) };
-        let b = Block::new(path.as_ref(), access, m.ram.clone(), m.kick.clone()).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
-        m.add(Box::new(b));
-    }
-    m.add(Box::new(Entropy::new().unwrap_or_else(|e| fail(&format!("/dev/urandom: {e}")))));
-    if net || !doors.is_empty() {
-        let n = Nat::new(m.kick.clone(), doors).unwrap_or_else(|e| fail(&format!("no network: {e}")));
-        if let Some(p) = publish { crate::docker::publish(p.into(), n.doors()) }
-        m.add(Box::new(Net::new(n)));
-    }
-    for s in shares {
-        let (tag, dir) = s.split_once('=').unwrap_or_else(|| fail(&format!("--share {s}: say NAME=DIRECTORY")));
-        m.add(Box::new(Share::new(dir.as_ref(), tag).unwrap_or_else(|e| fail(&format!("{dir}: {e}")))));
-    }
+    // What is around the processor is the same for all.
+    let devices = move |ram: &Arc<Ram>, kick: &Arc<Kick>| {
+        let mut all: Vec<Box<dyn Device>> = vec![];
+        for d in disks {
+            let (path, access) = match d.rsplit_once(',') { Some((p, "ro")) => (p, Access::Read), Some((p, "temporary")) => (p, Access::Temporary), _ => (&d[..], Access::Write) };
+            all.push(Box::new(Block::new(path.as_ref(), access, ram.clone(), kick.clone()).unwrap_or_else(|e| fail(&format!("{path}: {e}")))));
+        }
+        all.push(Box::new(Entropy::new().unwrap_or_else(|e| fail(&format!("/dev/urandom: {e}")))));
+        if net || !doors.is_empty() {
+            let n = Nat::new(kick.clone(), doors).unwrap_or_else(|e| fail(&format!("no network: {e}")));
+            #[cfg(target_arch = "aarch64")]
+            if let Some(p) = publish { crate::docker::publish(p.into(), n.doors()) }
+            all.push(Box::new(Net::new(n)));
+        }
+        for s in shares {
+            let (tag, dir) = s.split_once('=').unwrap_or_else(|| fail(&format!("--share {s}: say NAME=DIRECTORY")));
+            all.push(Box::new(Share::new(dir.as_ref(), tag).unwrap_or_else(|e| fail(&format!("{dir}: {e}")))));
+        }
+        all
+    };
+    let end = if arm::boot::is_kernel(&kernel) { arm64(&kernel, o, devices) } else { x86(&kernel, o, devices) };
+    sphyrna_machine::terminal::restore();
+    std::process::exit(match end { End::Off => 0, End::Reset => 3 })
+}
+
+struct Options { interpret: bool, processors: usize, memory: u64, append: String, initrd: Option<File> }
+
+/// A kernel for x86-64, translated.
+#[cfg(target_arch = "aarch64")]
+fn x86(kernel: &File, mut o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
+    use sphyrna_machine::pc::{boot, Machine};
+    use sphyrna_x86::sys::{Sys, Table};
+    use sphyrna_x86::Cpu;
+    if o.processors > 1 { fail("an x86-64 machine has one processor only") }
+    let mut m = Machine::new(o.memory).unwrap_or_else(|e| fail(&format!("cannot make the machine: {e}")));
+    for d in devices(&m.ram, &m.kick) { m.add(d) }
     m.describe();
     // Without fixed ACPI hardware Linux prefers UEFI or the BIOS for a reset, which are not here.
-    if !append.split(' ').any(|w| w.starts_with("reboot=")) { append.push_str(" reboot=a") }
-    let start = boot::linux(&m.ram, &kernel, initrd.as_ref(), &append).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
+    if !o.append.split(' ').any(|w| w.starts_with("reboot=")) { o.append.push_str(" reboot=a") }
+    let start = boot::linux(&m.ram, kernel, o.initrd.as_ref(), &o.append).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
     let (ram, kick) = (m.ram.clone(), m.kick.clone());
 
     let mut s = Sys::new(ram, Box::new(m), start.cr3);
@@ -71,9 +96,38 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
     c.gpr[6] = start.rsi;
     let (c, pending) = sphyrna_jit::full::flag(Box::leak(Box::new(c)));
     kick.attach(pending);
-    let end = sphyrna_jit::full::run(c, pending, interpret);
-    sphyrna_machine::terminal::restore();
-    std::process::exit(match end { End::Off => 0, End::Reset => 3 })
+    sphyrna_jit::full::run(c, pending, o.interpret)
+}
+#[cfg(not(target_arch = "aarch64"))]
+fn x86(_: &File, _: Options, _: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
+    fail("this is not a kernel for arm64, and others need an arm64 computer")
+}
+
+/// A kernel for arm64: by KVM alone on an arm64 computer, translated inside of a KVM machine on x86-64.
+fn arm64(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
+    use sphyrna_arm::{Cpu, Sys};
+    if o.processors > 1 { fail("a translated machine has one processor only") }
+    let mut m = arm::Machine::new(o.memory).unwrap_or_else(|e| fail(&format!("cannot make the machine: {e}")));
+    for d in devices(&m.ram, &m.kick) { m.add(d) }
+    let start = arm::boot::linux(&m.ram, kernel, o.initrd.as_ref(), |i| m.describe(&o.append, i)).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
+    let (ram, kick) = (m.ram.clone(), m.kick.clone());
+    let make = || {
+        let mut c = Cpu::new(Sys::new(ram.clone(), Box::new(m)));
+        c.pc = start.pc;
+        c.x[0] = start.x0;
+        c
+    };
+    #[cfg(target_arch = "x86_64")]
+    if !o.interpret {
+        let broken = |e: std::io::Error| -> ! { fail(&format!("KVM: {e} (--interp does without it, slowly)")) };
+        let mut p = sphyrna_kvm::x86::Processor::new(&ram, make).unwrap_or_else(|e| broken(e));
+        kick.attach(p.pending());
+        return p.run().unwrap_or_else(|e| broken(e))
+    }
+    let mut c = make();
+    static PENDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    kick.attach(&PENDING);
+    sphyrna_arm::run(&mut c, &PENDING)
 }
 
 fn open(p: OsString) -> File { File::open(&p).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display()))) }

@@ -8,11 +8,16 @@ description.workspace = true
 repository.workspace = true
 
 [dependencies]
-sphyrna-x86.workspace = true
+sphyrna-arm.workspace = true
+sphyrna-kvm.workspace = true
 sphyrna-mem.workspace = true
 sphyrna-machine.workspace = true
-sphyrna-linux.workspace = true
 libc.workspace = true
+
+# For programs and machines of x86-64.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+sphyrna-x86.workspace = true
+sphyrna-linux.workspace = true
 sphyrna-jit.workspace = true
 sphyrna-thunk.workspace = true
 serde_json.workspace = true
