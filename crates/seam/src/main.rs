@@ -1,3 +1,5 @@
+mod boot;
+
 use seam_jit::Exit;
 use seam_linux::Flow;
 use seam_x86::{Cpu, Trap};
@@ -6,22 +8,20 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 static INTERP: AtomicBool = AtomicBool::new(false);
 
-const USAGE: &str = "usage: seam [--interp] [--ordered] [--cpu v1|v2|v3] [--native LIST] [--sysroot DIR] [--argv0 NAME] [--] PROGRAM [ARGUMENTS]";
+const USAGE: &str = "usage: seam [--interp] [--ordered] [--cpu v1|v2|v3] [--native LIST] [--sysroot DIR] [--argv0 NAME] [--] PROGRAM [ARGUMENTS]\n       seam boot --help";
 
 fn main() {
     // Rust ignores it, and the guest would inherit that.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|a| a == "boot").is_some() { boot::main(args) }
     let (mut interp, mut ordered, mut sysroot, mut argv0, mut program, mut native) = (false, false, None::<PathBuf>, None, None, None::<String>);
     let mut level = 3;
     while let Some(a) = args.next() {
         match a.to_str() {
             Some("--interp") => { interp = true; INTERP.store(true, Relaxed) }
             Some("--ordered") => ordered = true,
-            Some("--cpu") => level = match args.next().as_ref().and_then(|s| s.to_str()) {
-                Some("v1") => 1, Some("v2") => 2, Some("v3") => 3,
-                _ => fail("--cpu needs v1, v2 or v3: the level of x86-64 that programs find"),
-            },
+            Some("--cpu") => level = cpu_level(args.next().as_ref().and_then(|s| s.to_str())),
             Some("--native") => native = args.next().and_then(|s| s.into_string().ok()),
             Some("--sysroot") => sysroot = args.next().map(Into::into),
             Some("--argv0") => argv0 = args.next(),
@@ -59,6 +59,10 @@ fn main() {
     // The main thread ended alone; the others go on.
     seam_linux::thread_ended(0);
     unsafe { libc::syscall(libc::SYS_exit, 0) };
+}
+
+fn cpu_level(s: Option<&str>) -> u8 {
+    match s { Some("v1") => 1, Some("v2") => 2, Some("v3") => 3, _ => fail("--cpu needs v1, v2 or v3: the level of x86-64 that programs find") }
 }
 
 fn fail(m: &str) -> ! {

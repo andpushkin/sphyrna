@@ -6,6 +6,7 @@
 //! date gets a jump to a fresh translation as its first instruction.
 mod block;
 mod cache;
+pub mod full;
 mod int;
 mod sse;
 

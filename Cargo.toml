@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 seam-mem = { path = "crates/seam-mem" }
+seam-machine = { path = "crates/seam-machine" }
 seam-x86 = { path = "crates/seam-x86" }
 seam-a64 = { path = "crates/seam-a64" }
 seam-jit = { path = "crates/seam-jit" }

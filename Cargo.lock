@@ -30,6 +30,8 @@ dependencies = [
  "libc",
  "seam-jit",
  "seam-linux",
+ "seam-machine",
+ "seam-mem",
  "seam-thunk",
  "seam-x86",
 ]
@@ -52,6 +54,7 @@ dependencies = [
  "iced-x86",
  "libc",
  "seam-a64",
+ "seam-mem",
  "seam-thunk",
  "seam-x86",
 ]
@@ -62,6 +65,14 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "seam-x86",
+]
+
+[[package]]
+name = "seam-machine"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "seam-mem",
 ]
 
 [[package]]

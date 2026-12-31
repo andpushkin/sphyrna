@@ -6,6 +6,8 @@ publish.workspace = true
 
 [dependencies]
 seam-x86.workspace = true
+seam-mem.workspace = true
+seam-machine.workspace = true
 seam-linux.workspace = true
 libc.workspace = true
 seam-jit.workspace = true

@@ -5,6 +5,7 @@ use crate::interp::{address, reg, set_reg, string_kind, string_one};
 use crate::{Cpu, Trap};
 use iced_x86::{Instruction, InstructionInfoOptions, MemorySize, Mnemonic, OpAccess, OpKind, Register};
 use seam_mem::clock;
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 type Done = Result<(), Fault>;
 
@@ -349,10 +350,20 @@ fn probe(c: &mut Cpu, i: &Instruction) -> Done {
         }
         _ => {}
     }
+    // Most have one operand in memory. Whether it is written is the same each time.
+    let simple = i.stack_pointer_increment() == 0 && i.mnemonic() != Leave && !i.memory_index().is_vector_register();
+    let size = i.memory_size().size();
+    let known = &ACCESS[i.code() as usize];
+    if simple && size != 0 {
+        let k = known.load(Relaxed);
+        if k != 0 { let a = address(c, i); return c.machine().probe(a, size, k == 2) }
+    }
+    let mut writes = false;
     let mut f = c.machine().info.take().expect("used one at a time");
     let mut r = Ok(());
     for m in f.info_options(i, InstructionInfoOptions::NO_REGISTER_USAGE).used_memory() {
         let write = match m.access() { OpAccess::Read | OpAccess::CondRead => false, OpAccess::None | OpAccess::NoMemAccess => continue, _ => true };
+        writes |= write;
         let size = match m.memory_size() {
             MemorySize::Xsave | MemorySize::Xsave64 => crate::XSAVE_SIZE as usize,
             m => match m.size() { 0 => { if m != MemorySize::Unknown { eprintln!("seam: size of {m:?} is not known") } 1 } n => n },
@@ -376,8 +387,12 @@ fn probe(c: &mut Cpu, i: &Instruction) -> Done {
         if r.is_err() { break }
     }
     c.machine().info = Some(f);
+    if simple { known.store(1 + writes as u8, Relaxed) }
     r
 }
+/// 1: reads its operand in memory, 2: writes it, by `Code`.
+const CODES: usize = 8192;
+static ACCESS: [AtomicU8; CODES] = [const { AtomicU8::new(0) }; CODES];
 
 /// String instructions, which may stop in the middle, after any element.
 fn string(c: &mut Cpu, i: &Instruction) -> Option<Done> {
