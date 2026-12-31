@@ -43,12 +43,12 @@ impl Queue {
         // No longer than a ring can be, whatever the guest wrote.
         for _ in 0..1024 {
             if n >= size { break }
-            let d = table + 16 * n as u64;
-            let (at, len, flags) = (ram.read::<u64>(d), ram.read::<u32>(d + 8), ram.read::<u16>(d + 12));
+            let d = |k: u64| table.wrapping_add(16 * n as u64 + k);
+            let (at, len, flags) = (ram.read::<u64>(d(0)), ram.read::<u32>(d(8)), ram.read::<u16>(d(12)));
             if flags & 4 != 0 { (table, size, n) = (at, len / 16, 0); continue }
             if flags & 2 != 0 { r.output.push((at, len)) } else { r.input.push((at, len)) }
             if flags & 1 == 0 { break }
-            n = ram.read::<u16>(d + 14) as u32;
+            n = ram.read::<u16>(d(14)) as u32;
         }
         Some(r)
     }
