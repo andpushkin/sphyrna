@@ -40,32 +40,6 @@ cargo install --git https://github.com/andpushkin/sphyrna sphyrna
 
 ## Speed
 
-On a Galaxy S20 FE, compared with the same program built for arm64:
-
-| | speed |
-|---|---|
-| glmark2, OpenGL ES on the phone's GPU | 99 % |
-| Chocolate Doom, `-timedemo` | 81 % |
-| 7-Zip, one thread / four threads | 67 % / 57 % |
-
-Eight small loops, built for three levels of x86-64 ([details](docs/STATUS.md#compared-with-box64-and-qemu)):
-
-| | sphyrna | box64 | QEMU |
-|---|---|---|---|
-| x86-64-v1 (SSE2) | 52 % | 50 % | 10 % |
-| x86-64-v2 (SSE4.2) | 55 % | 53 % | 10 % |
-| x86-64-v3 (AVX2) | 61 % | 57 % | 11 % |
-
-A whole machine, first boot of the Ubuntu cloud image, one processor
-([details](docs/STATUS.md#a-whole-machine)):
-
-| | sphyrna | QEMU (TCG) |
-|---|---|---|
-| to the login prompt | 51–58 s | 246–251 s |
-| Python loop | 1.8 s | 8.9 s |
-| start 300 programs | 0.9 s | 7.0 s |
-| `docker run alpine true` | 1.6 s | 9.0 s |
-
 An arm64 machine on an x86-64 computer (Core Ultra 7 155H), Ubuntu 24.04 for arm64 with nothing but a shell
 ([details](docs/STATUS.md#an-arm64-machine-on-x86-64)):
 
@@ -151,6 +125,7 @@ cargo run --release -- 7    # the number of the CPU to measure; arm64 Linux with
 cargo test --release --workspace
 cargo build --release && tests/programs.sh    # on arm64; needs gcc-x86-64-linux-gnu
 tests/machine/run.py arm64                    # boots Ubuntu and tests the whole machine; x86-64 on arm64
+tests/docker.sh cargo test --release --workspace    # the first two in a container that has all they need, as in CI
 proofs/verify.sh                              # on x86-64; needs Anneal, which takes 4 GB
 ```
 
