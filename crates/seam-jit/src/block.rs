@@ -417,8 +417,15 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
         sites.push(Site { at: t.a.here() as u32, pc: m.pc, flags: m.flags, dirt: m.dirt });
         t.a.b_to(m.back);
     }
+    // If this block is dropped, its start goes here, and from then on straight to what replaced it.
     let again = t.a.here();
-    t.leave(pc, 0);
+    if t.machine {
+        let f = t.a.adr(1);
+        t.a.fix_to(f, 0);
+        t.a.imm(2, 0);
+        t.guest(0, pc);
+        t.b_abs(t.stubs.exit)
+    } else { t.leave(pc, 0) }
     (t.a.code, Block { pc, len: 0, again, pages, exits, places, atomics, dirt: t.dirt, decoded: t.decoded, interpreted: t.interpreted, sites })
 }
 

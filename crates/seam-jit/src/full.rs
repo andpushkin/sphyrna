@@ -339,6 +339,10 @@ fn runtime(a: &mut Asm, s: &mut Stubs) {
     a.fix(bad);
     a.b_to(s.leave);
 
+    // To x0 in a program, by the table.
+    s.look = a.here();
+    lookup_in(a, false, s.exit, 0, true);
+
     // A return to an address (x0) that no call expected. x3: whether the code is that of a program.
     s.ret_miss = a.here();
     a.mem_i(true, 3, RETURNS, CPU, jit(SHADOW_TOP) as i64);
@@ -430,7 +434,7 @@ pub fn run(c: &mut Cpu, pending: &AtomicU64, interpret: bool) -> End {
                     let space = c.machine().space();
                     let rip = c.rip;
                     c.machine().tables.lut[seam_x86::sys::lut_slot(rip)] = [rip ^ space << 52, host];
-                    if c.jit[WHY] > 4096 && fixed { k.code.link(c.jit[WHY], c.jit[COND], host) }
+                    if c.jit[WHY] > 4096 { if fixed { k.code.link(c.jit[WHY], c.jit[COND], host) } else { k.code.look(c.jit[WHY]) } }
                     c.jit[PLACE] = c.rip & !4095 | space;
                     c.jit[WHY] = 0;
                     enter(c, host);

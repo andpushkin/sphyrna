@@ -20,7 +20,7 @@ pub struct Memory {
     pub links: usize,
 }
 #[derive(Clone, Copy, Default)]
-pub struct Stubs { pub enter_step: usize, pub exit: usize, pub step: usize, pub ret_miss: usize, pub leave: usize, pub miss: usize }
+pub struct Stubs { pub enter_step: usize, pub exit: usize, pub step: usize, pub ret_miss: usize, pub leave: usize, pub miss: usize, pub look: usize }
 // SAFETY: the pointer is to its own mapping, used by one owner.
 unsafe impl Send for Memory {}
 
@@ -136,6 +136,16 @@ impl Memory {
     pub fn read(&self, at: usize) -> u32 { unsafe { self.rw.add(at).read() } }
 
     /// Let the jump at `site` go to `host` directly.
+    /// The target of the jump at `site` is not always the same code: look for it each time without leaving.
+    pub fn look(&mut self, site: u64) {
+        let site = ((site - self.rx) / 4) as usize;
+        let to = |at: usize, w: u32| (at as i64 + ((w << 6) as i32 >> 6) as i64) as usize;
+        let start = to(site, self.read(site));
+        for at in start..start + 12 {
+            let w = self.read(at);
+            if w >> 26 == 5 && to(at, w) == self.stubs.exit { return self.patch(at, 0x1400_0000 | (self.stubs.look as i64 - at as i64) as u32 & 0x03ff_ffff) }
+        }
+    }
     pub fn link(&mut self, site: u64, cond: u64, host: u64) {
         self.links += 1;
         let at = ((site - self.rx) / 4) as usize;
