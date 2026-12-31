@@ -2,10 +2,12 @@
 mod block;
 mod entropy;
 mod net;
+mod share;
 
 pub use block::{Access, Block};
 pub use entropy::Entropy;
 pub use net::Net;
+pub use share::Share;
 
 use seam_mem::Ram;
 use std::sync::atomic::{fence, Ordering::SeqCst};
@@ -157,6 +159,8 @@ impl Window {
             0x44 => q.is_some_and(|q| q.ready) as u32,
             0x60 => self.interrupt,
             0x70 => self.status,
+            // Shared memory: there is none, which is a length of -1.
+            0xb0..=0xbf => u32::MAX,
             _ => 0,
         }) as u64
     }

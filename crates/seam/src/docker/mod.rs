@@ -140,10 +140,14 @@ impl Machine {
         if !self.running() {
             let log = need(File::create(self.at("console.log")), "console.log");
             let forward = |name: &str, port: &str| { let mut s = self.at(name).into_os_string(); s.push(port); s };
+            // The same directory at the same place, so that `-v` means the same.
+            let share = std::env::var("SEAM_SHARE").or(std::env::var("HOME")).ok().filter(|d| d.starts_with('/') && d.len() > 1 && !d.contains([' ', ':', '"']));
+            let mount = share.as_ref().map_or(String::new(), |d| format!(" systemd.mount-extra=share:{d}:virtiofs:nofail,x-systemd.before=docker.service"));
             let mut c = self.boot();
+            if let Some(d) = &share { c.arg("--share").arg(format!("share={d}")); }
             c.arg("--kernel").arg(self.at("vmlinuz")).arg("--lock").arg(self.at("running"))
                 .args(["--memory", &std::env::var("SEAM_MEMORY").unwrap_or("2048".into())])
-                .args(["--append", "console=ttyS0 root=/dev/vda rw mitigations=off net.ifnames=0"])
+                .args(["--append", &format!("console=ttyS0 root=/dev/vda rw mitigations=off net.ifnames=0{mount}")])
                 .arg("--disk").arg(self.at("disk.raw"))
                 .arg("--forward").arg(forward("docker.sock", "=2375")).arg("--forward").arg(forward("off.sock", "=9"))
                 .arg("--publish").arg(self.at("docker.sock"));

@@ -19,7 +19,7 @@ seam-linux = { path = "crates/seam-linux" }
 iced-x86 = { version = "1", default-features = false, features = ["std", "decoder", "instr_info", "intel", "encoder", "op_code_info"] }
 libc = "0.2"
 serde_json = "1"
-rustix = { version = "1", features = ["event", "net"] }
+rustix = { version = "1", features = ["event", "fs", "net", "process"] }
 
 [profile.release]
 debug = 1

@@ -1,7 +1,7 @@
 //! `seam boot`: a whole machine that runs a kernel.
 use crate::fail;
 use seam_machine::net::{Door, Nat};
-use seam_machine::virtio::{Access, Block, Entropy, Net};
+use seam_machine::virtio::{Access, Block, Entropy, Net, Share};
 use seam_machine::pc::{boot, Machine};
 use seam_mem::End;
 use seam_x86::sys::{Sys, Table};
@@ -9,12 +9,13 @@ use seam_x86::Cpu;
 use std::ffi::OsString;
 use std::fs::File;
 
-const USAGE: &str = "usage: seam boot --kernel FILE [--initrd FILE] [--append TEXT] [--memory MIB] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]... [--publish DOCKERSOCKET]\nCtrl-A x stops the machine.";
+const USAGE: &str = "usage: seam boot --kernel FILE [--initrd FILE] [--append TEXT] [--memory MIB] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]... [--publish DOCKERSOCKET]\n                 [--share NAME=DIRECTORY]...\nCtrl-A x stops the machine.";
 
 pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
     let mut interpret = false;
     let (mut kernel, mut initrd, mut append, mut memory) = (None, None, String::from("console=ttyS0"), 2048u64);
     let mut disks = vec![];
+    let mut shares = vec![];
     let (mut net, mut doors, mut publish) = (false, vec![], None);
     while let Some(a) = args.next() {
         let a = a.to_string_lossy().into_owned();
@@ -33,6 +34,7 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
             }
             "--net" => net = true,
             "--forward" => doors.push(door(&value().to_string_lossy())),
+            "--share" => shares.push(value().to_string_lossy().into_owned()),
             "--publish" => publish = Some(value()),
             "--interp" => interpret = true,
             "--cpu" => seam_x86::limit(crate::cpu_level(value().to_str())),
@@ -51,6 +53,10 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
         let n = Nat::new(m.kick.clone(), doors).unwrap_or_else(|e| fail(&format!("no network: {e}")));
         if let Some(p) = publish { crate::docker::publish(p.into(), n.doors()) }
         m.add(Box::new(Net::new(n)));
+    }
+    for s in shares {
+        let (tag, dir) = s.split_once('=').unwrap_or_else(|| fail(&format!("--share {s}: say NAME=DIRECTORY")));
+        m.add(Box::new(Share::new(dir.as_ref(), tag).unwrap_or_else(|e| fail(&format!("{dir}: {e}")))));
     }
     m.describe();
     // Without fixed ACPI hardware Linux prefers UEFI or the BIOS for a reset, which are not here.
