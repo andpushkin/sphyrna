@@ -74,7 +74,7 @@ pub struct Block {
 /// A place where the TLB may not know the address. If the page is not there, this is how the guest's state
 /// at the instruction is put together.
 pub struct Site { pub at: u32, pub pc: u64, pub flags: Option<Flags>, pub dirt: Dirt }
-struct Miss { check: Fix, back: usize, address: R, what: u16, pc: u64, flags: Option<Flags>, dirt: Dirt }
+pub struct Miss { check: Fix, back: usize, address: R, what: u16, pc: u64, flags: Option<Flags>, dirt: Dirt }
 
 /// Where the guest's SF, ZF, CF and OF are.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -193,7 +193,7 @@ pub struct Tr {
     page: u64,
     /// The instruction that is being translated.
     now: u64,
-    misses: Vec<Miss>,
+    pub misses: Vec<Miss>,
 }
 
 /// Flags that an instruction certainly overwrites.
@@ -780,7 +780,11 @@ impl Tr {
             _ => {
                 if i.flow_control() != seam_x86::iced_x86::FlowControl::Next { self.high_wash(0xffff); self.save_flags(FLAGS); return self.leave(i.ip(), 1) }
                 let short = i.memory_base().is_gpr32() || i.memory_index().is_gpr32();
-                if short || !(self.integer(i) || self.vector(i)) { self.interpret(i) }
+                if short { return self.interpret(i) }
+                let here = self.a.here();
+                if self.integer(i) { return }
+                assert_eq!(here, self.a.here(), "half a translation of {i}");
+                if !self.vector(i) { self.interpret(i) }
             }
         }
     }

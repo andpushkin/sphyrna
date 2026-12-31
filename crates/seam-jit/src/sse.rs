@@ -138,11 +138,12 @@ impl Tr {
         if matches!(i.code(), Code::Movsd_m32_m32 | Code::Cmpsd_m32_m32) || i.memory_index().is_vector_register() { return false }
         let m = base(i.mnemonic());
         let before = (self.a.here(), self.high.clone(), self.flags, self.saved);
-        let notes = self.dirt.len();
+        let (notes, misses) = (self.dirt.len(), self.misses.len());
         if if is_vex(i) { self.vex(i, m) } else { self.plain(i, m) || self.binary(i, m, false) } { return true }
         // Something may have been loaded already.
         self.a.code.truncate(before.0);
         self.dirt.truncate(notes);
+        self.misses.truncate(misses);
         (_, self.high, self.flags, self.saved) = before;
         false
     }
