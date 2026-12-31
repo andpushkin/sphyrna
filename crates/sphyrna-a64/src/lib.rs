@@ -388,6 +388,28 @@ mod tests {
         assert_eq!(want.len(), a.code.len());
     }
 
+    /// The value of N:immr:imms, bit by bit: in each element, ones from bit 0, turned right.
+    fn value(e: u32) -> Option<u64> {
+        let (n, turn, s) = (e >> 12, e >> 6 & 63, e & 63);
+        let size = if n == 1 { 64 } else { [32, 16, 8, 4, 2].into_iter().find(|size| s & size == 0)? };
+        let (turn, ones) = (turn % size, s % size + 1);
+        if ones == size { return None }
+        Some((0..64).filter(|bit| (bit + turn) % size < ones).fold(0, |v, bit| v | 1 << bit))
+    }
+
+    /// All values that a logical immediate can have are found, and no others.
+    #[test]
+    fn logical_immediates() {
+        let all: std::collections::BTreeSet<u64> = (0..1 << 13).filter_map(value).collect();
+        assert_eq!(all.len(), 5334);
+        let twice = |v: u64| v & 0xffff_ffff | v << 32;
+        assert_eq!(all.iter().filter(|v| twice(**v) == **v).count(), 1302);
+        for v in all.iter().flat_map(|v| (0..64).map(move |k| v ^ 1 << k).chain([*v])) {
+            assert_eq!(bitmask(v, true).and_then(value), all.get(&v).copied(), "{v:#x}");
+            assert_eq!(bitmask(v, false).and_then(value), all.get(&twice(v)).copied(), "{v:#x}");
+        }
+    }
+
     /// Every constant is built right, by running a small model of the instructions.
     #[test]
     fn constants() {
