@@ -9,16 +9,23 @@ pub const SIZE: usize = 128 << 20;
 
 thread_local! { static RETRY: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
 
-pub struct Cache {
+/// Memory for translated code, and the pieces around all blocks.
+pub struct Memory {
     // The same memory twice: written through one address, run through the other.
     rw: *mut u32,
-    rx: u64,
+    pub rx: u64,
     /// In instructions, as are all positions here.
-    used: usize,
-    enter_step: usize,
-    pub(crate) exit: usize,
-    pub(crate) step: usize,
-    pub(crate) ret_miss: usize,
+    pub used: usize,
+    pub stubs: Stubs,
+    pub links: usize,
+}
+#[derive(Clone, Copy, Default)]
+pub struct Stubs { pub enter_step: usize, pub exit: usize, pub step: usize, pub ret_miss: usize, pub leave: usize, pub miss: usize }
+// SAFETY: the pointer is to its own mapping, used by one owner.
+unsafe impl Send for Memory {}
+
+pub struct Cache {
+    pub code: Memory,
     live: HashMap<u64, usize>,
     by_place: BTreeMap<usize, Block>,
     /// Guest pages with translated code, and the blocks there.
@@ -28,15 +35,12 @@ pub struct Cache {
     writable: Vec<(u64, u64)>,
     /// Pages there that are write-protected for now.
     guarded: HashSet<u64>,
-    links: usize,
     /// Where native functions take the place of the guest's.
     pub patches: HashMap<u64, Patch>,
 }
 
 /// What an address stands for.
 pub enum Special { No, Native, Return, Resolver(Patch) }
-// SAFETY: the pointers are to the cache's own mapping, used under its lock.
-unsafe impl Send for Cache {}
 
 /// The bytes at `pc` that can be read, up to 15.
 pub fn decode(pc: u64) -> Instruction {
@@ -61,7 +65,7 @@ fn is_code(pc: u64) -> bool {
     unsafe { libc::dladdr(pc as _, &mut i) != 0 }
 }
 
-impl Cache {
+impl Memory {
     pub fn new() -> Self {
         let (rw, rx) = unsafe {
             let fd = libc::memfd_create(c"seam-code".as_ptr(), libc::MFD_CLOEXEC);
@@ -72,15 +76,9 @@ impl Cache {
             libc::close(fd);
             r
         };
-        let mut c = Cache { rw: rw as _, rx: rx as u64, used: 0, enter_step: 0, exit: 0, step: 0, ret_miss: 0, live: HashMap::new(),
-            by_place: BTreeMap::new(), pages: BTreeMap::new(), readable: HashSet::new(), writable: Vec::new(), guarded: HashSet::new(), links: 0, patches: HashMap::new() };
         RX.store(rx as u64, Relaxed);
-        let mut a = Asm::default();
-        runtime(&mut a, &mut c);
-        c.write(&a.code);
-        c
+        Memory { rw: rw as _, rx: rx as u64, used: 0, stubs: Stubs::default(), links: 0 }
     }
-
     /// A copy of the code in memory of its own, for a new process.
     pub fn copy(&self) -> i32 {
         unsafe {
@@ -106,14 +104,10 @@ impl Cache {
         self.sync(0, self.used);
     }
 
-    /// Interpret one instruction in a way that a fault can leave.
-    pub fn enter_step(&self) -> extern "C" fn(&mut Cpu, &Instruction) { unsafe { std::mem::transmute(self.addr(self.enter_step)) } }
-    pub fn rx_exit(&self) -> u64 { self.addr(self.exit) }
-
     pub fn enter(&self) -> extern "C" fn(&mut Cpu, u64) { unsafe { std::mem::transmute(self.rx) } }
-    fn addr(&self, at: usize) -> u64 { self.rx + at as u64 * 4 }
+    pub fn addr(&self, at: usize) -> u64 { self.rx + at as u64 * 4 }
 
-    fn write(&mut self, code: &[u32]) -> usize {
+    pub fn write(&mut self, code: &[u32]) -> usize {
         let at = self.used;
         assert!(at + code.len() <= SIZE / 4, "the code cache is full");
         unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), self.rw.add(at), code.len()) }
@@ -135,11 +129,40 @@ impl Cache {
             asm!("dsb ish", "isb");
         }
     }
-    fn patch(&self, at: usize, v: u32) {
+    pub fn patch(&self, at: usize, v: u32) {
         unsafe { (*(self.rw.add(at) as *const std::sync::atomic::AtomicU32)).store(v, std::sync::atomic::Ordering::Release) }
         self.sync(at, 1);
     }
-    fn read(&self, at: usize) -> u32 { unsafe { self.rw.add(at).read() } }
+    pub fn read(&self, at: usize) -> u32 { unsafe { self.rw.add(at).read() } }
+
+    /// Let the jump at `site` go to `host` directly.
+    pub fn link(&mut self, site: u64, cond: u64, host: u64) {
+        self.links += 1;
+        let at = ((site - self.rx) / 4) as usize;
+        let d = (host as i64 - site as i64) / 4;
+        self.patch(at, self.read(at) & 0xfc00_0000 | d as u32 & 0x03ff_ffff);
+        if cond != 0 {
+            let d = (host as i64 - cond as i64) / 4;
+            if d.abs() < 1 << 18 {
+                let at = ((cond - self.rx) / 4) as usize;
+                self.patch(at, self.read(at) & !(0x7ffff << 5) | (d as u32 & 0x7ffff) << 5);
+            }
+        }
+    }
+}
+
+impl Cache {
+    pub fn new() -> Self {
+        let mut code = Memory::new();
+        let mut a = Asm::default();
+        runtime(&mut a, &mut code);
+        code.write(&a.code);
+        Cache { code, live: HashMap::new(), by_place: BTreeMap::new(), pages: BTreeMap::new(), readable: HashSet::new(), writable: Vec::new(),
+            guarded: HashSet::new(), patches: HashMap::new() }
+    }
+    /// Interpret one instruction in a way that a fault can leave.
+    pub fn enter_step(&self) -> extern "C" fn(&mut Cpu, &Instruction) { unsafe { std::mem::transmute(self.code.addr(self.code.stubs.enter_step)) } }
+    pub fn rx_exit(&self) -> u64 { self.code.addr(self.code.stubs.exit) }
 
     /// Can code be decoded there without a fault?
     pub fn can_read(&mut self, pc: u64) -> bool {
@@ -196,32 +219,17 @@ impl Cache {
     }
 
     pub fn find(&mut self, pc: u64, ordered: bool) -> u64 {
-        if let Some(at) = self.live.get(&pc) { return self.addr(*at) }
-        let (code, mut b) = block::translate(self, self.used, pc, ordered);
-        let at = self.write(&code);
+        if let Some(at) = self.live.get(&pc) { return self.code.addr(*at) }
+        let (code, mut b) = { let at = self.code.used; block::translate(self, at, pc, ordered) };
+        let at = self.code.write(&code);
         b.len = code.len();
         self.live.insert(pc, at);
         for p in &b.pages { self.pages.entry(*p).or_default().push(at) }
         for (site, cond, to) in std::mem::take(&mut b.exits) {
-            if let Some(t) = self.live.get(&to) { self.link(self.addr(at + site), cond.map_or(0, |c| self.addr(at + c)), self.addr(*t)) }
+            if let Some(t) = self.live.get(&to) { self.code.link(self.code.addr(at + site), cond.map_or(0, |c| self.code.addr(at + c)), self.code.addr(*t)) }
         }
         self.by_place.insert(at, b);
-        self.addr(at)
-    }
-
-    /// Let the jump at `site` go to `host` directly.
-    pub fn link(&mut self, site: u64, cond: u64, host: u64) {
-        self.links += 1;
-        let at = ((site - self.rx) / 4) as usize;
-        let d = (host as i64 - site as i64) / 4;
-        self.patch(at, self.read(at) & 0xfc00_0000 | d as u32 & 0x03ff_ffff);
-        if cond != 0 {
-            let d = (host as i64 - cond as i64) / 4;
-            if d.abs() < 1 << 18 {
-                let at = ((cond - self.rx) / 4) as usize;
-                self.patch(at, self.read(at) & !(0x7ffff << 5) | (d as u32 & 0x7ffff) << 5);
-            }
-        }
+        self.code.addr(at)
     }
 
     pub fn invalidate(&mut self, from: u64, len: u64) {
@@ -234,7 +242,7 @@ impl Cache {
                 if self.live.get(&b.pc) == Some(&at) {
                     let d = b.again as i64;
                     self.live.remove(&b.pc);
-                    self.patch(at, 0x1400_0000 | d as u32 & 0x03ff_ffff);
+                    self.code.patch(at, 0x1400_0000 | d as u32 & 0x03ff_ffff);
                 }
             }
         }
@@ -243,34 +251,34 @@ impl Cache {
     /// The access at host address `pc` was not aligned, which `ldapr` and `stlr` do not allow.
     /// Change it to a plain one with a fence, for good. Gives the address to go on at.
     pub fn fence_unaligned(&mut self, pc: u64) -> Option<u64> {
-        let at = ((pc - self.rx) / 4) as usize;
-        let w = self.read(at);
+        let at = ((pc - self.code.rx) / 4) as usize;
+        let w = self.code.read(at);
         let (size, regs) = (w >> 30, w & 0x3ff);
         if w & 0x3fff_fc00 == 0x38bf_c000 {
-            self.patch(at + 1, 0xd503_39bf);
-            self.patch(at, 0x3940_0000 | size << 30 | regs);
+            self.code.patch(at + 1, 0xd503_39bf);
+            self.code.patch(at, 0x3940_0000 | size << 30 | regs);
             Some(pc)
         } else if w & 0x3fff_fc00 == 0x089f_fc00 {
-            self.patch(at - 1, 0xd503_3bbf);
+            self.code.patch(at - 1, 0xd503_3bbf);
             // Another thread can be between the two: past the old `nop`, and about to do a store that
             // no longer orders itself. This is a barrier in all of them.
             barrier_everywhere();
-            self.patch(at, 0x3900_0000 | size << 30 | regs);
+            self.code.patch(at, 0x3900_0000 | size << 30 | regs);
             Some(pc - 4)
         } else if w & 0x3fff_fc00 == 0x3940_0000 {
             // Another thread came here first and has done it.
             Some(pc)
-        } else if w & 0x3fff_fc00 == 0x3900_0000 && self.read(at - 1) == 0xd503_3bbf {
+        } else if w & 0x3fff_fc00 == 0x3900_0000 && self.code.read(at - 1) == 0xd503_3bbf {
             Some(pc - 4)
         } else {
             // No other instruction can do an atomic operation there: interpret it.
             let (start, b) = self.by_place.range(..=at).next_back()?;
-            b.atomics.iter().find(|(s, _)| *s as usize == at - start).map(|(_, to)| self.addr(start + *to as usize))
+            b.atomics.iter().find(|(s, _)| *s as usize == at - start).map(|(_, to)| self.code.addr(start + *to as usize))
         }
     }
 
     pub fn guest_pc(&self, host: u64) -> Option<u64> {
-        let at = ((host - self.rx) / 4) as usize;
+        let at = ((host - self.code.rx) / 4) as usize;
         let (start, b) = self.by_place.range(..=at).next_back()?;
         let off = (at - start) as u32;
         let k = b.places.partition_point(|(o, _)| *o <= off);
@@ -279,7 +287,7 @@ impl Cache {
 
     /// Upper halves of YMM registers that are only in registers of the host there.
     pub fn dirt(&self, host: u64) -> &[(u8, u8)] {
-        let at = ((host - self.rx) / 4) as usize;
+        let at = ((host - self.code.rx) / 4) as usize;
         let Some((start, b)) = self.by_place.range(..=at).next_back() else { return &[] };
         let k = b.dirt.partition_point(|(o, _)| *o as usize <= at - start);
         if k == 0 { &[] } else { &b.dirt[k - 1].1 }
@@ -292,7 +300,7 @@ impl Cache {
         let mut left: Vec<_> = left.into_iter().collect();
         left.sort_by_key(|x| std::cmp::Reverse(x.1));
         left.truncate(30);
-        format!("{} blocks, {guest} instructions to {}, {} jumps linked, interpreted: {left:?}", self.by_place.len(), self.used, self.links)
+        format!("{} blocks, {guest} instructions to {}, {} jumps linked, interpreted: {left:?}", self.by_place.len(), self.code.used, self.code.links)
     }
 }
 
@@ -307,7 +315,7 @@ fn barrier_everywhere() {
 }
 
 /// The code around all blocks.
-fn runtime(a: &mut Asm, c: &mut Cache) {
+fn runtime(a: &mut Asm, c: &mut Memory) {
     use block::{gpr, AF, CPU, LUT, NZCV, PF, RAS};
     use seam_a64::SP;
     let jit = |k: usize| 192 + 8 * k as i32;
@@ -334,7 +342,7 @@ fn runtime(a: &mut Asm, c: &mut Cache) {
     a.br(30);
 
     // x0: guest address to go on at, x1: why, x2: the conditional jump.
-    c.exit = a.here();
+    c.stubs.exit = a.here();
     a.mem_i(false, 3, 0, CPU, 128);
     a.pair(false, 2, 1, RAS, CPU, jit(WHY)); // RETURN is free here
     a.mem_i(false, 3, 2, CPU, jit(COND) as i64);
@@ -347,7 +355,7 @@ fn runtime(a: &mut Asm, c: &mut Cache) {
     a.ret(30);
 
     // Interpret the instruction at x0 (a pointer to it decoded), then return to x30.
-    c.step = a.here();
+    c.stubs.step = a.here();
     a.mem_i(false, 3, 30, CPU, jit(RETURN) as i64);
     a.mov(true, 1, 0);
     state(a, false);
@@ -363,7 +371,7 @@ fn runtime(a: &mut Asm, c: &mut Cache) {
     a.fix(bad);
     a.b_to(leave);
 
-    c.enter_step = a.here();
+    c.stubs.enter_step = a.here();
     begin(a);
     a.mem_i(true, 3, 2, CPU, jit(STEP) as i64);
     a.mov_sp(3, SP);
@@ -372,7 +380,7 @@ fn runtime(a: &mut Asm, c: &mut Cache) {
     a.b_to(leave);
 
     // A return to an address (x0) that no call expected.
-    c.ret_miss = a.here();
+    c.stubs.ret_miss = a.here();
     a.mem_i(true, 3, RAS, CPU, jit(SHADOW_TOP) as i64);
-    block::lookup(a, false, c.exit, 0);
+    block::lookup(a, false, c.stubs.exit, 0);
 }

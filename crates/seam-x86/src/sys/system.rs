@@ -22,8 +22,8 @@ pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] {
         }
         // The APIC timer runs in all sleep states.
         6 => r = [4, 0, 0, 0],
-        // FSGSBASE, INVPCID; it is said in a register that known leaks are absent.
-        7 if sub == 0 => { r[1] |= 1 | 1 << 10; r[3] |= 1 << 29 }
+        // FSGSBASE, TSC_ADJUST, INVPCID; it is said in a register that known leaks are absent.
+        7 if sub == 0 => { r[1] |= 1 | 1 << 1 | 1 << 10; r[3] |= 1 << 29 }
         0xb => r = match sub { 0 => [0, 1, 0x100, 0], 1 => [0, 1, 0x201, 0], _ => [0, 0, sub, 0] },
         0x15 => r = [clock::RATIO.1, clock::RATIO.0, clock::host_hz() as u32, 0],
         0x16 => { let m = (clock::hz() / 1_000_000) as u32; r = [m, m, 100, 0] }
@@ -57,7 +57,10 @@ fn read_msr(c: &mut Cpu, n: u32) -> Option<u64> {
         // None of the leaks between programs that newer processors list here.
         0x10a => 1 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 8 | 1 << 13 | 1 << 14 | 1 << 15 | 1 << 17,
         // The version of the microcode, the platform, and debugging aids: nothing there.
-        0x17 | 0x8b | 0x1d9 | 0xce | 0x140 | 0x34 | 0x3a => 0,
+        0x17 | 0x8b | 0x1d9 | 0xce | 0x140 | 0x34 => 0,
+        // Locked, with nothing turned on.
+        0x3a => 1,
+        0x3b => s.tsc_adjust,
         _ => return s.bus.get_mut().msr_read(n),
     })
 }
@@ -65,7 +68,8 @@ fn write_msr(c: &mut Cpu, n: u32, v: u64) -> Option<()> {
     match n { 0xc000_0100 => c.fs = v, 0xc000_0101 => c.gs = v, 0xc000_0102 => c.kernel_gs = v, _ => {
         let s = c.machine();
         match n {
-            0x10 => s.tsc_ahead = v.wrapping_sub(clock::now()),
+            0x10 => { let old = s.tsc_ahead; s.tsc_ahead = v.wrapping_sub(clock::now()); s.tsc_adjust = s.tsc_adjust.wrapping_add(s.tsc_ahead.wrapping_sub(old)) }
+            0x3b => { s.tsc_ahead = s.tsc_ahead.wrapping_add(v.wrapping_sub(s.tsc_adjust)); s.tsc_adjust = v }
             0x174..=0x176 => s.sysenter[n as usize - 0x174] = v,
             0x1a0 => s.misc_enable = v,
             0x277 => s.pat = v,

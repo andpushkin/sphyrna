@@ -102,7 +102,7 @@ impl Thread {
         if !self.started { c.jit[SHADOW] = top; self.started = true }
         c.jit[STEP] = step as *const () as u64;
         c.jit[WHY] = self.interpret as u64;
-        let (enter, enter_step) = { let k = cache().lock().unwrap(); (k.enter(), k.enter_step()) };
+        let (enter, enter_step) = { let k = cache().lock().unwrap(); (k.code.enter(), k.enter_step()) };
         ME.set(c);
         CURRENT.set(self);
         loop {
@@ -137,7 +137,7 @@ impl Thread {
                 let mut k = cache().lock().unwrap();
                 if !k.can_read(c.rip) { return Exit::Fault(libc::SIGSEGV, 1, c.rip) }
                 let host = k.find(c.rip, c.ordered != 0);
-                if c.jit[WHY] > 1 { k.link(c.jit[WHY], c.jit[COND], host) }
+                if c.jit[WHY] > 1 { k.code.link(c.jit[WHY], c.jit[COND], host) }
                 host
             };
             self.lookup[c.rip as usize & ((1 << LOOKUP_BITS) - 1)] = [c.rip, host];
@@ -178,9 +178,9 @@ pub fn fork() -> i32 {
     let Some(c) = CACHE.get() else { return unsafe { libc::fork() } };
     // Held across the fork, so that no other thread is in the middle of a change.
     let mut k = c.lock().unwrap();
-    let fd = k.copy();
+    let fd = k.code.copy();
     let r = seam_thunk::around_fork(|| unsafe { libc::fork() });
-    if r == 0 { k.use_copy(fd) }
+    if r == 0 { k.code.use_copy(fd) }
     unsafe { libc::close(fd) };
     r
 }

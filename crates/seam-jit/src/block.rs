@@ -285,7 +285,7 @@ pub fn translate(k: &mut Cache, base: usize, pc: u64, ordered: bool) -> (Vec<u32
     let alone = native.is_some_and(|n| !n.1);
     let (list, end) = if alone { (vec![], End::Other) } else { collect(k, pc) };
     let mut t = Tr { a: Asm::default(), base, ordered, live_in: 0, live_out: 0, flags: Flags::Saved, saved: true, high: High::default(), dirt: vec![],
-        exits: vec![], bails: vec![], atomics: vec![], step: k.step, exit: k.exit, ret_miss: k.ret_miss, decoded: vec![], interpreted: vec![] };
+        exits: vec![], bails: vec![], atomics: vec![], step: k.code.stubs.step, exit: k.code.stubs.exit, ret_miss: k.code.stubs.ret_miss, decoded: vec![], interpreted: vec![] };
     let mut places = Vec::with_capacity(list.len());
     let mut pages: Vec<u64> = Vec::new();
     match native {

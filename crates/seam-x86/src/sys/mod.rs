@@ -41,6 +41,7 @@ pub struct Sys {
     pub pat: u64, pub tsc_aux: u64, pub misc_enable: u64,
     /// What the guest's counter is ahead of `clock::now`.
     pub tsc_ahead: u64,
+    pub tsc_adjust: u64,
     pub dr: [u64; 8],
     /// ES, CS, SS, DS, FS, GS.
     pub sel: [u16; 6],
@@ -78,7 +79,7 @@ impl Sys {
             ram, bus: RefCell::new(bus), touched: Cell::new(false), tables: Tables::new(),
             cpl: 0, cr0: 0x8005_0033, cr2: 0, cr3, cr4: 0x6a0, cr8: 0,
             efer: 0xd01, star: 0, lstar: 0, cstar: 0, sfmask: 0, sysenter: [0; 3],
-            pat: 0x0007_0406_0007_0406, tsc_aux: 0, misc_enable: 1, tsc_ahead: 0,
+            pat: 0x0007_0406_0007_0406, tsc_aux: 0, misc_enable: 1, tsc_ahead: 0, tsc_adjust: 0,
             dr: [0, 0, 0, 0, 0, 0, 0xffff_0ff0, 0x400], sel: [0; 6],
             gdt: Table::default(), idt: Table::default(), ldt: Table::default(), ldt_sel: 0, tss: Table::default(), tss_sel: 0,
             shadow: false, halted: false, forget: false,
