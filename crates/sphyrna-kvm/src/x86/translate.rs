@@ -2,7 +2,9 @@
 //!
 //! Twelve general registers of the guest and thirteen of its vector registers are always in registers of the host (`PINNED`);
 //! the others are in `Cpu`, which rsp points to. rax, rcx, r11 and xmm0 to xmm2 are free within an instruction.
-//! The base of `gs` is what has to be added to the guest's addresses, so that a load is one instruction.
+//! What has to be added to the guest's addresses is the base of `gs`, so that a load is one instruction. That works on Intel's processors,
+//! which look only at the sum. AMD's refuse an address like 0xffff_0000... or 0x0000_ffff... already before they add the base (exception 13).
+//! There, code takes the number from `BIAS` as a second register: see `reach`.
 //!
 //! The guest's flags stay in the host's as long as nothing changes those, and go to `Cpu::flags` only if something may read them later.
 use super::asm::*;
@@ -17,6 +19,8 @@ use std::mem::offset_of;
 pub const HERE: usize = 16;
 /// The address space of programs, for the table of their pages.
 pub const USER_TAG: usize = 18;
+/// What is added to addresses, if `gs` cannot do it.
+pub const BIAS: usize = 20;
 /// A place for a vector register.
 pub const SPARE: i32 = jit(22);
 
@@ -102,6 +106,8 @@ pub struct Block<'a> {
     /// Vector registers whose upper half is known to be zero, and those where all but the lowest 32 bits are.
     pub clean: u32,
     pub clean_single: u32,
+    /// Whether `gs` is good for all addresses.
+    gs: bool,
     done: bool,
 }
 
@@ -127,8 +133,8 @@ impl Mode {
 
 impl<'a> Block<'a> {
     /// Translate from instruction `first` of the page. `page` gives its instructions.
-    pub fn translate(page: &'a dyn Fn(usize) -> Option<u32>, first: usize, mode: Mode, constants: &'a mut Vec<u128>) -> Out {
-        let mut b = Block { a: Asm::default(), mode, page, index: first, flags: Flags { saved: true, host: Host::No }, faults: vec![], late: vec![], constants, clean: 0, clean_single: 0, done: false };
+    pub fn translate(page: &'a dyn Fn(usize) -> Option<u32>, first: usize, mode: Mode, gs: bool, constants: &'a mut Vec<u128>) -> Out {
+        let mut b = Block { a: Asm::default(), mode, page, index: first, flags: Flags { saved: true, host: Host::No }, faults: vec![], late: vec![], constants, clean: 0, clean_single: 0, gs, done: false };
         // How far it goes, and whether the flags are needed after each instruction.
         let mut n = first;
         while n < 1024 && n - first < 128 {
@@ -290,6 +296,18 @@ impl<'a> Block<'a> {
     }
 
     // Memory of the guest, and ways out.
+
+    /// The guest's memory, for one instruction. Without `gs` this changes `free`, and rax and rcx if there is an index, but no flags.
+    pub fn reach_by(&mut self, m: Mem, free: u8) -> Mem {
+        if self.gs || !m.gs { return m }
+        let (m, free) = if m.index.is_some() { self.a.lea(true, RAX, m); (at(RAX, 0), RCX) } else { (m, free) };
+        self.a.mov(true, free, state(jit(BIAS)));
+        Mem { index: Some((free, 0)), gs: false, ..m }
+    }
+    /// The same with rax or rcx, whichever is not the base.
+    pub fn reach(&mut self, m: Mem) -> Mem { self.reach_by(m, if m.base == RCX { RAX } else { RCX }) }
+    /// The guest's memory at an address in `r`, for several instructions. Without `gs` this changes `r` and the flags.
+    fn moved(&mut self, r: u8) -> Mem { if self.gs { guest(r, 0) } else { self.a.alu(ADD, true, r, state(jit(BIAS))); at(r, 0) } }
 
     /// The next instruction may cause an exception.
     pub fn may_fault(&mut self) {
@@ -924,7 +942,8 @@ impl<'a> Block<'a> {
             self.copy(true, t, RAX);
             self.a.alu_imm(AND, true, RAX, -64);
             self.a.vex(X66, 1, false, false, 0xef, 0, 0, 0);
-            for k in 0..2 { self.may_fault(); self.a.vex(X66, 1, false, true, 0x7f, 0, 0, guest(RAX, 32 * k)) }
+            let m = self.moved(RAX);
+            for k in 0..2 { self.may_fault(); self.a.vex(X66, 1, false, true, 0x7f, 0, 0, Mem { disp: 32 * k, ..m }) }
             // The upper halves of the host's registers stay clean, or instructions without them get slow.
             self.a.raw(&[0xc5, 0xf8, 0x77]);
             return
@@ -1019,10 +1038,12 @@ impl<'a> Block<'a> {
                         let sign = (size == 1).then_some(true);
                         // The base has to last until the second is loaded.
                         if t == n && t != 31 {
+                            let m = self.reach(m);
                             self.may_fault();
                             if sign.is_some() { self.a.load_signed(4, true, RAX, m) } else { self.a.load(bytes, RAX, m) }
                             if u == n { self.load_x(u, bytes, sign, next) } else {
                                 let to = self.to(u, R11);
+                                let next = self.reach_by(next, R11);
                                 self.may_fault();
                                 if sign.is_some() { self.a.load_signed(4, true, to, next) } else { self.a.load(bytes, to, next) }
                                 self.set(u, to)
@@ -1047,11 +1068,13 @@ impl<'a> Block<'a> {
 
     fn load_x(&mut self, t: u32, bytes: usize, sign: Option<bool>, m: Mem) {
         let to = self.to(t, RAX);
+        let m = self.reach(m);
         self.may_fault();
         match sign { Some(wide) => self.a.load_signed(bytes, wide, to, m), None => self.a.load(bytes, to, m) }
         self.set(t, to)
     }
     fn store_x(&mut self, t: u32, bytes: usize, m: Mem) {
+        let m = self.reach(m);
         if t == 31 { self.may_fault(); self.a.store_imm(bytes, m, 0) } else { let r = self.get(t, R11); self.may_fault(); self.a.store(bytes, m, r) }
     }
 
@@ -1131,8 +1154,9 @@ impl<'a> Block<'a> {
                 let other = self.a.jcc(NE);
                 self.a.mov(true, RAX, state(field!(exclusive) + 8));
                 let v = self.get(t, R11);
+                let m = self.moved(RCX);
                 self.may_fault();
-                self.a.cmpxchg(bytes, guest(RCX, 0), v);
+                self.a.cmpxchg(bytes, m, v);
                 self.a.here(other);
                 self.a.setcc(NE, RAX);
                 self.a.load(1, RAX, RAX);
@@ -1143,8 +1167,9 @@ impl<'a> Block<'a> {
                 let b = self.get_sp(n, RCX);
                 self.a.mov(true, RCX, b);
                 self.unaligned(RCX, bytes);
+                let m = self.reach(guest(RCX, 0));
                 self.may_fault();
-                self.a.load(bytes, RAX, guest(RCX, 0));
+                self.a.load(bytes, RAX, m);
                 self.a.store(8, state(field!(exclusive)), RCX);
                 self.a.store(8, state(field!(exclusive) + 8), RAX);
                 self.set(t, RAX);
@@ -1164,8 +1189,9 @@ impl<'a> Block<'a> {
                 self.unaligned(RCX, bytes);
                 self.copy(true, s, RAX);
                 let v = self.get(t, R11);
+                let m = self.moved(RCX);
                 self.may_fault();
-                self.a.cmpxchg(bytes, guest(RCX, 0), v);
+                self.a.cmpxchg(bytes, m, v);
                 // rax has what was there, but its upper bits only if it was something else.
                 if bytes < 8 { self.a.load(bytes, RAX, RAX) }
                 self.set(s, RAX);
@@ -1177,20 +1203,21 @@ impl<'a> Block<'a> {
                 self.a.mov(true, RCX, b);
                 self.unaligned(RCX, 16);
                 let second = |r: u32| if r == 30 { 31 } else { r + 1 };
+                let m = self.moved(RCX);
                 self.may_fault();
-                self.a.load(8, RAX, guest(RCX, 0));
+                self.a.load(8, RAX, m);
                 self.may_fault();
-                self.a.load(8, R11, guest(RCX, 8));
+                self.a.load(8, R11, Mem { disp: 8, ..m });
                 let mut out = vec![];
                 for (r, x) in [(s, RAX), (second(s), R11)] {
                     if r == 31 { self.a.alu_imm(CMP, true, x, 0) } else { self.a.alu(CMP, true, x, Self::place(r)) }
                     out.push(self.a.jcc(NE))
                 }
-                for (r, at) in [(t, 0), (second(t), 8)] {
-                    if r == 31 { self.may_fault(); self.a.store_imm(8, guest(RCX, at), 0); continue }
+                for (r, m) in [(t, m), (second(t), Mem { disp: 8, ..m })] {
+                    if r == 31 { self.may_fault(); self.a.store_imm(8, m, 0); continue }
                     match Self::place(r) {
-                        Rm::R(r) => { self.may_fault(); self.a.store(8, guest(RCX, at), r) }
-                        m => { self.a.vex(XF3, 1, false, false, 0x7e, 0, 0, m); self.may_fault(); self.a.vex(X66, 1, false, false, 0xd6, 0, 0, guest(RCX, at)) }
+                        Rm::R(r) => { self.may_fault(); self.a.store(8, m, r) }
+                        from => { self.a.vex(XF3, 1, false, false, 0x7e, 0, 0, from); self.may_fault(); self.a.vex(X66, 1, false, false, 0xd6, 0, 0, m) }
                     }
                 }
                 for o in out { self.a.here(o) }
@@ -1223,8 +1250,8 @@ impl<'a> Block<'a> {
         let b = self.get_sp(n, RCX);
         self.a.mov(true, RCX, b);
         self.unaligned(RCX, bytes);
-        let m = guest(RCX, 0);
-        if ordered { self.load_x(t, bytes, None, m); self.resume_unaligned(); return true }
+        if ordered { self.load_x(t, bytes, None, guest(RCX, 0)); self.resume_unaligned(); return true }
+        let m = self.moved(RCX);
         // Interrupts come only between blocks, so with one processor a load and a store are atomic.
         self.may_fault();
         self.a.load(bytes, RAX, m);

@@ -82,6 +82,7 @@ impl Block<'_> {
 
     pub fn load_v(&mut self, t: u32, bytes: usize, m: Mem) {
         let to = self.to_v(t, 0);
+        let m = self.reach(m);
         self.may_fault();
         match bytes {
             1 | 2 => { self.a.load(bytes, RAX, m); self.a.vex(X66, 1, false, false, 0x6e, to, 0, RAX) }
@@ -94,6 +95,7 @@ impl Block<'_> {
         if bytes < 8 { self.clean_single |= 1 << t }
     }
     pub fn store_v(&mut self, t: u32, bytes: usize, m: Mem) {
+        let m = self.reach(m);
         match (Self::place_v(t), bytes) {
             (Rm::M(s), 1 | 2 | 4 | 8) => { self.a.load(bytes, R11, s); self.may_fault(); self.a.store(bytes, m, R11) }
             (_, 1 | 2) => { let r = self.get_v(t, 0); self.a.vex(X66, 1, false, false, 0x7e, r, 0, R11); self.may_fault(); self.a.store(bytes, m, R11) }
@@ -128,8 +130,9 @@ impl Block<'_> {
                 b = self.get_sp(n, RCX);
                 total = 1 << size;
                 let to = self.to_v(t, 0);
+                let m = self.reach(guest(b, 0));
                 self.may_fault();
-                self.i((2, [0x78, 0x79, 0x58, 0x59][size as usize]), to, 0, guest(b, 0));
+                self.i((2, [0x78, 0x79, 0x58, 0x59][size as usize]), to, 0, m);
                 self.put_v(t, to, q)
             } else {
                 // One element.
@@ -137,7 +140,7 @@ impl Block<'_> {
                 let (s, k) = match op >> 1 { 0 => (0, place), 2 if size & 1 == 0 => (1, place >> 1), 4 if size == 0 => (2, place >> 2), 4 if size == 1 && op & 1 == 0 => (3, place >> 3), _ => return false };
                 b = self.get_sp(n, RCX);
                 total = 1 << s;
-                let m = guest(b, 0);
+                let m = self.reach(guest(b, 0));
                 if load {
                     let v = self.get_v(t, 0);
                     let to = self.to_v(t, 0);

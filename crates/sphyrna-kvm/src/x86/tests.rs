@@ -1,6 +1,6 @@
 //! What the translator believes about the guest's instructions, against the interpreter, and one run of the whole engine.
 use super::leads;
-use super::translate::{sets_flags, target, Mode};
+use super::translate::{first_constants, sets_flags, target, Block, Mode};
 use super::Processor;
 use crate::numbers::{ends, is_branch, is_direct, reads_flags};
 use sphyrna_a64::{cc, Asm, Sh};
@@ -132,6 +132,42 @@ fn jumps_for_all() {
     assert!(leads((0x7010, kernel), -0x1000 + 8, (0x9008, Mode { fixed: Some(0xffff_8000_0000_4000), ..kernel })));
 }
 
+/// Where `gs` cannot be used, nothing uses it, and each access of the guest's memory has the other number to add.
+/// Only the access itself is where an exception may come from.
+#[test]
+fn memory_without_gs() {
+    use iced_x86::{Decoder, DecoderOptions, OpKind, Register};
+    let mode = Mode { el: 1, fp: true, slow: false, counter: true, zero: true, second: false, fixed: Some(0xffff_8000_0000_5000) };
+    let mut random = Random(3);
+    // For each instruction of the guest: how many accesses of its memory there are.
+    let accesses = |i: u32, gs: bool| {
+        let page = |n: usize| (n < 1024).then_some(if n == 0 { i } else { 0xd65f_03c0 });
+        let out = Block::translate(&page, 0, mode, gs, &mut first_constants());
+        let mut n = 0;
+        for x in &mut Decoder::with_ip(64, &out.code, 0, DecoderOptions::NONE) {
+            let memory = (0..x.op_count()).any(|k| x.op_kind(k) == OpKind::Memory) && x.memory_base() != Register::RSP && x.mnemonic() != iced_x86::Mnemonic::Lea && x.mnemonic() != iced_x86::Mnemonic::Nop;
+            assert!(gs || x.segment_prefix() != Register::GS, "{i:#010x}: {x}");
+            if !memory { continue }
+            n += 1;
+            assert!(!gs || x.segment_prefix() == Register::GS || x.memory_base() == Register::RAX, "{i:#010x}: {x}");
+            assert!(out.faults.iter().any(|f| f.at as u64 == x.ip()) || gs && x.segment_prefix() != Register::GS, "{i:#010x}: {x} at {:#x}, {:?}", x.ip(), out.faults);
+        }
+        n
+    };
+    let mut seen = 0;
+    for _ in 0..200_000 {
+        // Loads and stores of all kinds, and `dc zva` at times.
+        let v = random.next();
+        let i = if v >> 40 & 1023 == 0 { 0xd50b_7420 | v as u32 & 31 } else { v as u32 & !(5 << 25) | 4 << 25 };
+        // `ldtr` and `sttr` have their own way, with neither.
+        if i & 0x3b20_0c00 == 0x3800_0800 { continue }
+        let n = accesses(i, true);
+        assert_eq!(accesses(i, false), n, "{i:#010x}");
+        seen += (n > 0) as u32
+    }
+    assert!(seen > 50_000, "{seen}");
+}
+
 /// Works on 4 KiB of numbers, with calls, flags, vectors and floating point.
 fn program(a: &mut Asm) {
     a.imm(1, 0x20000);
@@ -163,7 +199,15 @@ fn program(a: &mut Asm) {
     a.ret(30);
 }
 
-/// The same program, translated and interpreted. There is one machine for a whole process, so this is the only test with KVM.
+/// The next test once more, in a process of its own, with the code for processors where `gs` cannot be used.
+#[test]
+fn as_the_interpreter_without_gs() {
+    let r = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "x86::tests::as_the_interpreter"]).env("SPHYRNA_GS", "0").output().unwrap();
+    let said = String::from_utf8_lossy(&r.stdout);
+    assert!(r.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&r.stderr));
+}
+
+/// The same program, translated and interpreted. There is one machine for a whole process, so this is the only test with KVM here.
 #[test]
 fn as_the_interpreter() {
     if let Err(e) = std::fs::File::options().read(true).write(true).open("/dev/kvm") { eprintln!("not tested: /dev/kvm: {e}"); return }

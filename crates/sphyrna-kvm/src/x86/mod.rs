@@ -71,6 +71,8 @@ struct Engine {
     user_tags: u64,
     constants: Vec<u128>,
     fpcr: u32,
+    /// Whether the base of `gs` moves the guest's addresses: `translate.rs` says why it may not.
+    gs: bool,
 }
 
 /// What translated code runs with.
@@ -284,7 +286,7 @@ impl Engine {
         let base = c.sys.ram.host(pa & !4095, 4096)? as *const u32;
         // SAFETY: the page is in the guest's memory. That can change at any time, hence the volatile access.
         let page = |n: usize| (n < 1024).then(|| unsafe { base.add(n).read_volatile() });
-        let out = translate::Block::translate(&page, (pa & 4095) as usize / 4, p.mode, &mut self.constants);
+        let out = translate::Block::translate(&page, (pa & 4095) as usize / 4, p.mode, self.gs, &mut self.constants);
         if self.free + out.code.len() + 16 > CODE_SIZE {
             self.flush()
         }
@@ -368,10 +370,18 @@ fn run(c: &mut Cpu, pending: &AtomicU64) -> End {
         blocks: vec![], known: Map::default(), pages: Map::default(), free: 0, generation: 0,
         kernels: [kernel(high(), 1, space::tag(&mut tags)), kernel(high(), 2, space::tag(&mut tags))], kernel: 0, how: (0, 0),
         flat: kernel(flat(), 3, space::tag(&mut tags)),
-        spaces: vec![], now: 0, user: None, time: 0, tags, user_tags: 0, constants: first_constants(), fpcr: 0,
+        spaces: vec![], now: 0, user: None, time: 0, tags, user_tags: 0, constants: first_constants(), fpcr: 0, gs: gs_is_enough(),
     };
     *vm::mxcsr() = control(0);
     go(&mut e, c, pending)
+}
+
+/// `SPHYRNA_GS=0` is for tests of the other way on a processor that does not need it.
+fn gs_is_enough() -> bool {
+    // SAFETY: all processors of 64 bits have it.
+    #[allow(unused_unsafe)]
+    let c = unsafe { std::arch::x86_64::__cpuid(0) };
+    (c.ebx, c.edx, c.ecx) == (u32::from_le_bytes(*b"Genu"), u32::from_le_bytes(*b"ineI"), u32::from_le_bytes(*b"ntel")) && std::env::var_os("SPHYRNA_GS").is_none_or(|v| v != "0")
 }
 
 fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
@@ -390,12 +400,14 @@ fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
         c.jit[HERE] = c.pc & !4095;
         c.tag = p.tag;
         c.jit[USER_TAG] = p.user;
+        // Not in both places: what uses the wrong one would go unnoticed.
+        let base = if e.gs { p.bias } else { c.jit[BIAS] = p.bias; 0 };
         let mut at = code(e.blocks[n as usize].entry);
         let mut all = false;
         // As long as the place stays the same.
         loop {
             // SAFETY: translated code, with page tables that have it.
-            let why = unsafe { vm::enter(at, p.root, p.bias, all) };
+            let why = unsafe { vm::enter(at, p.root, base, all) };
             all = false;
             let back = c.jit[vm::RIP];
             // Code of the kernel goes from page to page without saying so.
