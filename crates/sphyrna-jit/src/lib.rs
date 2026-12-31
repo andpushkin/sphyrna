@@ -303,3 +303,93 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
         libc::_exit(128 + sig)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A random number generator that adds to a table, with calls, flags, vectors and floating point:
+    ///
+    ///     mov ecx, 1000; mov eax, 1
+    ///     1: imul rax, rax, 1664525; add rax, 1013904223; mov rdx, rax; shr rdx, 7; and edx, 15; add qword ptr [rdi+rdx*8], rax; adc rbx, 0; bt eax, 5; rcl r8, 1
+    ///     cmp rax, r8; setl r9b; cmovb r10, rax; call 2f; movdqu xmm1, [rdi]; paddd xmm0, xmm1; punpcklwd xmm1, xmm0; pxor xmm4, xmm1; cvtsi2sd xmm2, ecx
+    ///     sqrtsd xmm2, xmm2; addsd xmm3, xmm2; dec ecx; jnz 1b; mov rsi, rdi; lea rdi, [rdi+128]; mov ecx, 64; rep movsb; sar r8, 3; pushfq; pop r13; syscall
+    ///     2: push rax; xor rax, rcx; add r12, rax; mul rcx; xor r14, rdx; div rcx; xor r15, rax; pop rax; ret
+    const PROGRAM: [u8; 143] = [
+        0xb9, 0xe8, 0x03, 0x00, 0x00, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x48, 0x69, 0xc0, 0x0d, 0x66, 0x19, 0x00, 0x48, 0x05, 0x5f,
+        0xf3, 0x6e, 0x3c, 0x48, 0x89, 0xc2, 0x48, 0xc1, 0xea, 0x07, 0x83, 0xe2, 0x0f, 0x48, 0x01, 0x04, 0xd7, 0x48, 0x83, 0xd3,
+        0x00, 0x0f, 0xba, 0xe0, 0x05, 0x49, 0xd1, 0xd0, 0x4c, 0x39, 0xc0, 0x41, 0x0f, 0x9c, 0xc1, 0x4c, 0x0f, 0x42, 0xd0, 0xe8,
+        0x3a, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x6f, 0x0f, 0x66, 0x0f, 0xfe, 0xc1, 0x66, 0x0f, 0x61, 0xc8, 0x66, 0x0f, 0xef, 0xe1,
+        0xf2, 0x0f, 0x2a, 0xd1, 0xf2, 0x0f, 0x51, 0xd2, 0xf2, 0x0f, 0x58, 0xda, 0xff, 0xc9, 0x75, 0xaa, 0x48, 0x89, 0xfe, 0x48,
+        0x8d, 0xbf, 0x80, 0x00, 0x00, 0x00, 0xb9, 0x40, 0x00, 0x00, 0x00, 0xf3, 0xa4, 0x49, 0xc1, 0xf8, 0x03, 0x9c, 0x41, 0x5d,
+        0x0f, 0x05, 0x50, 0x48, 0x31, 0xc8, 0x49, 0x01, 0xc4, 0x48, 0xf7, 0xe1, 0x49, 0x31, 0xd6, 0x48, 0xf7, 0xf1, 0x49, 0x31,
+        0xc7, 0x58, 0xc3,
+    ];
+
+    /// What a real x86-64 processor leaves behind, translated and interpreted.
+    #[test]
+    fn as_a_real_processor() {
+        for interpret in [false, true] {
+            let mut table = [0u64; 32];
+            let mut stack = [0u64; 64];
+            let mut c = Cpu { rip: PROGRAM.as_ptr() as u64, ..Cpu::default() };
+            c.gpr[4] = &raw mut stack[60] as u64;
+            c.gpr[7] = table.as_mut_ptr() as u64;
+            assert!(matches!(Thread::new(interpret).run(&mut c), Exit::Trap(Trap::Syscall)));
+            assert_eq!(c.gpr[0], 0x9115_32c4_2679_9aa9);
+            assert_eq!(c.gpr[2..4], [0, 0x1e9]);
+            assert_eq!(c.gpr[8..11], [0xf3a6_a3d5_8c59_5c2a, 1, 0x9115_32c4_2679_9aa9]);
+            assert_eq!(c.gpr[12..], [0x0234_1dba_13fb_3c30, 0x282, 0x144, 0xbc48_4973_02a4_29c0]);
+            assert_eq!(c.xmm[..5], [0x4c20_df20_07f6_c5e9_644d_06ed_a3cf_6188, 0x644d_6692_06ed_f0de_a3cf_790f_6188_e468, 0x3ff0_0000_0000_0000,
+                0x40d4_9a5d_2d42_af19, 0x2f33_de33_787e_7d19_d455_0c15_6abe_f9ac]);
+            assert_eq!(table[..8], [0x6692_f0de_790f_e468, 0xfbd8_5f5b_2ada_3fe5, 0xbf6f_87cc_1a70_4971, 0xd13a_326a_3c0a_7383,
+                0x6f10_2b16_0e15_4f67, 0x60d9_967a_168e_1c79, 0x3d67_2ea9_5b5a_b20a, 0x6122_1e67_f127_7c35]);
+            assert_eq!(table[16..24], table[..8]);
+            assert_eq!((c.gpr[4], c.gpr[6], c.gpr[7]), (&raw const stack[60] as u64, &raw const table[8] as u64, &raw const table[24] as u64));
+        }
+    }
+
+    /// The address of a program on the stack, where another test may have had one.
+    fn fresh(code: &[u8]) -> u64 { let at = code.as_ptr() as u64; changed(at, code.len() as u64, false); at }
+
+    /// Code that changed is translated again, once somebody says so.
+    #[test]
+    fn changed_code() {
+        let mut code = [0xb8, 1, 0, 0, 0, 0x0f, 0x05]; // mov eax, 1; syscall
+        fresh(&code);
+        let at = code.as_mut_ptr();
+        let mut t = Thread::new(false);
+        let mut run = || {
+            let mut c = Cpu { rip: at as u64, ..Cpu::default() };
+            assert!(matches!(t.run(&mut c), Exit::Trap(Trap::Syscall)));
+            (c.gpr[0], c.rip - at as u64)
+        };
+        assert_eq!(run(), (1, 7));
+        // SAFETY: inside of `code`, which nobody else uses.
+        unsafe { at.add(1).write_volatile(2) }
+        changed(at as u64, 7, false);
+        assert_eq!(run(), (2, 7));
+    }
+
+    #[test]
+    fn faults() {
+        let code = [0x48, 0x8b, 0x03, 0x0f, 0x05]; // mov rax, [rbx]; syscall
+        let zero = [0x31, 0xc9, 0xf7, 0xf1]; // xor ecx, ecx; div ecx
+        let (code, zero) = (fresh(&code), fresh(&zero));
+        for interpret in [false, true] {
+            let mut t = Thread::new(interpret);
+            let mut c = Cpu { rip: code, ..Cpu::default() };
+            (c.gpr[0], c.gpr[3]) = (5, 0x10);
+            let e = t.run(&mut c);
+            assert!(matches!(e, Exit::Fault(libc::SIGSEGV, 1, 0x10)), "{e:?}");
+            assert_eq!((c.rip, c.gpr[0]), (code, 5));
+            let mut c = Cpu { rip: zero, ..Cpu::default() };
+            let e = t.run(&mut c);
+            assert!(matches!(e, Exit::Trap(Trap::Divide)), "{e:?}");
+            assert_eq!(c.rip, zero + 2);
+            // Nothing to run there.
+            let mut c = Cpu { rip: 0x20, ..Cpu::default() };
+            assert!(matches!(t.run(&mut c), Exit::Fault(libc::SIGSEGV, 1, 0x20)));
+        }
+    }
+}
