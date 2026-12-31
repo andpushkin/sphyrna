@@ -22,12 +22,28 @@ or input, only a headless desktop and screenshots. `vkcube` draws with Vulkan.
 
 ## Speed
 
+Each table says what it was measured with: the computer, the Linux kernel of that computer (the *host*), the version of QEMU, and how to
+measure it again. Where it says that there is no script, the commands are a way to measure the same, not a record of what was typed.
+There are two computers:
+
+| | Processor | Linux of the host | QEMU |
+|---|---|---|---|
+| the phone | Snapdragon 865 (Galaxy S20 FE) | 7.3.10, no KVM | 10.2.1 |
+| the laptop | Core Ultra 7 155H | 7.0.0-56-generic, with KVM | 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20) |
+
+### Programs
+
+- **Measured with:** the phone, Linux 7.3.10, QEMU 10.2.1 (user mode)
+- **Again:** `7z b 1 -mmt1 -md20` on one processor (`taskset -c 7`), once for arm64 and once for x86-64 by `sphyrna --sysroot DIR DIR/usr/bin/7z b 1 -mmt1 -md20`,
+  with `--ordered` before `--sysroot` for that line, and by `qemu-x86_64 -L DIR`. DIR has the files of Ubuntu 26.04 for x86-64. In the same way
+  `glmark2-es2` and `chocolate-doom -timedemo demo1`, which need a desktop. There is no script for this table.
+
 | | native | sphyrna | |
 |---|---|---|---|
 | 7-Zip `b 1 -mmt1 -md20`, cpu 7 (MIPS) | 7088 | 4833 | 68 % |
 | 7-Zip `b 1 -mmt1 -md18`, cpus 4–6 | 6126 | 4120 | 67 % |
 | the same with `--ordered` | 5768 | 3500 | 61 % |
-| the same with QEMU 10.2 (user mode) | 6126 | 609 | 10 % |
+| the same with QEMU 10.2.1 (user mode) | 6126 | 609 | 10 % |
 | 7-Zip `b 1 -mmt4 -md18`, cpus 4–7 | 21455 | 12134 | 57 % |
 | glmark2-es2, 9 scenes, mean of 2 runs | 3278 | 3259 | 99 % |
 | … its slowest scene here, `buffer` | 818 | 680 | 83 % |
@@ -41,8 +57,11 @@ cost little, not that translated code is that fast; 7-Zip and Doom show that.
 ### Compared with box64 and QEMU
 
 `tests/bench`: eight small loops, each built for three levels of x86-64, in percent of the same
-source built for arm64. One after another on cpu 7; box64 0.3.8, QEMU 10.2.1 (user mode). box86
+source built for arm64. One after another on cpu 7. box86
 itself runs only 32-bit programs, so its sibling box64 stands in for it. The results were right everywhere.
+
+- **Measured with:** the phone, Linux 7.3.10, QEMU 10.2.1 (user mode), box64 0.3.8
+- **Again:** `tests/bench/compare.py DIR SYSROOT v1 v2 v3`; the head of that file says how to build what is in DIR
 
 | | v1: sphyrna | box64 | QEMU | v2: sphyrna | box64 | QEMU | v3: sphyrna | box64 | QEMU |
 |---|---|---|---|---|---|---|---|---|---|
@@ -60,6 +79,10 @@ More than 100 % for `matmul` means that GCC made a better loop for AVX than for 
 
 Whole programs, also on cpu 7:
 
+- **Measured with:** the same
+- **Again:** `7z b 1 -mmt1 -md20` and `openssl speed -evp aes-256-gcm` (`chacha20-poly1305`, `sha256`), each by `taskset -c 7`: for arm64 as it is, and for x86-64
+  by `sphyrna --sysroot DIR`, `box64` and `qemu-x86_64 -cpu max -L DIR`. There is no script for this table.
+
 | | native | sphyrna | box64 | QEMU |
 |---|---|---|---|---|
 | 7-Zip `b 1 -mmt1 -md20` (MIPS) | 7051 | 4643 (66 %) | 4905 (70 %) | 708 (10 %) |
@@ -74,8 +97,12 @@ not looked into, and can be the setup here. For SHA-256 the native program uses 
 ### A whole machine
 
 Ubuntu 26.04 (minimal cloud image, kernel 7.0), its first boot with cloud-init, which also makes SSH keys.
-2 GiB, one processor, cpu 7, one after another. QEMU 10.2.1 with TCG had the same kernel, disk image and
+2 GiB, one processor, cpu 7, one after another. QEMU with TCG had the same kernel, disk image and
 command line, `-cpu Haswell`, and its devices on PCI.
+
+- **Measured with:** the phone, Linux 7.3.10, QEMU 10.2.1 (TCG); Linux 7.0 in the machine
+- **Again:** `tests/boot/session.py 600 -- sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubuntu.raw,temporary`, which says when the
+  kernel is up and when the login prompt comes; the same with the command of QEMU after `--`
 
 | | sphyrna | QEMU | |
 |---|---|---|---|
@@ -83,6 +110,10 @@ command line, `-cpu Haswell`, and its devices on PCI.
 | login prompt | 51–58 s (3 runs) | 246 and 251 s | 4.5× |
 
 Then the same machine with nothing but a shell, so that no other program disturbs. One run each:
+
+- **Measured with:** the same
+- **Again:** `SHELL_ONLY=1 tests/boot/session.py 600 "time COMMAND"... -- MACHINE...`, with `init=/bin/bash` in the kernel's command line. The first five jobs are those in
+  `tests/bench/shell_host_x86-64.sh`
 
 | | sphyrna | QEMU | |
 |---|---|---|---|
@@ -96,27 +127,28 @@ Then the same machine with nothing but a shell, so that no other program disturb
 About 70 % of the boot is now the guest's own translated code; the rest is the TLB, page faults,
 translation and interpreted system instructions. box86 and box64 cannot run a whole machine, so they are not in this table.
 
-`tests/boot/session.py` does all this: it boots, logs in on the serial port, runs commands and powers off.
-
 ### An arm64 machine on x86-64
 
-Core Ultra 7 155H, Linux 7.0. Ubuntu 24.04 for arm64 (cloud image, kernel 6.8), one processor, one engine after the other. QEMU with TCG
+Ubuntu 24.04 for arm64 (minimal cloud image, kernel 6.8), one processor, one engine after the other. QEMU with TCG
 had the same kernel and disk image, `-M virt,gic-version=3,dtb-randomness=off -cpu cortex-a76`. (With a random address for the kernel
 Linux keeps its page tables from programs, which slows system calls down. sphyrna gives no such number, so QEMU does not either.)
-The machine has nothing but a shell. Three runs for sphyrna, the middle one is given; one for QEMU:
+The machine has nothing but a shell. The middle one of three runs, on the fast cores of the processor only:
+
+- **Measured with:** the laptop, Linux 7.0.0-56-generic, QEMU 8.2.2 (TCG; its KVM cannot run arm64 on x86-64)
+- **Again:** `tests/bench/shell_host_x86-64.sh`
 
 | | sphyrna | QEMU | sphyrna is faster |
 |---|---|---|---|
-| Python, 3 million rounds of a loop | 0.68 s | 4.52 s | 6.6× |
-| `sha256sum` of 60 MB | 0.09 s | 0.97 s | 11× |
-| `gzip` of the Python binary | 0.36 s | 1.50 s | 4.2× |
-| `/bin/true` 300 times | 0.26 s | 4.75 s | 18× |
-| `find /usr`, first and second time | 0.17, 0.05 s | 0.84, 0.30 s | 4.9×, 6× |
-| `awk`, 2 million `sin` and `sqrt` | 0.23 s | 1.55 s | 6.7× |
-| OpenSSL AES-128-GCM, blocks of 16 KiB (more is better) | 2,424 MB/s | 161 MB/s | 15× |
+| Python, 3 million rounds of a loop | 0.67 s | 3.47 s | 5.2× |
+| `sha256sum` of 60 MB | 0.09 s | 0.41 s | 4.6× |
+| `gzip` of the Python binary | 0.35 s | 1.22 s | 3.5× |
+| `/bin/true` 300 times | 0.24 s | 6.34 s | 26× |
+| `find /usr`, first and second time | 0.20, 0.04 s | 1.68, 0.30 s | 8×, 8× |
+| `awk`, 2 million `sin` and `sqrt` | 0.23 s | 2.79 s | 12× |
+| OpenSSL AES-128-GCM, blocks of 16 KiB (more is better) | 2,427 MB/s | 229 MB/s | 11× |
 
-SHA-256 and AES use the instructions that both processors have for them. The times vary by about a tenth with the temperature of this laptop,
-and the first run of the Python loop took up to 1.5 s.
+SHA-256 and AES use the instructions that both processors have for them. An earlier table here had higher factors for some rows: those runs
+were not kept on the fast cores.
 
 A boot to the login prompt took 13 to 18 s, of which 2 s or more are for the copy of the disk image that `temporary` makes.
 QEMU (as a cortex-a57) had not got there after 55 s.
@@ -129,21 +161,31 @@ Alpine Linux as host and guest: three processors, a disk, power off and reset, w
 
 ### An x86-64 machine on x86-64
 
-There too the processor runs the guest's code itself. The same Python container (`python:3.13-alpine`) on the Core Ultra 7 155H, by the Docker
-of the computer and by `sphyrna docker`, in turn, the best of five or more runs. The slow cores of this processor take twice as long in both:
+There too the processor runs the guest's code itself. The same Python container (`python:3.13-alpine`) by the Docker
+of the computer and by `sphyrna docker`, in turn, the best of five runs:
+
+- **Measured with:** the laptop, Linux 7.0.0-56-generic, Docker 29.1.3 on both sides. No QEMU: it was not compared
+- **Again:** `tests/bench/containers_host_x86-64.sh`
 
 | | Docker of the computer | sphyrna docker |
 |---|---|---|
-| Python, 20 million rounds of a loop | 1.01 s | 1.03 s |
-| SHA-256 of 190 MB | 0.09 s | 0.09 s |
-| zlib, 60 MB | 0.15 s | 0.16 s |
-| `docker run --rm alpine true`, best of three | 0.42 s | 0.45 s |
+| Python, 20 million rounds of a loop | 0.94 s | 0.96 s |
+| SHA-256 of 190 MB | 0.08 s | 0.09 s |
+| zlib, 60 MB | 0.15 s | 0.15 s |
+| `docker run --rm alpine true` | 0.26 s | 0.25 s |
 
-The machine itself starts in 3 to 4 s. It was not compared with QEMU and KVM.
+The machine itself starts in 3 to 4 s.
+
+Interpreted (`--interp`), it is only for computers without `/dev/kvm`, and for tests: about 25 million instructions a second. The kernel of Ubuntu 26.04
+takes 100 s, and starting a program from a compressed disk image can take minutes. `tests/machine/run.py` passes its first four checks that way and
+then runs out of 25 minutes.
 
 ### Network and containers
 
-200 MB between a program in the guest and one on the same phone; QEMU with its user-mode network:
+200 MB between a program in the guest and one on the same phone; QEMU with its user-mode network (TCG):
+
+- **Measured with:** the phone, Linux 7.3.10. The version of QEMU was not written down for this table and the next; the others of these days had 10.2.1
+- **Again:** in an x86-64 machine with `--net`, `curl` a file of 200 MB from a web server on the host, and send one there. There is no script for this table.
 
 | | sphyrna | QEMU | |
 |---|---|---|---|
@@ -151,6 +193,10 @@ The machine itself starts in 3 to 4 s. It was not compared with QEMU and KVM.
 | from the guest | 473 MB/s | 13 MB/s | 36× |
 
 The machine that `sphyrna docker` makes, the same disk in both, on cpu 7:
+
+- **Measured with:** the same
+- **Again:** `time sphyrna machine start`, then `time sphyrna docker run --rm alpine true` and so on. For QEMU, a machine of `qemu-system-x86_64` with the
+  same `disk.raw` and `vmlinuz`, which are in the directory that `sphyrna machine status` names. There is no script for this table.
 
 | | sphyrna | QEMU | |
 |---|---|---|---|

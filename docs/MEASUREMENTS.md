@@ -3,6 +3,10 @@
 Measured on 2026-12-30 with [`experiments/costs`](../experiments/costs) on a
 Samsung Galaxy S20 FE 5G (Snapdragon 865), Linux 7.3.10, 4 KiB pages, no KVM.
 
+- **Measured with:** Linux 7.3.10 on the host. No QEMU: these are costs of the processor and of the kernel, without any emulator
+- **Again:** `cd experiments/costs && cargo run --release -- 7`, where 7 is the number of the processor. arm64 Linux with LRCPC only. It gives the first
+  two tables; the last one, *Address space*, was made by hand with `mmap` from Python
+
 One iteration is 2 loads, 1 store and a few ALU operations, all hitting the L1
 cache, in one thread. This is close to the worst case: real code does more
 between its memory accesses, so its slowdown is smaller. Each value is the best

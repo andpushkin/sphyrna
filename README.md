@@ -13,7 +13,7 @@ It never needs root.
 | **arm64** machines, **with KVM** | run by the processor itself | translated, with KVM's page tables |
 | **arm64** machines, **without KVM** | interpreted (`--interp`), slow | interpreted (`--interp`), slow |
 
-Translated machines are 4 to 18 times as fast as QEMU without KVM in [what was measured](#speed). QEMU has no KVM for a machine of the
+Translated arm64 machines are 3.5 to 26 times as fast as QEMU without KVM in [what was measured](#speed). QEMU has no KVM for a machine of the
 other architecture. The aim is the flexibility of QEMU/KVM with, where the workload allows it, the speed of box86/box64.
 
 ```sh
@@ -50,15 +50,27 @@ cargo install --git https://github.com/andpushkin/sphyrna sphyrna
 
 ## Speed
 
-An arm64 machine on an x86-64 computer (Core Ultra 7 155H), Ubuntu 24.04 for arm64 with nothing but a shell
-([details](docs/STATUS.md#an-arm64-machine-on-x86-64)):
+Small jobs in an arm64 machine on an x86-64 computer, Ubuntu 24.04 with nothing but a shell ([details](docs/STATUS.md#an-arm64-machine-on-x86-64)):
 
-| | sphyrna | QEMU (TCG) | sphyrna is faster |
+| | sphyrna | QEMU | sphyrna is faster |
 |---|---|---|---|
-| Python loop | 0.68 s | 4.52 s | 6.6× |
-| start 300 programs | 0.26 s | 4.75 s | 18× |
-| `gzip` of the Python binary | 0.36 s | 1.50 s | 4.2× |
-| AES-128-GCM, 1 GB encrypted | 0.41 s | 6.2 s | 15× |
+| Python loop | 0.67 s | 3.47 s | 5.2× |
+| start 300 programs | 0.24 s | 6.34 s | 26× |
+| `gzip` of the Python binary | 0.35 s | 1.22 s | 3.5× |
+| AES-128-GCM | 2,427 MB/s | 229 MB/s | 11× |
+
+- **Measured with:** Core Ultra 7 155H, Linux 7.0.0-56-generic on the host, QEMU 8.2.2 without KVM (TCG)
+- **Again:** `tests/bench/shell_host_x86-64.sh`
+
+An x86-64 container on the same x86-64 computer, where KVM does the work ([details](docs/STATUS.md#an-x86-64-machine-on-x86-64)):
+
+| | Docker of the computer | sphyrna docker |
+|---|---|---|
+| Python loop | 0.94 s | 0.96 s |
+| `docker run --rm alpine true` | 0.26 s | 0.25 s |
+
+- **Measured with:** Linux 7.0.0-56-generic on the host, Docker 29.1.3, no QEMU
+- **Again:** `tests/bench/containers_host_x86-64.sh`
 
 The speed of `native` was not measured: no arm64 computer with KVM was at hand.
 
@@ -126,7 +138,14 @@ On x86-64 the options of `sphyrna PROGRAM` do not exist, since the program just 
 
 ## Benchmarks
 
-`tests/bench/compare.py` compares sphyrna with box64 and QEMU. The one behind the design:
+On x86-64, against QEMU and against no emulator at all:
+
+```sh
+tests/bench/shell_host_x86-64.sh              # small jobs in an arm64 machine; two minutes
+tests/bench/containers_host_x86-64.sh         # x86-64 containers
+```
+
+On arm64 `tests/bench/compare.py` compares sphyrna with box64 and QEMU. The one behind the design:
 
 ```sh
 cd experiments/costs

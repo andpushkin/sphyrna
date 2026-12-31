@@ -38,7 +38,8 @@ system has to be translated as a whole. The speed of box86 comes with `app` and
 
 box86 is also not at native speed everywhere. Its author's
 [comparison](https://box86.org/2022/03/box86-box64-vs-qemu-vs-fex-vs-rosetta2/)
-from 2022, on a Raspberry Pi 400, higher is better:
+from 2022, on a Raspberry Pi 400, higher is better. These numbers are not ours: the versions of QEMU and Linux, and how to measure them again, are
+to be looked for there:
 
 | x86-64 | QEMU user | FEX | box64 | native | box64 / native |
 |---|---|---|---|---|---|
