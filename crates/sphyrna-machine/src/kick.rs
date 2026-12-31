@@ -25,16 +25,17 @@ impl Kick {
 }
 
 /// Kicks once when the guest's clock reaches a value.
+/// `until` says how long it is until the clock gets there.
 pub struct Alarm(Arc<(Mutex<u64>, Condvar)>);
 impl Alarm {
-    pub fn new(kick: Arc<Kick>) -> Alarm {
+    pub fn new(kick: Arc<Kick>, until: fn(u64) -> Duration) -> Alarm {
         let a = Arc::new((Mutex::new(u64::MAX), Condvar::new()));
         let shared = a.clone();
         std::thread::Builder::new().name("alarm".into()).spawn(move || {
             let (at, changed) = &*shared;
             let mut g = at.lock().unwrap();
             loop {
-                let left = if *g == u64::MAX { Duration::from_secs(3600) } else { sphyrna_mem::clock::until(*g) };
+                let left = if *g == u64::MAX { Duration::from_secs(3600) } else { until(*g) };
                 if left.is_zero() { *g = u64::MAX; kick.now(); continue }
                 g = changed.wait_timeout(g, left).unwrap().0;
             }

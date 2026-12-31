@@ -41,6 +41,7 @@ impl Serial {
         }).expect("cannot start a thread");
         Serial { typed, out: vec![], enable: 0, line: 0, modem: 0, scratch: 0, divisor: [1, 0], fifo: false, empty: false, told: false }
     }
+    pub fn has_output(&self) -> bool { !self.out.is_empty() }
     fn has_input(&self) -> bool { !self.typed.lock().unwrap().is_empty() }
 
     /// Whether to signal an interrupt.

@@ -34,7 +34,7 @@ impl Machine {
         if memory > 3 << 30 { return Err(std::io::Error::other("no more than 3 GiB of memory yet")) }
         let ram = Arc::new(Ram::new(memory)?);
         let kick = Arc::new(Kick::default());
-        Ok(Machine { ram, alarm: Alarm::new(kick.clone()), local: apic::Local::new(), board: apic::Board::new(), serial: serial::Serial::new(kick.clone()),
+        Ok(Machine { ram, alarm: Alarm::new(kick.clone(), sphyrna_mem::clock::until), local: apic::Local::new(), board: apic::Board::new(), serial: serial::Serial::new(kick.clone()),
             kick, clock: 0, over: None, windows: vec![] })
     }
     /// Describe the machine to the guest. After all devices are there.

@@ -25,6 +25,8 @@ pub struct Block {
     jobs: mpsc::Sender<Job>,
     done: Arc<Mutex<Vec<Done>>>,
     file: Arc<File>,
+    /// Writes have to be on the disk when the guest says so. Not for a disk that is forgotten.
+    keep: bool,
 }
 
 const READ: u32 = 0;
@@ -55,17 +57,17 @@ impl Block {
         let sectors = f.metadata()?.len() / 512;
         let (jobs, work) = mpsc::channel::<Job>();
         let done = Arc::new(Mutex::new(Vec::new()));
-        let (file, out) = (f.clone(), done.clone());
+        let (file, out, keep) = (f.clone(), done.clone(), access == Access::Write);
         std::thread::Builder::new().name("disk".into()).spawn(move || for j in work {
-            let d = run(&ram, &file, sectors, j);
+            let d = run(&ram, &file, sectors, keep, j);
             out.lock().unwrap().push(d);
             kick.now();
         })?;
-        Ok(Block { sectors, read_only: access == Access::Read, jobs, done, file: f })
+        Ok(Block { sectors, read_only: access == Access::Read, jobs, done, file: f, keep })
     }
 }
 
-fn run(ram: &Ram, f: &File, sectors: u64, mut j: Job) -> Done {
+fn run(ram: &Ram, f: &File, sectors: u64, keep: bool, mut j: Job) -> Done {
     let total: u64 = j.data.iter().map(|d| d.1 as u64).sum();
     let inside = j.sector.checked_add(total.div_ceil(512)).is_some_and(|e| e <= sectors);
     let ok = match j.kind {
@@ -84,7 +86,7 @@ fn run(ram: &Ram, f: &File, sectors: u64, mut j: Job) -> Done {
                 }
             }
         }
-        FLUSH => f.sync_data().is_ok(),
+        FLUSH => !keep || f.sync_data().is_ok(),
         DISCARD | ZERO => j.data.iter().all(|&(at, len)| (0..len as u64 / 16).all(|k| {
             let (from, n) = (ram.read::<u64>(at + 16 * k), ram.read::<u32>(at + 16 * k + 8) as u64);
             from.checked_add(n).is_some_and(|e| e <= sectors) && {
@@ -138,4 +140,4 @@ impl Device for Block {
         }
     }
 }
-impl Drop for Block { fn drop(&mut self) { let _ = self.file.sync_data(); } }
+impl Drop for Block { fn drop(&mut self) { if self.keep { let _ = self.file.sync_data(); } } }

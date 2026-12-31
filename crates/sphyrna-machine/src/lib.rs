@@ -1,8 +1,9 @@
 //! What is around the processor: devices, interrupt controllers, and the way a kernel gets started.
 //! Nothing here knows how the processor's instructions are run.
 //!
-//! The devices do not care what the guest is. `pc` is the machine for x86-64; one for another
-//! architecture is a module beside it, with its own interrupt controllers, description and loader.
+//! The devices do not care what the guest is. `pc` is the machine for x86-64 and `arm` that for
+//! arm64, each with its own interrupt controllers, description and loader.
+pub mod arm;
 mod kick;
 pub mod net;
 pub mod pc;
