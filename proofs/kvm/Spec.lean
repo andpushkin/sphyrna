@@ -35,7 +35,7 @@ def specs : Specs :=
       (∀ f, f < 2 ^ 32 → Gives p 1 [u32 f] (u32 (0x1f00 + 2 ^ 14 * (f / 2 ^ 22 % 2) + 2 ^ 13 * (f / 2 ^ 23 % 2)))) ∧
       (∀ va level, va < 2 ^ 64 → 0 < level → level ≤ 4 → Gives p 2 [u64 va, u32 level] (usize (va / 2 ^ (12 + 9 * (level - 1)) % 512))) ∧
       (∀ at', at' < 2 ^ 64 → Gives p 3 [u64 at'] (usize (at' / 4 % 2 ^ 19))) ∧
-      (∀ va, va < 2 ^ 64 → Gives p 4 [u64 va] (usize (va / 4096 % 4096))) ∧
+      (∀ va, va < 2 ^ 64 → Gives p 4 [u64 va] (usize (va / 4096 % 16384))) ∧
       (∀ b, b < 2 ^ 8 → Gives p 5 [u8 b] (u128 (repeated 8 b 16))) ∧
       (∀ b, b < 2 ^ 16 → Gives p 6 [u16 b] (u128 (repeated 16 b 8))) ∧
       (∀ b, b < 2 ^ 32 → Gives p 7 [u32 b] (u128 (repeated 32 b 4))) ∧

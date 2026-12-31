@@ -52,13 +52,13 @@ theorem slot' (at' : Nat) (ha : at' < 2 ^ 64) :
   omega
 
 theorem page_slot' (va : Nat) (hv : va < 2 ^ 64) :
-    Gives Captured.program 4 [u64 va] (usize (va / 4096 % 4096)) := by
+    Gives Captured.program 4 [u64 va] (usize (va / 4096 % 16384)) := by
   refine gives (args := [.num .i64 false va]) Ways.page_slot (by decide +kernel) rfl rfl rfl
     ⟨hv, trivial⟩ ?_
   unfold Ways.page_slot
   formulas
   refine same_word ?_
-  rw [show 4095 = 2 ^ 12 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod]
+  rw [show 16383 = 2 ^ 14 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod]
   omega
 
 theorem each' (b : Nat) (hb : b < 2 ^ 8) :

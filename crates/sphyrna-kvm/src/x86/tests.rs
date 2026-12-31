@@ -207,6 +207,32 @@ fn program(a: &mut Asm) {
     a.subs_i(true, 2, 2, 1);
     let more = a.b_cond(cc::NE);
     a.fix_to(more, top);
+    // A function in another page, which changes after it was called through a register and directly.
+    // The numbers it gives come together in x11.
+    a.imm(12, 0x12000);
+    a.imm(13, 0x5280_002a); // mov w10, #1
+    a.imm(14, 0xd65f_03c0); // ret
+    a.imm(11, 0);
+    a.imm(15, 50);
+    let again = a.here();
+    a.w(0xb900_0000 | 12 << 5 | 13);
+    a.w(0xb900_0400 | 12 << 5 | 14);
+    a.w(0xd50b_7b2c); // dc cvau, x12
+    a.w(0xd503_3b9f); // dsb ish
+    a.w(0xd50b_752c); // ic ivau, x12
+    a.w(0xd503_3b9f);
+    a.w(0xd503_3fdf); // isb
+    for _ in 0..3 {
+        a.blr(12);
+        a.madd(true, 11, 11, 3, 10);
+        let from = 0x10000 + 4 * a.code.len() as i64;
+        a.w(0x9400_0000 | ((0x12000 - from) >> 2) as u32 & 0x3ff_ffff);
+        a.madd(true, 11, 11, 3, 10);
+    }
+    a.add_i(true, 13, 13, 32); // the next number
+    a.subs_i(true, 15, 15, 1);
+    let more = a.b_cond(cc::NE);
+    a.fix_to(more, again);
     a.w(0xd400_0002); // hvc #0
     a.fix(call);
     a.add(true, 4, 4, 3, Sh::Lsl, 0);
@@ -250,5 +276,6 @@ fn as_the_interpreter() {
     let fast = unsafe { &*p.cpu };
     assert_eq!((fast.x, fast.v, fast.nzcv(), fast.fpsr), (slow.x, slow.v, slow.nzcv(), slow.fpsr));
     assert!((0x20000..0x21000).step_by(8).all(|k| ram.read::<u64>(k) == own.read::<u64>(k)));
+    assert_eq!(slow.x[10], 50);
     assert!(slow.x[7] != 0 && slow.v[1] != 0 && own.read::<u64>(0x20ff8) != 0);
 }

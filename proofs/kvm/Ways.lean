@@ -27,7 +27,7 @@ def slot : List (SymBool × SymVal) :=
 
 /-- Function 4. -/
 def page_slot : List (SymBool × SymVal) :=
-  [(SymBool.lit true, .scalar (SymScalar.cast .isize false (a64 0 >>> cs32 12) &&& csize 4095))]
+  [(SymBool.lit true, .scalar (SymScalar.cast .isize false (a64 0 >>> cs32 12) &&& csize 16383))]
 
 /-- Function 5. -/
 def each : List (SymBool × SymVal) :=
