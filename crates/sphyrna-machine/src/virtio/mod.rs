@@ -136,10 +136,15 @@ impl Window {
         if self.status & 4 == 0 { return false }
         let by_index = self.features & EVENT_INDEX != 0;
         self.device.work(&mut self.queues, ram);
-        if by_index { for q in self.queues.iter().filter(|q| q.ready) { q.arm(ram) } }
-        // A request that came just before that would never be told about.
-        fence(SeqCst);
-        if by_index { self.device.work(&mut self.queues, ram) }
+        while by_index {
+            for q in self.queues.iter().filter(|q| q.ready) { q.arm(ram) }
+            // A request that came just before that would never be told about.
+            fence(SeqCst);
+            let asked: Vec<u16> = self.queues.iter().map(|q| q.next).collect();
+            self.device.work(&mut self.queues, ram);
+            // Nor would one after those that were found now.
+            if self.queues.iter().map(|q| q.next).eq(asked) { break }
+        }
         let mut tell = false;
         for q in self.queues.iter_mut().filter(|q| q.ready) { tell |= q.wanted(ram, by_index) }
         self.interrupt |= tell as u32;
@@ -392,5 +397,27 @@ mod tests {
         w.write(0x70, 0, &ram);
         w.write(0x30, 0, &ram);
         assert_eq!((w.read(0x44, 4), w.features), (0, 0));
+    }
+
+    /// Its guest has another processor: that one asks for more while the first request is being looked for.
+    struct Busy { guest: Driver, times: u32 }
+    impl Device for Busy {
+        fn kind(&self) -> u32 { 78 }
+        fn work(&mut self, q: &mut [Queue], ram: &Ram) {
+            self.times += 1;
+            if self.times == 2 { self.guest.ask(ram, &[(0x5000, 1)], &[]); }
+            while let Some(r) = q[0].pop(ram) { q[0].push(ram, r.head, 0) }
+        }
+    }
+
+    /// The guest says nothing about a request after the one that the device asked to be told of. So it must always be the next.
+    #[test]
+    fn told_about_the_next_request() {
+        let ram = Ram::new(1).unwrap();
+        let (guest, q) = Driver::new(0x1000);
+        let mut w = Window::new(Box::new(Busy { guest, times: 0 }));
+        (w.status, w.features, w.queues) = (15, EVENT_INDEX, vec![q]);
+        w.work(&ram);
+        assert_eq!((w.queues[0].next, ram.read::<u16>(0x3000 + 4 + 8 * 8)), (1, 1));
     }
 }
