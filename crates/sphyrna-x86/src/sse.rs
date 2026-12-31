@@ -93,6 +93,7 @@ pub(crate) fn compare(x: f64, y: f64, how: u128) -> bool {
 
 macro_rules! lanes {
     ($name:ident, $t:ty, $n:literal) => {
+        #[allow(unnecessary_transmutes)] // for bytes only
         pub(crate) fn $name(a: u128, b: u128, f: impl Fn($t, $t) -> $t) -> u128 {
             let (a, b): ([$t; $n], [$t; $n]) = unsafe { (transmute(a), transmute(b)) };
             let r: [$t; $n] = std::array::from_fn(|k| f(a[k], b[k]));

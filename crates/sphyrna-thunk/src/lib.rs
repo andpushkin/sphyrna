@@ -37,7 +37,7 @@ pub struct Sig {
 pub const MORE: usize = 16;
 impl Sig {
     fn parse(s: &[u8], at: &mut usize) -> Option<Sig> {
-        let mut kind = |at: &mut usize| {
+        let kind = |at: &mut usize| {
             let k = match s.get(*at)? { b'v' => Kind::Void, b'i' => Kind::Int, b'f' => Kind::Single, b'd' => Kind::Double, b'p' => Kind::Pair, b'l' => Kind::List,
                 b'(' => {
                     *at += 1;
