@@ -127,6 +127,20 @@ There the processor runs the guest's code itself, and the kernel does interrupts
 because no arm64 computer with KVM was at hand. That it works was tested on a computer that QEMU emulates (`virtualization=on`), with
 Alpine Linux as host and guest: three processors, a disk, power off and reset, with GICv3 and with GICv2.
 
+### An x86-64 machine on x86-64
+
+There too the processor runs the guest's code itself. The same Python container (`python:3.13-alpine`) on the Core Ultra 7 155H, by the Docker
+of the computer and by `sphyrna docker`, in turn, the best of five or more runs. The slow cores of this processor take twice as long in both:
+
+| | Docker of the computer | sphyrna docker |
+|---|---|---|
+| Python, 20 million rounds of a loop | 1.01 s | 1.03 s |
+| SHA-256 of 190 MB | 0.09 s | 0.09 s |
+| zlib, 60 MB | 0.15 s | 0.16 s |
+| `docker run --rm alpine true`, best of three | 0.42 s | 0.45 s |
+
+The machine itself starts in 3 to 4 s. It was not compared with QEMU and KVM.
+
 ### Network and containers
 
 200 MB between a program in the guest and one on the same phone; QEMU with its user-mode network:
