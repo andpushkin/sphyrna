@@ -80,6 +80,8 @@ fn write_msr(c: &mut Cpu, n: u32, v: u64) -> Option<()> {
             0xc000_0084 => s.sfmask = v,
             0xc000_0103 => s.tsc_aux = v,
             0x8b | 0x79 | 0x1d9 | 0x140 => {}
+            // The bus has a clock that nobody can set.
+            0x6e0 if v != 0 => { let at = v.wrapping_sub(s.tsc_ahead); return s.bus.get_mut().msr_write(n, at) }
             _ => { s.touched.set(true); return s.bus.get_mut().msr_write(n, v) }
         }
     } }

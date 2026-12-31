@@ -3,7 +3,7 @@
 mod mmu;
 mod system;
 
-pub use mmu::{Entry, Tables, LUT_BITS, TLB_BITS};
+pub use mmu::{lut_slot, Entry, Tables, LUT_BITS, TLB_BITS};
 pub use system::{cpuid, step};
 
 use crate::{Cpu, MORE};
@@ -52,6 +52,8 @@ pub struct Sys {
     pub shadow: bool,
     /// Waits for an interrupt after `hlt`.
     pub halted: bool,
+    /// Of an instruction that was interpreted in the middle of translated code.
+    pub fault: Option<Fault>,
     /// The upper half of the return stack and other shortcuts by virtual address are no longer true.
     pub forget: bool,
     asid: u64,
@@ -82,7 +84,7 @@ impl Sys {
             pat: 0x0007_0406_0007_0406, tsc_aux: 0, misc_enable: 1, tsc_ahead: 0, tsc_adjust: 0,
             dr: [0, 0, 0, 0, 0, 0, 0xffff_0ff0, 0x400], sel: [0; 6],
             gdt: Table::default(), idt: Table::default(), ldt: Table::default(), ldt_sel: 0, tss: Table::default(), tss_sel: 0,
-            shadow: false, halted: false, forget: false,
+            shadow: false, halted: false, fault: None, forget: false,
             asid: 2, next_asid: 3, by_pcid: { let mut v = vec![0; 4096]; v[0] = 2; v }, soft: vec![], large: HashSet::new(), giant: false,
             executed: HashSet::new(), soft_code: false, info: Some(Box::new(iced_x86::InstructionInfoFactory::new())),
         }

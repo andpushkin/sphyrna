@@ -110,7 +110,7 @@ impl Thread {
             if c.jit[WHY] == 2 { let (s, code, a) = FAULT.get(); return Exit::Fault(s, code, a) }
             if c.pending != 0 { return Exit::Pending }
             // The lock must be free again before a resolver runs.
-            let what = if c.jit[WHY] == 1 { cache().lock().unwrap().special(c.rip) } else { Special::No };
+            let what = if c.jit[WHY] == 1 { cache().lock().unwrap().what_is(c.rip) } else { Special::No };
             let special = match what {
                 Special::No => false,
                 Special::Native => true,

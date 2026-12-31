@@ -151,6 +151,22 @@ impl Memory {
     }
 }
 
+impl block::Source for Cache {
+    fn take(&mut self, pc: u64, first: bool) -> Option<Instruction> {
+        if !first && !self.can_read(pc) { return None }
+        self.guard(pc);
+        Some(decode(pc))
+    }
+    fn peek(&mut self, pc: u64) -> Option<Instruction> {
+        // What is there now can be replaced without a block that only looks at it being thrown away.
+        if !self.can_read(pc) || !self.can_read(pc + 14) || self.is_writable(pc) { return None }
+        Some(decode(pc)).filter(|i| !i.is_invalid())
+    }
+    fn special(&mut self, pc: u64) -> Special { self.what_is(pc) }
+    fn patch(&self, pc: u64) -> Option<Patch> { self.patches.get(&pc).copied() }
+    fn stubs(&self) -> Stubs { self.code.stubs }
+}
+
 impl Cache {
     pub fn new() -> Self {
         let mut code = Memory::new();
@@ -207,7 +223,7 @@ impl Cache {
         !all.is_empty()
     }
 
-    pub fn special(&mut self, pc: u64) -> Special {
+    pub fn what_is(&mut self, pc: u64) -> Special {
         if let Some(p) = self.patches.get(&pc) { return if let Patch::Resolver(..) = p { Special::Resolver(*p) } else { Special::Native } }
         if pc >= 1 << 47 { return if is_code(pc) { Special::Native } else { Special::No } }
         if !self.can_read(pc) { return Special::No }
@@ -315,7 +331,7 @@ fn barrier_everywhere() {
 }
 
 /// The code around all blocks.
-fn runtime(a: &mut Asm, c: &mut Memory) {
+pub fn runtime(a: &mut Asm, c: &mut Memory) {
     use block::{gpr, AF, CPU, LUT, NZCV, PF, RAS};
     use seam_a64::SP;
     let jit = |k: usize| 192 + 8 * k as i32;

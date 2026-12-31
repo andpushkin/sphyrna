@@ -17,7 +17,7 @@ impl Tr {
     /// Load `1 << size` bytes, the rest of the register becomes zero.
     fn vload(&mut self, size: u32, v: R, i: &Instruction) {
         if !self.ordered {
-            match self.addr(size, i) {
+            match self.addr(size, i, false) {
                 Addr::Off(b, o) => { self.a.vmem_i(true, size, v, b, o); }
                 Addr::Index(b, x, s) => self.a.vmem_r(true, size, v, b, x, s),
             }
@@ -35,7 +35,7 @@ impl Tr {
     }
     fn vstore(&mut self, size: u32, v: R, i: &Instruction) {
         if !self.ordered {
-            match self.addr(size, i) {
+            match self.addr(size, i, true) {
                 Addr::Off(b, o) => { self.a.vmem_i(false, size, v, b, o); }
                 Addr::Index(b, x, s) => self.a.vmem_r(false, size, v, b, x, s),
             }
@@ -86,7 +86,8 @@ impl Tr {
             if load { for (v, t) in [(lo, 1), (hi, 3)] { self.a.fgen(true, true, 7, v, t); self.a.ins_r(3, v, 1, t + 1) } }
             return;
         }
-        let (b, o) = match self.addr(4, i) {
+        let place = if self.machine { self.found(32, i, !load) } else { self.addr(4, i, !load) };
+        let (b, o) = match place {
             Addr::Off(b, o) => (b, o),
             Addr::Index(b, x, s) => { self.a.add(true, 0, b, x, Sh::Lsl, if s { 4 } else { 0 }); (0, 0) }
         };

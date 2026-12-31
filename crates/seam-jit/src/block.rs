@@ -1,7 +1,8 @@
 //! From guest code to a block: what belongs to it, which flags are read later,
 //! and its ways out.
-use crate::cache::{decode, Cache, Special};
+use crate::cache::Special;
 use crate::LOOKUP_BITS;
+use seam_x86::sys::{Tables, LUT_BITS, TLB_BITS};
 use seam_a64::{cc, Asm, Fix, Sh, R, SP, ZR};
 use seam_thunk::{Kind, Native, Patch};
 use seam_x86::Cpu;
@@ -17,6 +18,10 @@ pub const LUT: R = 26;
 /// Expected returns: pairs of guest and host address.
 pub const RAS: R = 27;
 pub const CPU: R = 28;
+/// In a machine: the page of the code that runs, with the address space in its lowest bits.
+pub const HERE: R = 27;
+/// In a machine, what `RAS` is for a process.
+pub const RETURNS: R = 29;
 pub fn gpr(k: usize) -> R { if k < 12 { 6 + k as R } else { 7 + k as R } }
 pub fn xmm(r: Register) -> R { 16 + r.number() as R }
 
@@ -30,6 +35,20 @@ pub const NZCV_FLAGS: u32 = FC | FZ | FS | FO;
 pub const FLAGS: u32 = NZCV_FLAGS | FP | FA;
 
 const MAX: usize = 100;
+
+/// Where code to be translated comes from, and what the translation may rely on.
+pub trait Source {
+    /// The instruction there, if it belongs to the block. A change to it must end the block's life.
+    fn take(&mut self, pc: u64, first: bool) -> Option<Instruction>;
+    /// The instruction there, if a change to it would end the block's life as well.
+    fn peek(&mut self, pc: u64) -> Option<Instruction>;
+    fn special(&mut self, _pc: u64) -> Special { Special::No }
+    fn patch(&self, _pc: u64) -> Option<Patch> { None }
+    fn stubs(&self) -> crate::cache::Stubs;
+    /// For a whole machine: is the block valid at any virtual address with the same place in its page?
+    fn machine(&self) -> Option<bool> { None }
+}
+
 
 pub struct Block {
     pub pc: u64,
@@ -49,7 +68,13 @@ pub struct Block {
     #[allow(clippy::vec_box, dead_code)]
     pub decoded: Vec<Box<Instruction>>,
     pub interpreted: Vec<&'static str>,
+    pub sites: Vec<Site>,
 }
+
+/// A place where the TLB may not know the address. If the page is not there, this is how the guest's state
+/// at the instruction is put together.
+pub struct Site { pub at: u32, pub pc: u64, pub flags: Option<Flags>, pub dirt: Dirt }
+struct Miss { check: Fix, back: usize, address: R, what: u16, pc: u64, flags: Option<Flags>, dirt: Dirt }
 
 /// Where the guest's SF, ZF, CF and OF are.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,12 +142,11 @@ fn high_use(i: &Instruction) -> (u16, u16) {
     (read, write)
 }
 /// Upper halves that code from `start` on may read before it writes them. If in doubt, all.
-fn high_live(k: &mut Cache, start: u64, depth: u32) -> u16 {
+fn high_live(k: &mut dyn Source, start: u64, depth: u32) -> u16 {
     let (mut open, mut live, mut pc) = (0xffffu16, 0u16, start);
     for _ in 0..64 {
-        if !k.can_read(pc) || !k.can_read(pc + 14) || k.is_writable(pc) || !matches!(k.special(pc), Special::No) { break }
-        let i = decode(pc);
-        if i.is_invalid() { break }
+        if !matches!(k.special(pc), Special::No) { break }
+        let Some(i) = k.peek(pc) else { break };
         let (read, write) = high_use(&i);
         live |= read & open;
         open &= !write;
@@ -158,11 +182,18 @@ pub struct Tr {
     exits: Vec<(Fix, Option<Fix>, u64, Dirt)>,
     bails: Vec<(Fix, u64, u64, Dirt)>,
     atomics: Vec<(u32, u64, Dirt)>,
-    step: usize,
-    exit: usize,
-    ret_miss: usize,
+    stubs: crate::cache::Stubs,
     decoded: Vec<Box<Instruction>>,
     interpreted: Vec<&'static str>,
+    /// For a whole machine, not a process.
+    pub machine: bool,
+    /// Addresses in the code are relative to `HERE`, so that it can be shared.
+    relative: bool,
+    /// Where the page of the block was when it was translated.
+    page: u64,
+    /// The instruction that is being translated.
+    now: u64,
+    misses: Vec<Miss>,
 }
 
 /// Flags that an instruction certainly overwrites.
@@ -185,13 +216,10 @@ fn read(i: &Instruction) -> u32 {
 }
 
 /// Flags that code from `pc` on may read before it writes them. If in doubt, all.
-fn live_at(k: &mut Cache, mut pc: u64, depth: u32) -> u32 {
+fn live_at(k: &mut dyn Source, mut pc: u64, depth: u32) -> u32 {
     let (mut open, mut live) = (FLAGS, 0);
     for _ in 0..16 {
-        // What is there now can be replaced without this block being thrown away.
-        if !k.can_read(pc) || !k.can_read(pc + 14) || k.is_writable(pc) { return live | open }
-        let i = decode(pc);
-        if i.is_invalid() { return live | open }
+        let Some(i) = k.peek(pc) else { return live | open };
         live |= read(&i) & open;
         open &= !killed(&i);
         if open == 0 { return live }
@@ -206,20 +234,26 @@ fn live_at(k: &mut Cache, mut pc: u64, depth: u32) -> u32 {
     live | open
 }
 
+/// Instructions after which the processor may work in another way, or look at memory differently.
+fn turns(i: &Instruction) -> bool {
+    use Mnemonic::*;
+    matches!(i.mnemonic(), Hlt | Wrmsr | Invlpg | Invpcid | Lgdt | Lidt | Lldt | Ltr | Lmsw | Xsetbv | Int1 | Int3 | Int)
+        || i.mnemonic() == Mov && i.op0_kind() == OpKind::Register && (i.op0_register().is_cr() || i.op0_register().is_dr())
+}
+
 enum End { Jump(u64), Other }
 
-fn collect(k: &mut Cache, start: u64) -> (Vec<Ins>, End) {
+fn collect(k: &mut dyn Source, start: u64) -> (Vec<Ins>, End) {
     use seam_x86::iced_x86::FlowControl;
     let mut v: Vec<Ins> = Vec::new();
     let mut pc = start;
     let mut follows = 0;
+    let machine = k.machine().is_some();
     let end = loop {
         if v.len() == MAX { break End::Jump(pc) }
         if !v.is_empty() && !matches!(k.special(pc), Special::No) { break End::Jump(pc) }
         // Only the first instruction must be there: the guest is about to run it.
-        if !v.is_empty() && !k.can_read(pc) { break End::Jump(pc) }
-        k.guard(pc);
-        let i = decode(pc);
+        let Some(i) = k.take(pc, v.is_empty()) else { break End::Jump(pc) };
         if i.is_jmp_short_or_near() {
             let to = i.near_branch_target();
             v.push(Ins { i, live_in: 0, live_out: 0, at_target: 0 });
@@ -229,7 +263,7 @@ fn collect(k: &mut Cache, start: u64) -> (Vec<Ins>, End) {
         }
         let at_target = if i.is_jcc_short_or_near() { live_at(k, i.near_branch_target(), 2) } else { 0 };
         let more = matches!(i.flow_control(), FlowControl::Next | FlowControl::ConditionalBranch)
-            && !matches!(i.mnemonic(), Mnemonic::Jrcxz | Mnemonic::Jecxz | Mnemonic::Loop | Mnemonic::Loope | Mnemonic::Loopne);
+            && !matches!(i.mnemonic(), Mnemonic::Jrcxz | Mnemonic::Jecxz | Mnemonic::Loop | Mnemonic::Loope | Mnemonic::Loopne) && !(machine && turns(&i));
         v.push(Ins { i, live_in: 0, live_out: 0, at_target });
         if !more { break End::Other }
         pc = i.next_ip();
@@ -266,16 +300,45 @@ pub fn lookup(a: &mut Asm, call: bool, miss: usize, base: usize) {
     if let Some(f) = after { a.fix(f) }
 }
 
+/// The same in a machine, where the address space counts as well, and interrupts may wait.
+pub fn lookup_in(a: &mut Asm, call: bool, miss: usize, base: usize, relative: bool) {
+    a.mem_i(true, 2, 1, CPU, crate::PENDING);
+    let wait = a.cbnz(false, 1);
+    a.eor(true, 1, 0, 0, Sh::Lsr, 12);
+    a.ubfiz(true, 1, 1, 4, LUT_BITS);
+    a.add_i(true, 2, LUT, std::mem::offset_of!(Tables, lut) as u64);
+    a.add(true, 1, 2, 1, Sh::Lsl, 0);
+    a.pair(true, 2, 2, 3, 1, 0);
+    a.eor(true, 1, 0, HERE, Sh::Lsl, 52);
+    a.sub(true, 2, 2, 1, Sh::Lsl, 0);
+    let bad = a.cbnz(true, 2);
+    if relative { turn(a) }
+    if call { a.blr(3) } else { a.br(3) }
+    let after = call.then(|| a.b());
+    a.fix(bad);
+    a.fix(wait);
+    a.imm(1, 0);
+    a.imm(2, 0);
+    let here = base + a.here();
+    a.w(0x1400_0000 | (miss as i64 - here as i64) as u32 & 0x03ff_ffff);
+    if let Some(f) = after { a.fix(f) }
+}
+/// Go on in the page of x0. Takes x1.
+fn turn(a: &mut Asm) {
+    a.lsr_i(true, 1, 0, 12);
+    a.bfi(true, HERE, 1, 12, 52);
+}
+
 /// The guest instruction that the code at `at` belongs to.
 fn pc_of(places: &[(u32, u64)], at: usize) -> u64 { places[places.partition_point(|(o, _)| *o as usize <= at) - 1].1 }
 
-pub fn translate(k: &mut Cache, base: usize, pc: u64, ordered: bool) -> (Vec<u32>, Block) {
+pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Vec<u32>, Block) {
     // What is special here: a native function, and is it one that gives an ordinary number or nothing?
     let native = match k.special(pc) {
         Special::No => None,
-        Special::Native => Some(match k.patches.get(&pc) {
-            Some(Patch::Always(n)) => (seam_thunk::native(*n), false),
-            Some(Patch::Number(n)) => (seam_thunk::native(*n), true),
+        Special::Native => Some(match k.patch(pc) {
+            Some(Patch::Always(n)) => (seam_thunk::native(n), false),
+            Some(Patch::Number(n)) => (seam_thunk::native(n), true),
             _ if pc >= 1 << 47 => (Some(seam_thunk::by_address(pc)), false),
             _ => (seam_thunk::marked(pc).and_then(seam_thunk::native), false),
         }),
@@ -285,7 +348,8 @@ pub fn translate(k: &mut Cache, base: usize, pc: u64, ordered: bool) -> (Vec<u32
     let alone = native.is_some_and(|n| !n.1);
     let (list, end) = if alone { (vec![], End::Other) } else { collect(k, pc) };
     let mut t = Tr { a: Asm::default(), base, ordered, live_in: 0, live_out: 0, flags: Flags::Saved, saved: true, high: High::default(), dirt: vec![],
-        exits: vec![], bails: vec![], atomics: vec![], step: k.code.stubs.step, exit: k.code.stubs.exit, ret_miss: k.code.stubs.ret_miss, decoded: vec![], interpreted: vec![] };
+        exits: vec![], bails: vec![], atomics: vec![], stubs: k.stubs(), decoded: vec![], interpreted: vec![],
+        machine: k.machine().is_some(), relative: k.machine() == Some(true), page: pc & !4095, now: pc, misses: vec![] };
     let mut places = Vec::with_capacity(list.len());
     let mut pages: Vec<u64> = Vec::new();
     match native {
@@ -298,6 +362,7 @@ pub fn translate(k: &mut Cache, base: usize, pc: u64, ordered: bool) -> (Vec<u32
         for p in [x.i.ip() >> 12, (x.i.next_ip() - 1) >> 12] { if !pages.contains(&p) { pages.push(p) } }
         t.live_in = x.live_in;
         t.live_out = x.live_out;
+        t.now = x.i.ip();
         t.one(&x.i, x.at_target);
     }
     if let End::Jump(to) = end {
@@ -320,14 +385,15 @@ pub fn translate(k: &mut Cache, base: usize, pc: u64, ordered: bool) -> (Vec<u32
             t.a.fix(c);
             if dirty { let live = high_live(k, to, 2); wash(&mut t.a, &dirt, live) }
             if back { t.poll(to) }
+            if t.leaves_page(to) { t.guest(0, to); t.look(false); continue }
             if back || dirty { (t.a.b(), None) } else { (t.a.b(), Some(c)) }
         } else { (site, None) };
         t.a.fix(site);
         let f = t.a.adr(1);
         t.a.fix_to(f, site.0);
         if let Some(c) = cond { let f = t.a.adr(2); t.a.fix_to(f, c.0) } else { t.a.imm(2, 0) }
-        t.a.imm(0, to);
-        t.b_abs(t.exit);
+        t.guest(0, to);
+        t.b_abs(t.stubs.exit);
         exits.push((site.0, cond.map(|c| c.0), to));
     }
     for (f, at, why, dirt) in std::mem::take(&mut t.bails) {
@@ -341,9 +407,19 @@ pub fn translate(k: &mut Cache, base: usize, pc: u64, ordered: bool) -> (Vec<u32
         wash(&mut t.a, &dirt, 0xffff);
         t.leave(at, 1);
     }
+    let mut sites = Vec::new();
+    for m in std::mem::take(&mut t.misses) {
+        t.a.fix(m.check);
+        t.a.mov(true, 5, m.address);
+        t.a.movz(18, m.what, 0);
+        let d = t.stubs.miss as i64 - (t.base + t.a.here()) as i64;
+        t.a.w(0x9400_0000 | d as u32 & 0x03ff_ffff);
+        sites.push(Site { at: t.a.here() as u32, pc: m.pc, flags: m.flags, dirt: m.dirt });
+        t.a.b_to(m.back);
+    }
     let again = t.a.here();
     t.leave(pc, 0);
-    (t.a.code, Block { pc, len: 0, again, pages, exits, places, atomics, dirt: t.dirt, decoded: t.decoded, interpreted: t.interpreted })
+    (t.a.code, Block { pc, len: 0, again, pages, exits, places, atomics, dirt: t.dirt, decoded: t.decoded, interpreted: t.interpreted, sites })
 }
 
 impl Tr {
@@ -351,11 +427,43 @@ impl Tr {
         let d = to as i64 - (self.base + self.a.here()) as i64;
         self.a.w(0x1400_0000 | d as u32 & 0x03ff_ffff)
     }
+    /// A guest address in the code or next to it, into `d`.
+    pub fn guest(&mut self, d: R, to: u64) {
+        if !self.relative { return self.a.imm(d, to) }
+        self.a.logic_i(true, 0, d, HERE, !4095);
+        let v = to.wrapping_sub(self.page) as i64;
+        let (n, sub) = (v.unsigned_abs(), v < 0);
+        if n < 1 << 24 {
+            for part in [n & 0xfff, n & 0xfff000] {
+                if part != 0 { if sub { self.a.sub_i(true, d, d, part) } else { self.a.add_i(true, d, d, part) } }
+            }
+        } else { self.a.imm(5, v as u64); self.a.add(true, d, d, 5, Sh::Lsl, 0) }
+    }
+    /// What is at that address can be other code each time.
+    fn leaves_page(&self, to: u64) -> bool { self.relative && to & !4095 != self.page }
+    /// Go to guest address x0.
+    fn look(&mut self, call: bool) {
+        if self.machine { lookup_in(&mut self.a, call, self.stubs.exit, self.base, self.relative) } else { lookup(&mut self.a, call, self.stubs.exit, self.base) }
+    }
+    /// Find `bytes` bytes at the guest address in `r`: afterwards they are at x30 + `r`. Takes x5 and x18.
+    /// Leaves the instruction if it cannot be, so nothing may have changed yet.
+    pub fn check(&mut self, r: R, bytes: u32, write: bool) {
+        self.a.ubfx(true, 5, r, 12, TLB_BITS);
+        self.a.add(true, 5, LUT, 5, Sh::Lsl, 5);
+        self.a.pair(true, 2, 18, 30, 5, if write { 16 } else { 0 });
+        if bytes > 1 { self.a.add_i(true, 5, r, bytes as u64 - 1) } else { self.a.mov(true, 5, r) }
+        self.a.bfi(true, 5, HERE, 0, 12);
+        self.a.sub(true, 5, 5, 18, Sh::Lsl, 0);
+        let check = self.a.cbnz(true, 5);
+        let flags = (!self.saved).then_some(self.flags);
+        let dirt = self.high.dirt();
+        self.misses.push(Miss { check, back: self.a.here(), address: r, what: bytes as u16 | (write as u16) << 8, pc: self.now, flags, dirt });
+    }
     fn leave(&mut self, at: u64, why: u64) {
-        self.a.imm(0, at);
+        self.guest(0, at);
         self.a.imm(1, why);
         self.a.imm(2, 0);
-        self.b_abs(self.exit);
+        self.b_abs(self.stubs.exit);
     }
     /// Every loop goes back somewhere: look there whether a signal waits.
     fn poll(&mut self, to: u64) {
@@ -364,7 +472,10 @@ impl Tr {
         let d = self.high.dirt();
         self.bails.push((f, to, 0, d));
     }
-    fn go(&mut self, to: u64) { let f = self.a.b(); self.exits.push((f, None, to, vec![])) }
+    fn go(&mut self, to: u64) {
+        if self.leaves_page(to) { self.guest(0, to); return self.look(false) }
+        let f = self.a.b(); self.exits.push((f, None, to, vec![]))
+    }
 
     // Flags.
     pub fn need(&self, f: u32) -> bool { self.live_out & f != 0 }
@@ -445,17 +556,32 @@ impl Tr {
     }
 
     fn ret(&mut self, more: u64) {
-        self.a.ldr_post(0, gpr(4), 8);
+        if self.machine {
+            self.check(gpr(4), 8, false);
+            self.a.mem_r(true, 3, 0, 30, gpr(4), false);
+            self.a.add_i(true, gpr(4), gpr(4), 8);
+        } else { self.a.ldr_post(0, gpr(4), 8) }
         if more != 0 {
             self.a.imm(1, more);
             self.a.add(true, gpr(4), gpr(4), 1, Sh::Lsl, 0);
+        }
+        if self.machine {
+            self.a.eor(true, 1, 0, HERE, Sh::Lsl, 52);
+            self.a.pair(true, 1, 2, 30, RETURNS, 16);
+            self.a.sub(true, 2, 2, 1, Sh::Lsl, 0);
+            let bad = self.a.cbnz(true, 2);
+            if self.relative { turn(&mut self.a) }
+            self.a.ret(30);
+            self.a.fix(bad);
+            self.a.imm(3, self.relative as u64);
+            return self.b_abs(self.stubs.ret_miss);
         }
         self.a.pair(true, 1, 2, 30, RAS, 16);
         self.a.eor(true, 2, 2, 0, Sh::Lsl, 0);
         let bad = self.a.cbnz(true, 2);
         self.a.ret(30);
         self.a.fix(bad);
-        self.b_abs(self.ret_miss);
+        self.b_abs(self.stubs.ret_miss);
     }
 
     fn integers(&mut self, load: bool) { for k in (0..N_GPR).step_by(2) { self.a.pair(load, 2, gpr(k), gpr(k + 1), CPU, 8 * k as i32) } }
@@ -579,7 +705,7 @@ impl Tr {
         let b = Box::new(*i);
         self.a.imm(0, &*b as *const _ as u64);
         self.decoded.push(b);
-        let d = self.step as i64 - (self.base + self.a.here()) as i64;
+        let d = self.stubs.step as i64 - (self.base + self.a.here()) as i64;
         self.a.w(0x9400_0000 | d as u32 & 0x03ff_ffff);
         self.set(Flags::Saved);
         self.high.held.clear();
@@ -604,20 +730,33 @@ impl Tr {
                 match i.mnemonic() {
                     Jmp if i.is_jmp_near_indirect() => {
                         self.target(i);
-                        lookup(&mut self.a, false, self.exit, self.base)
+                        self.look(false)
                     }
                     Call if i.is_call_near() || i.is_call_near_indirect() => {
                         let direct = i.is_call_near();
                         if !direct { self.target(i) }
-                        self.a.imm(1, i.next_ip());
-                        self.a.str_pre(1, gpr(4), -8);
-                        let after = self.a.adr(2);
-                        self.a.pair(false, 3, 1, 2, RAS, -16);
-                        if direct {
+                        self.guest(1, i.next_ip());
+                        let after = if self.machine {
+                            self.a.sub_i(true, 3, gpr(4), 8);
+                            self.check(3, 8, true);
+                            self.a.mem_r(false, 3, 1, 30, 3, false);
+                            self.a.mov(true, gpr(4), 3);
+                            self.a.eor(true, 1, 1, HERE, Sh::Lsl, 52);
+                            let after = self.a.adr(2);
+                            self.a.pair(false, 3, 1, 2, RETURNS, -16);
+                            after
+                        } else {
+                            self.a.str_pre(1, gpr(4), -8);
+                            let after = self.a.adr(2);
+                            self.a.pair(false, 3, 1, 2, RAS, -16);
+                            after
+                        };
+                        if direct && self.leaves_page(i.near_branch_target()) { self.guest(0, i.near_branch_target()); self.look(true) }
+                        else if direct {
                             self.a.w(0x9400_0000);
                             let f = Fix(self.a.here() - 1);
                             self.exits.push((f, None, i.near_branch_target(), vec![]));
-                        } else { lookup(&mut self.a, true, self.exit, self.base) }
+                        } else { self.look(true) }
                         self.a.fix(after);
                         self.go(i.next_ip())
                     }
@@ -628,6 +767,11 @@ impl Tr {
                 }
             }
             Syscall | Int3 | Ud2 | INVALID | Hlt | Jrcxz | Jecxz | Loop | Loope | Loopne => {
+                self.high_wash(0xffff);
+                self.save_flags(FLAGS);
+                self.leave(i.ip(), 1)
+            }
+            _ if self.machine && turns(i) => {
                 self.high_wash(0xffff);
                 self.save_flags(FLAGS);
                 self.leave(i.ip(), 1)

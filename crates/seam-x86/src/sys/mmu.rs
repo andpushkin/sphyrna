@@ -5,7 +5,7 @@
 use super::{Fault, Sys};
 use seam_mem::Ram;
 
-pub const TLB_BITS: u32 = 9;
+pub const TLB_BITS: u32 = 12;
 pub const LUT_BITS: u32 = 13;
 const PAGE: u64 = 4096;
 /// The address space of supervisor code. Its entries for pages that are not global go when CR3 changes.
@@ -27,6 +27,8 @@ impl Tables {
     pub fn new() -> Box<Tables> { Box::new(Tables { tlb: [Entry::default(); 1 << TLB_BITS], lut: [[0; 2]; 1 << LUT_BITS] }) }
 }
 
+/// Where an address is in `Tables::lut`.
+pub fn lut_slot(a: u64) -> usize { (a ^ a >> 12) as usize & ((1 << LUT_BITS) - 1) }
 fn slot(a: u64) -> usize { (a >> 12) as usize & ((1 << TLB_BITS) - 1) }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

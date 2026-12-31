@@ -22,15 +22,13 @@ pub struct Local {
     command: [u32; 2],
     count: u32,
     divide: u32,
-    /// When the timer goes off next, by the processor's counter; MAX if never.
+    /// When the timer goes off next, on the clock; MAX if never.
     pub due: u64,
-    /// The processor's counter minus the clock.
-    pub ahead: u64,
 }
 impl Local {
     pub fn new() -> Local {
         Local { wanted: Set::default(), active: Set::default(), tpr: 0, ldr: 0, dfr: !0, spurious: 0xff, table: [1 << 16; 6], command: [0; 2],
-            count: 0, divide: 0, due: u64::MAX, ahead: 0 }
+            count: 0, divide: 0, due: u64::MAX }
     }
     pub fn request(&mut self, v: u8) { if v >= 16 { self.wanted.put(v) } }
 
@@ -58,7 +56,7 @@ impl Local {
         if self.table[0] >> 16 & 1 == 0 { self.request(self.table[0] as u8) }
     }
     pub fn set_deadline(&mut self, v: u64) {
-        if self.table[0] >> 17 & 3 == 2 { self.due = if v == 0 { u64::MAX } else { v.wrapping_sub(self.ahead) } }
+        if self.table[0] >> 17 & 3 == 2 { self.due = if v == 0 { u64::MAX } else { v } }
     }
 
     pub fn read(&self, at: u64) -> u32 {

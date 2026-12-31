@@ -56,8 +56,14 @@ pub struct Cpu {
     /// The rest of the processor, if there is a whole machine around it and not a Linux process.
     pub sys: Option<Box<sys::Sys>>,
     pub kernel_gs: u64,
+    pub spill: Spill,
     pub fpu: Fpu,
 }
+/// Where translated code for a machine leaves what it is working on while the TLB is filled.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Default)]
+pub struct Spill { pub v: [u128; 16], pub x: [u64; 8] }
+
 /// TF, IOPL, NT, RF, AC and ID.
 pub const MORE: u64 = 1 << 8 | 3 << 12 | 1 << 14 | 1 << 16 | 1 << 18 | 1 << 21;
 
@@ -65,7 +71,7 @@ impl Default for Cpu {
     fn default() -> Self {
         Cpu { gpr: [0; 16], rip: 0, nzcv: 0, pf: 1, af: 0, fs: 0, gs: 0, df: 0, ordered: 0,
               jit: [0; 8], xmm: [0; 16], mxcsr: 0x1f80, pending: 0, outside: 0, high: [0; 16],
-              iflag: 1, waiting: 0, more: 0, sys: None, kernel_gs: 0, fpu: Fpu::default() }
+              iflag: 1, waiting: 0, more: 0, sys: None, kernel_gs: 0, spill: Spill::default(), fpu: Fpu::default() }
     }
 }
 

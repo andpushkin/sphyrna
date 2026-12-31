@@ -7,9 +7,10 @@ use seam_x86::Cpu;
 use std::ffi::OsString;
 use std::fs::File;
 
-const USAGE: &str = "usage: seam boot --kernel FILE [--initrd FILE] [--append TEXT] [--memory MIB] [--cpu v1|v2|v3]";
+const USAGE: &str = "usage: seam boot --kernel FILE [--initrd FILE] [--append TEXT] [--memory MIB] [--cpu v1|v2|v3] [--interp]";
 
 pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
+    let mut interpret = false;
     let (mut kernel, mut initrd, mut append, mut memory) = (None, None, String::from("console=ttyS0"), 2048u64);
     while let Some(a) = args.next() {
         let a = a.to_string_lossy().into_owned();
@@ -19,6 +20,7 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
             "--initrd" => initrd = Some(open(value())),
             "--append" => append = value().to_string_lossy().into_owned(),
             "--memory" => memory = value().to_str().and_then(|s| s.parse().ok()).unwrap_or_else(|| fail("--memory needs a number of MiB")),
+            "--interp" => interpret = true,
             "--cpu" => seam_x86::limit(crate::cpu_level(value().to_str())),
             _ => { eprintln!("{USAGE}"); std::process::exit(if a == "--help" || a == "-h" { 0 } else { 127 }) }
         }
@@ -36,7 +38,7 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
     c.gpr[6] = start.rsi;
     let (c, pending) = seam_jit::full::flag(Box::leak(Box::new(c)));
     kick.attach(pending);
-    let end = seam_jit::full::run(c, pending);
+    let end = seam_jit::full::run(c, pending, interpret);
     std::process::exit(match end { End::Off => 0, End::Reset => 3 })
 }
 
