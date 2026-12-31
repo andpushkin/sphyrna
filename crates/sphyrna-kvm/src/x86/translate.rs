@@ -9,8 +9,8 @@
 //! The guest's flags stay in the host's as long as nothing changes those, and go to `Cpu::flags` only if something may read them later.
 use super::asm::*;
 use super::stats;
-use crate::numbers::{ends, is_branch, is_direct, reads_flags, JUMP_SLOTS, PAGE_SLOTS};
-use super::vm::{CODE, JUMPS, JUMPS_SIZE, PAGES, PAGE_NUMBERS, PAGE_PLACES, PINNED, STATE, USERS};
+use crate::numbers::{CALL_SLOTS, ends, is_branch, is_direct, reads_flags, JUMP_SLOTS, PAGE_SLOTS};
+use super::vm::{CALLS, CODE, JUMPS, JUMPS_SIZE, PAGES, PAGE_NUMBERS, PAGE_PLACES, PINNED, STATE, USERS};
 use sphyrna_arm::sys::{self, key};
 use sphyrna_arm::{bit, bits, logical_mask, signed, Cpu};
 use std::mem::offset_of;
@@ -22,6 +22,8 @@ pub const HERE: usize = 16;
 pub const USER_TAG: usize = 18;
 /// What is added to addresses, if `gs` cannot do it.
 pub const BIAS: usize = 20;
+/// After how many more misses of `CALLS` to say so.
+pub const MISSES: usize = 17;
 /// A place for a vector register.
 pub const SPARE: i32 = jit(22);
 
@@ -49,20 +51,41 @@ pub const NOBODY: u64 = 4095;
 const fn jit(n: usize) -> i32 { (offset_of!(Cpu, jit) + 8 * n) as i32 }
 macro_rules! field { ($f:ident) => { offset_of!(Cpu, $f) as i32 } }
 
-/// Code at the start of the memory for it, which all blocks share: what to do if a lookup finds nothing.
+/// Code at the start of the memory for it, which all blocks share: where to go on if `CALLS` does not know. rax has the address with the tag.
+/// One table has the pages of this address space with code, and the place of each in the guest's memory. Another has the translated
+/// code by that place, whatever program it is for.
 pub fn shared() -> Vec<u8> {
     let mut a = Asm::default();
-    for why in [LOOKUP, MISSING] {
-        a.code.resize(a.at().next_multiple_of(SHARED), 0xcc);
-        a.store(8, state(field!(pc)), RAX);
-        a.imm(RAX, why as u64);
-        a.raw(&[0x0f, 0x05]);
-    }
-    a.code.resize(2 * SHARED, 0xcc);
+    let exit = |a: &mut Asm, why: u32| { a.store(8, state(field!(pc)), RAX); a.imm(RAX, why as u64); a.raw(&[0x0f, 0x05]) };
+    a.alu(SUB, true, RAX, state(field!(tag)));
+    // At times it is worth to put it into `CALLS`.
+    a.op(0, false, &[0xff], 1, state(jit(MISSES)), false);
+    let often = a.jcc(E);
+    a.mov(false, RCX, RAX);
+    a.shift(SHR, false, RCX, 12);
+    a.alu_imm(AND, false, RCX, PAGE_SLOTS as i32 - 1);
+    a.mov(true, R11, state(jit(HERE)));
+    a.alu(ADD, true, R11, state(field!(tag)));
+    a.alu(CMP, true, R11, table(PAGES, 3));
+    let s = a.jcc(NE);
+    a.alu_imm(AND, false, RAX, 0xfff);
+    a.alu(ADD, true, RAX, table(PAGE_PLACES, 3));
+    a.mov(false, RCX, RAX);
+    a.alu_imm(AND, false, RCX, (4 * JUMP_SLOTS - 4) as i32);
+    let slot = table(JUMPS, 2);
+    a.alu(CMP, true, RAX, slot);
+    let t = a.jcc(NE);
+    a.op(0, false, &[0xff], 4, Mem { disp: slot.disp + 8, ..slot }, false);
+    a.here(often);
+    a.here(s);
+    exit(&mut a, LOOKUP);
+    a.here(t);
+    exit(&mut a, MISSING);
+    assert!(a.at() <= SHARED);
     a.code
 }
-/// The size of each of them.
-pub const SHARED: usize = 32;
+/// Where the code of blocks begins.
+pub const SHARED: usize = 256;
 
 /// What a block depends on besides its instructions.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -100,7 +123,7 @@ pub struct Out {
     pub rare: u32,
     /// Distances of jumps between the two parts, and those to `shared`.
     pub between: Vec<u32>,
-    pub shared: Vec<(u32, u32)>,
+    pub shared: Vec<u32>,
     /// Where jumps go that need not look for interrupts.
     pub entry: u32,
     pub instructions: usize,
@@ -127,7 +150,7 @@ pub struct Block<'a> {
     flags: Flags,
     pub faults: Vec<Fault>,
     late: Vec<Late>,
-    shared: Vec<(u32, u32)>,
+    shared: Vec<u32>,
     pub constants: &'a mut Vec<u128>,
     /// Vector registers whose upper half is known to be zero, and those where all but the lowest 32 bits are.
     pub clean: u32,
@@ -184,6 +207,9 @@ impl<'a> Block<'a> {
         b.late.push(Late::Exit(s, POLL | (4 * first as u32) << 8));
         let entry = b.a.at() as u32;
         b.count(stats::BLOCKS);
+        // How many instructions there are is known at the end.
+        if stats::ON { b.a.op(0, true, &[0x81], ADD, state(jit(stats::INSTRUCTIONS + 2 * mode.el as usize)), false); b.a.raw(&[0; 4]) }
+        let counted = b.a.at();
         while b.index < n && !b.done {
             let i = page(b.index).unwrap_or(0);
             let before = reads_flags(i) || needed[b.index - first] && !sets_flags(i);
@@ -206,6 +232,7 @@ impl<'a> Block<'a> {
             b.index += 1
         }
         if !b.done { b.save(); b.jump(4 * b.index as i32) }
+        if stats::ON { let n = ((b.index - first) as u32).to_le_bytes(); b.a.code[counted - 4..counted].copy_from_slice(&n) }
         // There must be room at `entry` for what `Engine::stale` writes there.
         let least = entry as usize + 7;
         if b.a.at() < least { b.a.code.resize(least, 0x90) }
@@ -396,31 +423,22 @@ impl<'a> Block<'a> {
         let site = a.jmp();
         self.late.push(Late::FarSlow { from: [s, t], site, place, to })
     }
-    /// Go to the address in rax. One table has the pages of this address space with code, and the place of each in the guest's memory.
-    /// Another has the translated code by that place, whatever program it is for.
+    /// Go to the address in rax. A table has the code for it in this address space; if not, `shared` looks further.
     fn lookup(&mut self) {
         self.count(stats::LOOKUPS);
         let a = &mut self.a;
         a.clobber = true;
-        a.mov(false, RCX, RAX);
-        a.shift(SHR, false, RCX, 12);
-        a.alu_imm(AND, false, RCX, PAGE_SLOTS as i32 - 1);
         a.mov(true, R11, RAX);
         a.alu_imm(AND, true, R11, -4096);
         a.store(8, state(jit(HERE)), R11);
-        a.alu(ADD, true, R11, state(field!(tag)));
-        a.alu(CMP, true, R11, table(PAGES, 3));
-        let s = a.jcc(NE);
-        a.alu_imm(AND, false, RAX, 0xfff);
-        a.alu(ADD, true, RAX, table(PAGE_PLACES, 3));
         a.mov(false, RCX, RAX);
-        a.alu_imm(AND, false, RCX, (4 * JUMP_SLOTS - 4) as i32);
-        let slot = Mem { base: RSP, index: Some((RCX, 2)), disp: (JUMPS - STATE) as i32, gs: false };
+        a.alu_imm(AND, false, RCX, (4 * CALL_SLOTS - 4) as i32);
+        a.alu(ADD, true, RAX, state(field!(tag)));
+        let slot = table(CALLS, 2);
         a.alu(CMP, true, RAX, slot);
-        let t = a.jcc(NE);
+        let s = a.jcc(NE);
         a.op(0, false, &[0xff], 4, Mem { disp: slot.disp + 8, ..slot }, false);
-        // For the second one, rax is not the address any more. `Engine::go` puts the two together.
-        self.shared.extend([(s as u32, LOOKUP), (t as u32, MISSING)])
+        self.shared.push(s as u32)
     }
 
     /// The part that rarely runs. Gives the jumps to fill in, and the distances between the two parts.

@@ -7,7 +7,7 @@
 //! In ring 3 it runs translated code of the guest, with page tables that have the guest's memory and only a small
 //! window of ours. `enter` goes there, and comes back with the reason when that code stops.
 use crate::ioctl;
-use crate::numbers::PAGE_SLOTS;
+use crate::numbers::{CALL_SLOTS, PAGE_SLOTS};
 use sphyrna_arm::Cpu;
 use sphyrna_mem::Ram;
 use std::arch::global_asm;
@@ -29,15 +29,17 @@ pub const PAGES: usize = 0x20_0000;
 pub const PAGE_PLACES: usize = PAGES + 8 * PAGE_SLOTS;
 pub const PAGE_NUMBERS: usize = PAGE_PLACES + 8 * PAGE_SLOTS;
 const PAGES_END: usize = PAGE_NUMBERS + 4 * PAGE_SLOTS;
-pub const JUMPS: usize = 0x40_0000;
+/// The table of code by its address, for returns and calls through registers: the address with the tag of its address space, and the code.
+pub const CALLS: usize = 0x40_0000;
+pub const JUMPS: usize = 0x60_0000;
 pub const JUMPS_SIZE: usize = 8 << 20;
 pub const CODE: usize = JUMPS + JUMPS_SIZE;
-pub const CODE_SIZE: usize = 244 << 20;
+pub const CODE_SIZE: usize = 242 << 20;
 const POOL: usize = CODE + CODE_SIZE;
 const POOL_SIZE: usize = 128 << 20;
 const SIZE: usize = POOL + POOL_SIZE;
 // The pages of the state, and what else there is of it, are where `add_window` thinks.
-const _: () = assert!(offset_of!(Cpu, pending) == 0x1000 && offset_of!(Cpu, sp_el0) == 0x2000 && offset_of!(Cpu, sys) == 0x3000 && STATE + size_of::<Cpu>() <= USERS && PAGES_END <= JUMPS && PAGES_END % 0x1000 == 0);
+const _: () = assert!(offset_of!(Cpu, pending) == 0x1000 && offset_of!(Cpu, sp_el0) == 0x2000 && offset_of!(Cpu, sys) == 0x3000 && STATE + size_of::<Cpu>() <= USERS && PAGES_END <= CALLS && CALLS + 16 * CALL_SLOTS <= JUMPS && PAGES_END % 0x1000 == 0);
 
 /// Physical addresses in the machine: the guest's memory, the window with its page tables, and pieces of 1 GiB of this program.
 const RAM_AT: u64 = 64 << 30;
@@ -426,6 +428,7 @@ pub fn add_window(root: u64, kernel: bool) -> Option<()> {
     for at in (PAGES..PAGES_END).step_by(0x1000) { w(at, U | NX)? }
     for k in 0..4 { w(USERS + 0x1000 * k, U | NX)? }
     let large = |at: usize, flags: u64| map(root, WINDOW + at as u64, (ARENA_AT + at as u64) | flags | U | P | USED | LARGE, 2);
+    large(CALLS, NX)?;
     for k in 0..JUMPS_SIZE >> 21 { large(JUMPS + (k << 21), NX)? }
     for k in 0..CODE_SIZE >> 21 { large(CODE + (k << 21), 0)? }
     Some(())
@@ -461,7 +464,7 @@ impl Vm {
             let p = libc::mmap(std::ptr::null_mut(), SIZE + HUGE, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0);
             if p == libc::MAP_FAILED { return Err(Error::last_os_error()) }
             let base = (p as usize).next_multiple_of(HUGE) as *mut u8;
-            libc::madvise(base.add(JUMPS) as _, JUMPS_SIZE + CODE_SIZE, libc::MADV_HUGEPAGE);
+            libc::madvise(base.add(CALLS) as _, CODE + CODE_SIZE - CALLS, libc::MADV_HUGEPAGE);
             std::ptr::copy_nonoverlapping(&raw const sphyrna_gate, base, 0x1000);
             base
         };

@@ -9,7 +9,7 @@ mod tests;
 mod translate;
 pub(crate) mod vm;
 
-use crate::numbers::{control, page_slot, slot, JUMP_SLOTS, PAGE_SLOTS};
+use crate::numbers::{control, page_slot, slot, CALL_SLOTS, JUMP_SLOTS, PAGE_SLOTS};
 use space::{Space, HIGH, LOW};
 use sphyrna_arm::{bits, finish, signed, step, Cpu, Note, Sys};
 use sphyrna_mem::{End, Ram};
@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering::*};
 use translate::*;
-use vm::{Vm, CODE, CODE_SIZE, JUMPS, PAGES, PAGE_NUMBERS, PAGE_PLACES, STATE, USERS, WINDOW};
+use vm::{Vm, CALLS, CODE, CODE_SIZE, JUMPS, PAGES, PAGE_NUMBERS, PAGE_PLACES, STATE, USERS, WINDOW};
 
 /// For numbers that nobody chooses to be difficult.
 #[derive(Default)]
@@ -89,10 +89,13 @@ enum Which { Kernel, Flat, User }
 
 fn key(pa: u64, m: &Mode) -> (u64, u64) { (pa | m.bits(), m.fixed.unwrap_or(0)) }
 fn code(at: u32) -> u64 { WINDOW + CODE as u64 + at as u64 }
+/// How many misses of `CALLS` it takes until one gets its entry. An exit takes about as long as 60 of them.
+const AFTER: u64 = 128;
 /// Where the parts of blocks begin that rarely run.
 const RARE: usize = CODE_SIZE / 5 * 3 & !4095;
 /// What stands for a page in jumps that look for it, or None if it has no such number.
 fn page_number(pa: u64, m: &Mode) -> Option<u32> { (pa >> 32 == 0 && m.fixed.is_none()).then_some((pa >> 12) as u32 | (m.bits() >> 52) as u32 & 0x7f << 20 | 1 << 31) }
+fn call_slot(va: u64) -> usize { va as usize >> 2 & (CALL_SLOTS - 1) }
 /// The page of an address is not known any more.
 fn forget(va: u64) {
     let n = page_slot(va);
@@ -101,7 +104,7 @@ fn forget(va: u64) {
 }
 fn forget_pages() {
     // SAFETY: the tables are ours.
-    unsafe { vm::window(PAGES).write_bytes(0, 8 * PAGE_SLOTS); vm::window(PAGE_NUMBERS).write_bytes(0, 4 * PAGE_SLOTS) }
+    unsafe { vm::window(PAGES).write_bytes(0, 8 * PAGE_SLOTS); vm::window(PAGE_NUMBERS).write_bytes(0, 4 * PAGE_SLOTS); vm::window(CALLS).write_bytes(0, 16 * CALL_SLOTS) }
 }
 fn patch(at: u32, b: &[u8]) {
     assert!(at as usize + b.len() <= CODE_SIZE);
@@ -190,7 +193,7 @@ impl Engine {
         self.known.clear();
         self.pages.clear();
         patch(0, &translate::shared());
-        (self.free, self.free_rare) = (2 * SHARED, RARE);
+        (self.free, self.free_rare) = (SHARED, RARE);
         self.generation += 1;
         // SAFETY: the table is ours.
         unsafe { vm::window(JUMPS).write_bytes(0, 16 * JUMP_SLOTS) }
@@ -253,7 +256,8 @@ impl Engine {
                     unsafe { vm::window(USERS + 32 * ((va >> 12) as usize % USER_SLOTS)).write_bytes(0, 32) }
                     for s in self.spaces.iter_mut().filter(|s| asid.is_none() || s.asid == asid) {
                         s.clear_page(va.wrapping_add(LOW));
-                        s.code.remove(&(va >> 12));
+                        // SAFETY: the entries for this page, which are next to each other.
+                        if s.code.remove(&(va >> 12)).is_some() { unsafe { vm::window(CALLS + 16 * call_slot(va & !4095)).write_bytes(0, 16 * 1024) } }
                     }
                 }
                 Note::Code(pa) => self.stale(pa & !4095),
@@ -319,7 +323,7 @@ impl Engine {
             let d = i32::from_le_bytes(out.code[s as usize..s as usize + 4].try_into().unwrap());
             patch(to(s), &(to((s as i32 + 4 + d) as u32) as i32 - to(s) as i32 - 4).to_le_bytes())
         }
-        for (s, why) in out.shared { patch(to(s), &((if why == LOOKUP { 0 } else { SHARED }) as i32 - to(s) as i32 - 4).to_le_bytes()) }
+        for s in out.shared { patch(to(s), &(-(to(s) as i32) - 4).to_le_bytes()) }
         self.free += often.len().next_multiple_of(16);
         self.free_rare += rarely.len();
         for (k, v) in self.constants.iter().enumerate() {
@@ -472,8 +476,12 @@ fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
                     let to = code(e.blocks[n as usize].at);
                     if p.tag != 2 {
                         let at = e.learn(c.pc, &p, n) | c.pc & 4095;
-                        // SAFETY: an entry of our table.
-                        unsafe { (vm::window(JUMPS + 16 * slot(at)) as *mut [u64; 2]).write([at, to]) }
+                        // SAFETY: entries of our tables.
+                        unsafe {
+                            (vm::window(JUMPS + 16 * slot(at)) as *mut [u64; 2]).write([at, to]);
+                            (vm::window(CALLS + 16 * call_slot(c.pc)) as *mut [u64; 2]).write([c.pc.wrapping_add(p.tag), to])
+                        }
+                        c.jit[MISSES] = AFTER
                     }
                     at = to
                 }

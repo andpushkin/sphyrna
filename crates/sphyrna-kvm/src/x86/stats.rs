@@ -9,6 +9,8 @@ pub const ON: bool = cfg!(feature = "stats");
 /// Fields of `Cpu::jit` that translated code counts in, one for programs and one for the kernel: blocks that ran, and jumps to an address in a register.
 pub const BLOCKS: usize = 24;
 pub const LOOKUPS: usize = 26;
+/// The same for instructions in these blocks, though a block may be left before its end. The second is two further.
+pub const INSTRUCTIONS: usize = 19;
 /// Of these, for programs only: jumps to another page, the same with a condition, returns, and those that go anywhere.
 pub const FAR: usize = 28;
 pub const FAR_IF: usize = 29;
@@ -106,7 +108,8 @@ pub fn show() {
     eprintln!("lookups of programs, in millions: to other pages {a:.1}, with a condition {b:.1}, returns {d:.1}, others {e:.1}");
     for (el, name) in ["programs", "kernel"].iter().enumerate() {
         let (b, l) = (std::mem::take(&mut c.jit[BLOCKS + el]), std::mem::take(&mut c.jit[LOOKUPS + el]));
-        eprintln!("{name:9} translated code {:5.1}%; {:.1} million blocks of {:.1} cycles, {:.1} million jumps to registers", part(s.inside[el]), b as f64 / 1e6, s.inside[el] as f64 / b.max(1) as f64, l as f64 / 1e6);
+        let n = std::mem::take(&mut c.jit[INSTRUCTIONS + 2 * el]);
+        eprintln!("{name:9} translated code {:5.1}%; {:.1} million blocks of {:.1} instructions and {:.1} cycles, {:.1} million jumps to registers", part(s.inside[el]), b as f64 / 1e6, n as f64 / b.max(1) as f64, s.inside[el] as f64 / b.max(1) as f64, l as f64 / 1e6);
         for (k, (n, t)) in s.outside[el].iter().enumerate() { if *n != 0 { eprintln!("    {:18}{:5.1}%{n:12} times, {:7} cycles each", REASONS[k], part(*t), t / n) } }
     }
     let [n, i, b, t] = s.made;

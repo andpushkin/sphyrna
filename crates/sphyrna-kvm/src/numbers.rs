@@ -18,6 +18,9 @@ pub fn slot(at: u64) -> usize { at as usize >> 2 & (JUMP_SLOTS - 1) }
 pub const PAGE_SLOTS: usize = 1 << 14;
 pub fn page_slot(va: u64) -> usize { (va >> 12) as usize & (PAGE_SLOTS - 1) }
 
+/// Entries of the table of code by its address, of 16 bytes. Those of a page are next to each other.
+pub const CALL_SLOTS: usize = 1 << 16;
+
 /// A vector whose elements are all the same.
 pub const fn each(b: u8) -> u128 { b as u128 * 0x0101_0101_0101_0101_0101_0101_0101_0101 }
 pub const fn halves(b: u16) -> u128 { b as u128 * 0x0001_0001_0001_0001_0001_0001_0001_0001 }
