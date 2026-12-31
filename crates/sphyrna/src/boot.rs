@@ -17,7 +17,6 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
     let mut disks = vec![];
     let mut shares = vec![];
     let (mut net, mut doors) = (false, vec![]);
-    #[cfg(target_arch = "aarch64")]
     let mut publish = None;
     while let Some(a) = args.next() {
         let a = a.to_string_lossy().into_owned();
@@ -38,7 +37,6 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
             "--net" => net = true,
             "--forward" => doors.push(door(&value().to_string_lossy())),
             "--share" => shares.push(value().to_string_lossy().into_owned()),
-            #[cfg(target_arch = "aarch64")]
             "--publish" => publish = Some(value()),
             "--interp" => o.interpret = true,
             #[cfg(target_arch = "aarch64")]
@@ -57,7 +55,6 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
         all.push(Box::new(Entropy::new().unwrap_or_else(|e| fail(&format!("/dev/urandom: {e}")))));
         if net || !doors.is_empty() {
             let n = Nat::new(kick.clone(), doors).unwrap_or_else(|e| fail(&format!("no network: {e}")));
-            #[cfg(target_arch = "aarch64")]
             if let Some(p) = publish { crate::docker::publish(p.into(), n.doors()) }
             all.push(Box::new(Net::new(n)));
         }
@@ -76,7 +73,7 @@ struct Options { interpret: bool, processors: usize, memory: u64, append: String
 
 /// A kernel for x86-64, translated.
 #[cfg(target_arch = "aarch64")]
-fn x86(kernel: &File, mut o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
+fn x86(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
     use sphyrna_machine::pc::{boot, Machine};
     use sphyrna_x86::sys::{Sys, Table};
     use sphyrna_x86::Cpu;
@@ -84,9 +81,7 @@ fn x86(kernel: &File, mut o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>
     let mut m = Machine::new(o.memory).unwrap_or_else(|e| fail(&format!("cannot make the machine: {e}")));
     for d in devices(&m.ram, &m.kick) { m.add(d) }
     m.describe();
-    // Without fixed ACPI hardware Linux prefers UEFI or the BIOS for a reset, which are not here.
-    if !o.append.split(' ').any(|w| w.starts_with("reboot=")) { o.append.push_str(" reboot=a") }
-    let start = boot::linux(&m.ram, kernel, o.initrd.as_ref(), &o.append).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
+    let start = boot::linux(&m.ram, kernel, o.initrd.as_ref(), &with_reboot(o.append)).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
     let (ram, kick) = (m.ram.clone(), m.kick.clone());
 
     let mut s = Sys::new(ram, Box::new(m), start.cr3);
@@ -98,9 +93,29 @@ fn x86(kernel: &File, mut o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>
     kick.attach(pending);
     sphyrna_jit::full::run(c, pending, o.interpret)
 }
-#[cfg(not(target_arch = "aarch64"))]
-fn x86(_: &File, _: Options, _: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
-    fail("this is not a kernel for arm64, and others need an arm64 computer")
+/// A kernel for x86-64, by KVM.
+#[cfg(target_arch = "x86_64")]
+fn x86(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
+    if o.interpret { fail("--interp is for arm64 machines on this computer") }
+    let run = move || -> std::io::Result<End> {
+        use sphyrna_machine::pc::{boot, Machine};
+        let vm = sphyrna_kvm::pc::Vm::new(o.processors)?;
+        let mut m = Machine::native(o.memory, o.processors, vm.raise()?)?;
+        for d in devices(&m.ram, &m.kick) { m.add(d) }
+        m.describe();
+        let start = boot::linux(&m.ram, kernel, o.initrd.as_ref(), &with_reboot(o.append)).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
+        vm.run(m, start)
+    };
+    run().unwrap_or_else(|e| fail(&format!("KVM: {e}")))
+}
+/// Without fixed ACPI hardware Linux prefers UEFI or the BIOS for a reset, which are not here.
+fn with_reboot(mut line: String) -> String {
+    if !line.split(' ').any(|w| w.starts_with("reboot=")) {
+        // What comes after "--" is for the first program.
+        let at = line.find(" -- ").unwrap_or(line.len());
+        line.insert_str(at, " reboot=a")
+    }
+    line
 }
 
 /// A kernel for arm64: by KVM alone on an arm64 computer, translated inside of a KVM machine on x86-64.

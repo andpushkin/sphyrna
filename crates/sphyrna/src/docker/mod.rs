@@ -20,6 +20,8 @@ const SOURCE: &str = "https://cloud-images.ubuntu.com/minimal/releases/resolute/
 const ROOT: &str = "ubuntu-26.04-minimal-cloudimg-amd64.squashfs";
 const KERNEL: &str = "ubuntu-26.04-minimal-cloudimg-amd64-vmlinuz-generic";
 const SETUP: &str = include_str!("setup.sh");
+/// A translated processor does not have the faults that Linux works around. A real one may.
+const REAL: &str = if cfg!(target_arch = "x86_64") { "" } else { "mitigations=off " };
 /// Only what is used takes space.
 const DISK: u64 = 64 << 30;
 
@@ -145,9 +147,11 @@ impl Machine {
             let mount = share.as_ref().map_or(String::new(), |d| format!(" systemd.mount-extra=share:{d}:virtiofs:nofail,x-systemd.before=docker.service"));
             let mut c = self.boot();
             if let Some(d) = &share { c.arg("--share").arg(format!("share={d}")); }
+            // With KVM the machine can have as many processors as there are. A translated one has one.
+            if cfg!(target_arch = "x86_64") { c.args(["--cpus", &std::thread::available_parallelism().map_or(1, |n| n.get().min(64)).to_string()]); }
             c.arg("--kernel").arg(self.at("vmlinuz")).arg("--lock").arg(self.at("running"))
                 .args(["--memory", &std::env::var("SPHYRNA_MEMORY").unwrap_or("2048".into())])
-                .args(["--append", &format!("console=ttyS0 root=/dev/vda rw mitigations=off net.ifnames=0{mount}")])
+                .args(["--append", &format!("console=ttyS0 root=/dev/vda rw {REAL}net.ifnames=0{mount}")])
                 .arg("--disk").arg(self.at("disk.raw"))
                 .arg("--forward").arg(forward("docker.sock", "=2375")).arg("--forward").arg(forward("off.sock", "=9"))
                 .arg("--publish").arg(self.at("docker.sock"));
