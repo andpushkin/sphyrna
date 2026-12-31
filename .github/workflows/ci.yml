@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y gcc-x86-64-linux-gnu
+      - run: RUSTFLAGS="-D warnings" cargo test --release --locked --workspace
+      - run: RUSTFLAGS="-D warnings" cargo build --release --locked
+      - name: x86-64 programs in every mode
+        run: tests/programs.sh
+
+  deb:
+    name: Package
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - run: packaging/deb.sh old
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb
+          path: dist/*.deb
+          if-no-files-found: error
+
+  install:
+    name: Install (${{ matrix.image }})
+    needs: deb
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:11", "debian:stable", "ubuntu:22.04", "ubuntu:latest"]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: deb, path: dist }
+      - name: Build an x86-64 program
+        run: |
+          sudo apt-get update && sudo apt-get install -y gcc-x86-64-linux-gnu
+          x86_64-linux-gnu-gcc -static -O2 -mavx2 -mfma -o dist/avx tests/x86/avx.c -lm
+      - name: Install the package and run the program
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" ${{ matrix.image }} sh -euxc '
+            apt-get update -q && apt-get install -qy --no-install-recommends /dist/*.deb
+            sphyrna /dist/avx
+            apt-get remove -qy sphyrna'
+
+  docker:
+    name: sphyrna docker
+    needs: deb
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: deb, path: dist }
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ./dist/*.deb
+      - name: Make the machine and run an x86-64 container
+        run: test "$(sphyrna docker run --rm alpine uname -m)" = x86_64
+      - name: A server with a port and a shared directory
+        run: |
+          mkdir ~/site && echo "hello from the host" >~/site/index.html
+          sphyrna docker run -d --name web -p 8080:80 -v ~/site:/usr/share/nginx/html:ro nginx:alpine
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors localhost:8080 | grep "hello from the host"
+          sphyrna docker exec web uname -m | grep x86_64
+      - run: sphyrna machine stop
+      - if: failure()
+        run: tail -n 100 ~/.local/share/sphyrna/docker/*.log
+
+  release:
+    name: Release
+    if: github.ref_type == 'tag'
+    needs: [test, install, docker]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag must be the version in Cargo.toml
+        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+      - uses: actions/download-artifact@v8
+        with: { name: deb, path: dist }
+      - run: cd dist && sha256sum -- * >SHA256SUMS && cat SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
