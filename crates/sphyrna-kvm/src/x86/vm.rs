@@ -30,6 +30,8 @@ pub const CODE_SIZE: usize = 244 << 20;
 const POOL: usize = CODE + CODE_SIZE;
 const POOL_SIZE: usize = 128 << 20;
 const SIZE: usize = POOL + POOL_SIZE;
+// The pages of the state, and what else there is of it, are where `add_window` thinks.
+const _: () = assert!(offset_of!(Cpu, pending) == 0x1000 && offset_of!(Cpu, sp_el0) == 0x2000 && offset_of!(Cpu, sys) == 0x3000 && STATE + size_of::<Cpu>() <= USERS);
 
 /// Physical addresses in the machine: the guest's memory, the window with its page tables, and pieces of 1 GiB of this program.
 const RAM_AT: u64 = 64 << 30;
@@ -63,8 +65,8 @@ pub const PINNED_V: [(u8, u8); 13] = [(0, 3), (1, 4), (2, 5), (3, 6), (4, 7), (5
 global_asm!(r#"
 .pushsection .text.sphyrna_gate, "ax"
 .balign 4096
-.globl sphyrna_gate, gate_enter, gate_syscall, gate_vectors, gate_data, gate_cr3, gate_state, gate_mxcsr, gate_default, gate_mail, gate_gdt, gate_tss, gate_idt, gate_stack
-.hidden sphyrna_gate, gate_enter, gate_syscall, gate_vectors, gate_data, gate_cr3, gate_state, gate_mxcsr, gate_default, gate_mail, gate_gdt, gate_tss, gate_idt, gate_stack
+.globl sphyrna_gate, gate_enter, gate_syscall, gate_vectors, gate_data, gate_cr3, gate_inside, gate_mxcsr, gate_default, gate_mail, gate_gdt, gate_tss, gate_idt, gate_stack
+.hidden sphyrna_gate, gate_enter, gate_syscall, gate_vectors, gate_data, gate_cr3, gate_inside, gate_mxcsr, gate_default, gate_mail, gate_gdt, gate_tss, gate_idt, gate_stack
 sphyrna_gate:
 
 .macro each_x op
@@ -119,6 +121,7 @@ gate_enter:
     push r14
     push r15
     mov [rip + gate_rsp], rsp
+    mov qword ptr [rip + gate_inside], 1
     wrgsbase rdx
     mov cr3, rsi
     vldmxcsr [rip + gate_mxcsr]
@@ -147,13 +150,15 @@ gate_enter:
     iretq
 
 // A system call: from translated code the way back, from our own code a real one.
+// Which of them it is stands where translated code cannot write. No register says it for sure.
 .balign 64
 gate_syscall:
-    cmp rsp, [rip + gate_state]
-    jne 1f
+    cmp qword ptr [rip + gate_inside], 0
+    je 1f
     mov [rip + sphyrna_gate + {state} + {jit} + 8 * {rip_}], rcx
     each_x store_x
 gate_back:
+    mov qword ptr [rip + gate_inside], 0
     each_v store_v
     vstmxcsr [rip + gate_mxcsr]
     mov rcx, [rip + gate_cr3]
@@ -248,7 +253,7 @@ gate_exception:
 gate_data:
 gate_rsp: .quad 0
 gate_cr3: .quad 0
-gate_state: .quad 0
+gate_inside: .quad 0
 gate_rcx: .quad 0
 gate_r11: .quad 0
 gate_mxcsr: .long 0
@@ -272,7 +277,6 @@ extern "C" {
     static gate_vectors: u8;
     static gate_data: u8;
     static gate_cr3: u8;
-    static gate_state: u8;
     static gate_mxcsr: u8;
     static gate_default: u8;
     static gate_mail: u8;
@@ -398,20 +402,25 @@ fn memory(vm: i32, slot: u32, to: u64, from: u64, len: u64) -> Result<()> {
 
 /// The part of the highest page table that belongs to the window.
 pub const WINDOW_SLOT: usize = (WINDOW >> 39 & 511) as usize;
-/// Page tables with nothing but the window. All but those of the guest's kernel share what leads there.
+/// Page tables with nothing but the window, for programs of the guest. They share what leads there.
 pub fn new_root() -> Option<u64> { let r = new_table()?; table(r)[WINDOW_SLOT] = shared().window; Some(r) }
 
 /// Put what all page tables of the guest have into one.
-pub fn add_window(root: u64) -> Option<()> {
+///
+/// The guest's code can reach the window: no address is left that a program of it cannot use. So nothing there that translated code only reads
+/// can be written from ring 3, and what only the guest's `kernel` may change is not there for its programs.
+pub fn add_window(root: u64, kernel: bool) -> Option<()> {
     let w = |at: usize, flags: u64| map(root, WINDOW + at as u64, (ARENA_AT + at as u64) | flags | P | USED, 1);
     w(0, 0)?;
     w(0x1000, W | NX)?;
     w(0x2000, W | NX)?;
     w(STATE, W | U | NX)?;
-    for k in 0..16 { w(PAGES + 0x1000 * k, W | U | NX)? }
+    w(STATE + offset_of!(Cpu, pending), U | NX)?;
+    if kernel { w(STATE + offset_of!(Cpu, sp_el0), W | U | NX)? }
+    for k in 0..16 { w(PAGES + 0x1000 * k, U | NX)? }
     for k in 0..4 { w(USERS + 0x1000 * k, U | NX)? }
     let large = |at: usize, flags: u64| map(root, WINDOW + at as u64, (ARENA_AT + at as u64) | flags | U | P | USED | LARGE, 2);
-    for k in 0..JUMPS_SIZE >> 21 { large(JUMPS + (k << 21), W | NX)? }
+    for k in 0..JUMPS_SIZE >> 21 { large(JUMPS + (k << 21), NX)? }
     for k in 0..CODE_SIZE >> 21 { large(CODE + (k << 21), 0)? }
     Some(())
 }
@@ -456,7 +465,7 @@ impl Vm {
         s.free = (0..POOL_SIZE as u64 >> 12).rev().map(|k| ARENA_AT + POOL as u64 + (k << 12)).collect();
         s.pieces = Vec::with_capacity(1000);
         s.root = new_table().unwrap();
-        add_window(s.root).unwrap();
+        add_window(s.root, false).unwrap();
         s.window = table(s.root)[WINDOW_SLOT];
         // Our own code reaches all of this at the usual addresses. Only what is running needs to be there already.
         // The list of free page tables must never be one of those that are missing: whoever adds a piece takes from it.
@@ -466,7 +475,6 @@ impl Vm {
         // SAFETY: all in the pages of the arena that belong to the gate.
         unsafe {
             field(gate!(gate_cr3)).write(s.root | NOFLUSH);
-            field(gate!(gate_state)).write(WINDOW + STATE as u64);
             (field(gate!(gate_mxcsr)) as *mut u32).write(DEFAULT_MXCSR);
             (field(gate!(gate_default)) as *mut u32).write(DEFAULT_MXCSR);
             let tss = entry(gate!(gate_tss));
@@ -521,6 +529,10 @@ impl Vm {
         r.cr0 = 0x8001_0033;
         // Extensions: large addresses, global pages, SSE, FSGSBASE, address spaces (PCID) and XSAVE.
         r.cr4 = 1 << 5 | 1 << 7 | 1 << 9 | 1 << 10 | 1 << 16 | 1 << 17 | 1 << 18;
+        // Where there is it: ring 0 does not run what ring 3 may reach.
+        // SAFETY: every processor with AVX2 has this leaf.
+        #[allow(unused_unsafe)]
+        if unsafe { std::arch::x86_64::__cpuid_count(7, 0) }.ebx & 1 << 7 != 0 { r.cr4 |= 1 << 20 }
         r.cr3 = s.root;
         r.efer = 1 | 1 << 8 | 1 << 10 | 1 << 11;
         ioctl(vcpu, SET_SREGS, &r as *const _ as u64).map_err(|e| Error::new(e.kind(), format!("this processor lacks something that is needed (PCID?): {e}")))?;

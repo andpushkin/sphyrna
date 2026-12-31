@@ -80,6 +80,7 @@ enum Which { Kernel, Flat, User }
 fn key(pa: u64, m: &Mode) -> (u64, u64) { (pa | m.bits(), m.fixed.unwrap_or(0)) }
 fn code(at: u32) -> u64 { WINDOW + CODE as u64 + at as u64 }
 fn patch(at: u32, b: &[u8]) {
+    assert!(at as usize + b.len() <= CODE_SIZE);
     // SAFETY: inside of the memory for code, which does not run now.
     unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), vm::window(CODE + at as usize), b.len()) }
 }
@@ -95,7 +96,7 @@ impl Engine {
     }
     fn new_user_tag(&mut self) -> u64 {
         self.user_tags += 1;
-        if self.user_tags == 4096 {
+        if self.user_tags == NOBODY {
             self.user_tags = 1;
             // SAFETY: the table is ours.
             unsafe { vm::window(USERS).write_bytes(0, 32 * USER_SLOTS) }
@@ -244,7 +245,7 @@ impl Engine {
         let zero = el1 || c.sys.sctlr >> 14 & 1 != 0;
         let mode = Mode { el: c.el as u8, fp: c.sys.fp_allowed(c.el), slow: c.fpcr & !(3 << 22) != 0, counter: el1 || c.sys.counter_allowed(), zero, second: high && self.kernel == 1, fixed: high.then_some(c.pc & !4095) };
         // Linux may have two numbers for an address space, one for itself.
-        let user = *self.user.get_or_insert_with(|| self.spaces.iter().find(|s| s.asid.is_some_and(|a| a ^ c.sys.asid() < 2) && s.from == c.sys.ttbr[0] & 0xffff_ffff_fffe).map_or(0, |s| s.user_tag));
+        let user = *self.user.get_or_insert_with(|| self.spaces.iter().find(|s| s.asid.is_some_and(|a| a ^ c.sys.asid() < 2) && s.from == c.sys.ttbr[0] & 0xffff_ffff_fffe).map_or(NOBODY, |s| s.user_tag));
         let s = self.space(w);
         // Code with other rights must not be found.
         const OTHER: [u64; 4] = [0x6a09_e667_f3bc_c908, 0xbb67_ae85_84ca_a73c, 0x3c6e_f372_fe94_f82c, 0xa54f_f53a_5f1d_36f0];
@@ -286,7 +287,7 @@ impl Engine {
     /// The kernel used the memory of a program: remember where that is.
     fn remember(&mut self, c: &Cpu, va: u64, user: u64) {
         let Ok(l) = c.sys.walk(va) else { return };
-        if user == 0 || va >> 55 != 0 || !c.sys.paging() || c.sys.ram.host(l.page, 4096).is_none() { return }
+        if user == NOBODY || va >> 55 != 0 || !c.sys.paging() || c.sys.ram.host(l.page, 4096).is_none() { return }
         let page = va & !4095;
         let may = l.may >> sphyrna_arm::mmu::EL0;
         let tag = |r| if may & r != 0 { page | user } else { 0 };
@@ -342,11 +343,12 @@ impl Processor {
 fn run(c: &mut Cpu, pending: &AtomicU64) -> End {
     let kernel = |root: u64, pcid, tag| Space { root, pcid, asid: None, from: 0, code: Map::default(), tag, user_tag: 0, used: 0 };
     let mut tags = sphyrna_mem::clock::host();
-    let high = || { let t = vm::new_table().unwrap(); vm::add_window(t).and_then(|_| vm::add_direct(t)).unwrap(); t };
+    let high = || { let t = vm::new_table().unwrap(); vm::add_window(t, true).and_then(|_| vm::add_direct(t)).unwrap(); t };
+    let flat = || { let t = vm::new_table().unwrap(); vm::add_window(t, true).unwrap(); t };
     let mut e = Engine {
         blocks: vec![], known: Map::default(), pages: Map::default(), free: 0, generation: 0,
         kernels: [kernel(high(), 1, space::tag(&mut tags)), kernel(high(), 2, space::tag(&mut tags))], kernel: 0, how: (0, 0),
-        flat: kernel(vm::new_root().unwrap(), 3, space::tag(&mut tags)),
+        flat: kernel(flat(), 3, space::tag(&mut tags)),
         spaces: vec![], now: 0, user: None, time: 0, tags, user_tags: 0, constants: first_constants(), fpcr: 0,
     };
     *vm::mxcsr() = control(0);
@@ -466,7 +468,7 @@ fn one(e: &mut Engine, c: &mut Cpu, i: u32) -> bool {
         Ok(()) => {
             if let Some(va) = user {
                 // A program that has not run yet has no page tables here, but its memory is filled already.
-                if e.user == Some(0) && va >> 55 == 0 && c.sys.paging() { e.switch(&c.sys); c.jit[USER_TAG] = e.spaces[e.now].user_tag }
+                if e.user == Some(NOBODY) && va >> 55 == 0 && c.sys.paging() { e.switch(&c.sys); c.jit[USER_TAG] = e.spaces[e.now].user_tag }
                 let u = c.jit[USER_TAG];
                 e.remember(c, va, u)
             }

@@ -17,7 +17,7 @@ pub const TAG: usize = 17;
 /// The address space of programs, for the table of their pages.
 pub const USER_TAG: usize = 18;
 /// A place for a vector register.
-pub const SPARE: i32 = jit(21);
+pub const SPARE: i32 = jit(22);
 
 /// Why translated code stopped. The offset in the page is above the lowest byte.
 pub const LOOKUP: u32 = 0;
@@ -39,6 +39,8 @@ pub const PAGE_SLOTS: usize = 4096;
 pub fn page_slot(va: u64) -> usize { (va >> 12) as usize & (PAGE_SLOTS - 1) }
 /// Entries of the table of pages of programs, of 32 bytes: tags for reading and writing, and what to add.
 pub const USER_SLOTS: usize = 256;
+/// In place of a tag for a program's memory: there is none. No entry of the table has it, nor are there tags of 0.
+pub const NOBODY: u64 = 4095;
 
 const fn jit(n: usize) -> i32 { (offset_of!(Cpu, jit) + 8 * n) as i32 }
 macro_rules! field { ($f:ident) => { offset_of!(Cpu, $f) as i32 } }
@@ -948,7 +950,7 @@ impl<'a> Block<'a> {
         let place = match k {
             sys::TPIDR_EL0 => whole(field!(thread)),
             sys::TPIDRRO_EL0 if read || el1 => whole(field!(thread) + 8),
-            TPIDR2 if el1 => whole(field!(thread) + 16),
+            TPIDR2 if el1 => whole(field!(kernel_thread)),
             sys::SP_EL0 if el1 => whole(field!(sp_el0)),
             sys::ELR if el1 => whole(field!(elr)),
             sys::SPSR if el1 => whole(field!(spsr)),

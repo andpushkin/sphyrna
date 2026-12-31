@@ -189,7 +189,7 @@ impl Cpu {
         Some(match k {
             TPIDR_EL0 => self.thread[0],
             TPIDRRO_EL0 => self.thread[1],
-            TPIDR_EL1 => self.thread[2],
+            TPIDR_EL1 => self.kernel_thread,
             SP_EL0 if self.own_sp == 1 => self.sp_el0,
             FPCR => self.fpcr as u64,
             FPSR => self.fpsr as u64,
@@ -227,7 +227,7 @@ impl Cpu {
         match k {
             TPIDR_EL0 => self.thread[0] = v,
             TPIDRRO_EL0 => self.thread[1] = v,
-            TPIDR_EL1 => self.thread[2] = v,
+            TPIDR_EL1 => self.kernel_thread = v,
             SP_EL0 if self.own_sp == 1 => self.sp_el0 = v,
             FPCR => self.fpcr = v as u32 & 0x7c0_0000,
             FPSR => self.fpsr = v as u32 & 0xf800_009f,

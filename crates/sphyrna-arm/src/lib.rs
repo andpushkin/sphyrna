@@ -43,22 +43,37 @@ pub enum Trap {
 }
 pub type R<T = ()> = Result<T, Trap>;
 
-/// The translator addresses these fields by offset.
+/// What comes after a field of this type begins a page.
+#[repr(align(4096))]
+pub struct Page;
+
+/// The translator addresses these fields by offset. They are on three pages, because translated code gets no more than it needs:
+/// that of programs may write to the first only.
 #[repr(C, align(4096))]
 pub struct Cpu {
     /// The last one is the stack pointer in use.
     pub x: [u64; 32],
     pub pc: u64,
     pub flags: u64,
-    /// Set from outside when translated code should come back soon.
-    pub pending: u64,
-    /// The thread pointers TPIDR_EL0, TPIDRRO_EL0 and TPIDR_EL1.
-    pub thread: [u64; 3],
-    pub sp_el0: u64,
+    /// The thread pointers TPIDR_EL0 and TPIDRRO_EL0.
+    pub thread: [u64; 2],
     pub fpcr: u32,
     pub fpsr: u32,
     /// What the last load-exclusive read: address (1: nothing), and up to two values.
     pub exclusive: [u64; 3],
+    /// For the translator.
+    pub jit: [u64; 32],
+    pub v: [u128; 32],
+
+    second: [Page; 0],
+    /// Set from outside when translated code should come back soon.
+    pub pending: u64,
+
+    /// What programs of the guest must not reach.
+    third: [Page; 0],
+    pub sp_el0: u64,
+    /// The thread pointer TPIDR_EL1.
+    pub kernel_thread: u64,
     /// The exception level, and whether EL1 uses its own stack pointer.
     pub el: u64,
     pub own_sp: u64,
@@ -73,17 +88,14 @@ pub struct Cpu {
     pub spsr: u64,
     pub esr: u64,
     pub far: u64,
-    /// For the translator.
-    pub jit: [u64; 32],
-    pub v: [u128; 32],
     /// On pages of its own, so that translated code can be kept away from it.
     pub sys: Sys,
 }
 
 impl Cpu {
     pub fn new(sys: Sys) -> Cpu {
-        Cpu { x: [0; 32], pc: 0, flags: 0, pending: 0, thread: [0; 3], sp_el0: 0, fpcr: 0, fpsr: 0, exclusive: [1, 0, 0],
-              el: 1, own_sp: 1, sp_el1: 0, daif: 0x3c0, pan: 0, waiting: 0, elr: 0, spsr: 0, esr: 0, far: 0, jit: [0; 32], v: [0; 32], sys }
+        Cpu { x: [0; 32], pc: 0, flags: 0, thread: [0; 2], fpcr: 0, fpsr: 0, exclusive: [1, 0, 0], jit: [0; 32], v: [0; 32],
+              second: [], pending: 0, third: [], sp_el0: 0, kernel_thread: 0, el: 1, own_sp: 1, sp_el1: 0, daif: 0x3c0, pan: 0, waiting: 0, elr: 0, spsr: 0, esr: 0, far: 0, sys }
     }
     /// N, Z, C and V as the bits 3 to 0.
     pub fn nzcv(&self) -> u32 {
