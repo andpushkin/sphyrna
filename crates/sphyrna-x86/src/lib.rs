@@ -1,8 +1,6 @@
 //! The state of an x86-64 processor, and a slow interpreter that says what each
 //! instruction does. The translator is tested against it, and uses it for
 //! instructions it has no template for. `sys` adds what only a whole machine needs.
-// It runs programs for x86-64 on arm64 only.
-#![cfg(target_arch = "aarch64")]
 mod f80;
 mod interp;
 mod numbers;

@@ -769,6 +769,18 @@ fn ticks() -> u64 {
     unsafe { std::arch::asm!("mrs {t}, cntvct_el0", t = out(reg) t) }
     t
 }
+#[cfg(target_arch = "x86_64")]
+fn cas16(a: u64, lo: u64, hi: u64, new_lo: u64, new_hi: u64) -> (u64, u64, bool) {
+    let (old_lo, old_hi): (u64, u64);
+    // rbx belongs to the compiler. An address in it would be lost, so it gets a register of its own.
+    unsafe {
+        std::arch::asm!("xchg {b}, rbx", "lock cmpxchg16b [rdi]", "mov rbx, {b}", b = inout(reg) new_lo => _,
+            in("rdi") a, in("rcx") new_hi, inout("rax") lo => old_lo, inout("rdx") hi => old_hi);
+    }
+    (old_lo, old_hi, old_lo == lo && old_hi == hi)
+}
+#[cfg(target_arch = "x86_64")]
+fn ticks() -> u64 { sphyrna_mem::clock::host() }
 
 #[cfg(test)]
 mod tests {
@@ -780,6 +792,18 @@ mod tests {
         (0..65536).map(|k| (k >> 8, k & 255, 1)).chain((0..64).map(|k| (EDGES[k / 8], EDGES[k % 8], 8)))
     }
     fn signed(v: u64, size: usize) -> i128 { if size == 1 { v as i8 as i128 } else { v as i64 as i128 } }
+
+    #[test]
+    fn two_numbers_at_once() {
+        #[repr(align(16))]
+        struct Pair([u64; 2]);
+        let mut p = Pair([1, u64::MAX]);
+        let a = p.0.as_mut_ptr() as u64;
+        assert_eq!(cas16(a, 1, 0, 5, 6), (1, u64::MAX, false));
+        assert_eq!(cas16(a, 0, u64::MAX, 5, 6), (1, u64::MAX, false));
+        assert_eq!(cas16(a, 1, u64::MAX, 5, 6), (1, u64::MAX, true));
+        assert_eq!(unsafe { (a as *const [u64; 2]).read_volatile() }, [5, 6]);
+    }
 
     #[test]
     fn sums_and_their_flags() {

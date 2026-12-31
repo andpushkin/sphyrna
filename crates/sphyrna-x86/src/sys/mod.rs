@@ -1,6 +1,7 @@
 //! What a processor has beyond the state of a program: control registers, page tables,
 //! exceptions and interrupts, and the instructions for them. 64-bit code only.
 mod mmu;
+pub mod run;
 mod system;
 
 pub use crate::numbers::{lut_slot, LUT_BITS, TLB_BITS};

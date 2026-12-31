@@ -71,9 +71,8 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
 
 struct Options { interpret: bool, processors: usize, memory: u64, append: String, initrd: Option<File> }
 
-/// A kernel for x86-64, translated.
-#[cfg(target_arch = "aarch64")]
-fn x86(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
+/// A kernel for x86-64, translated or interpreted.
+fn emulated(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
     use sphyrna_machine::pc::{boot, Machine};
     use sphyrna_x86::sys::{Sys, Table};
     use sphyrna_x86::Cpu;
@@ -89,14 +88,20 @@ fn x86(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) ->
     s.sel = [0x18, 0x10, 0x18, 0x18, 0, 0];
     let mut c = Cpu { rip: start.rip, iflag: 0, sys: Some(Box::new(s)), ..Cpu::default() };
     c.gpr[6] = start.rsi;
-    let (c, pending) = sphyrna_jit::full::flag(Box::leak(Box::new(c)));
+    let (c, pending) = sphyrna_x86::sys::run::flag(Box::leak(Box::new(c)));
     kick.attach(pending);
-    sphyrna_jit::full::run(c, pending, o.interpret)
+    #[cfg(target_arch = "aarch64")]
+    let end = sphyrna_jit::full::run(c, pending, o.interpret);
+    #[cfg(target_arch = "x86_64")]
+    let end = sphyrna_x86::sys::run::interpret(c, pending);
+    end
 }
-/// A kernel for x86-64, by KVM.
+#[cfg(target_arch = "aarch64")]
+use emulated as x86;
+/// A kernel for x86-64, by KVM, or interpreted.
 #[cfg(target_arch = "x86_64")]
 fn x86(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
-    if o.interpret { fail("--interp is for arm64 machines on this computer") }
+    if o.interpret { return emulated(kernel, o, devices) }
     let run = move || -> std::io::Result<End> {
         use sphyrna_machine::pc::{boot, Machine};
         let vm = sphyrna_kvm::pc::Vm::new(o.processors)?;
@@ -106,7 +111,7 @@ fn x86(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) ->
         let start = boot::linux(&m.ram, kernel, o.initrd.as_ref(), &with_reboot(o.append)).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
         vm.run(m, start)
     };
-    run().unwrap_or_else(|e| fail(&format!("KVM: {e}")))
+    run().unwrap_or_else(|e| fail(&format!("KVM: {e} (--interp does without it, slowly)")))
 }
 /// Without fixed ACPI hardware Linux prefers UEFI or the BIOS for a reset, which are not here.
 fn with_reboot(mut line: String) -> String {
