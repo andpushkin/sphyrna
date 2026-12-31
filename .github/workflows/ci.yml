@@ -22,26 +22,25 @@ jobs:
     name: Test
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
+    env:
+      RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal --no-self-update
-      - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y gcc-x86-64-linux-gnu
-      - run: RUSTFLAGS="-D warnings" cargo test --release --locked --workspace
-      - run: RUSTFLAGS="-D warnings" cargo build --release --locked
+      - run: tests/docker.sh cargo test --release --locked --workspace
+      - run: tests/docker.sh cargo build --release --locked
       - name: x86-64 programs in every mode
-        run: tests/programs.sh
+        run: tests/docker.sh tests/programs.sh
 
   x86-64:
     name: Test on x86-64
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal --no-self-update
-      - uses: Swatinem/rust-cache@v2
-      - run: RUSTFLAGS="-D warnings" cargo test --release --locked --workspace
-      - run: RUSTFLAGS="-D warnings" cargo build --release --locked
+      - run: tests/docker.sh cargo test --release --locked --workspace
+      - run: tests/docker.sh cargo build --release --locked
 
   proofs:
     name: Proofs
