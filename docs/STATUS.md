@@ -84,7 +84,7 @@ Then the same machine with nothing but a shell, so that no other program disturb
 |---|---|---|---|
 | Python, 3 million rounds of a loop | 1.80 s | 8.89 s | 4.9× |
 | `sha256sum` of 60 MB | 1.02 s | 6.31 s | 6.2× |
-| `gzip` of 7 MB | 0.95 s | 3.46 s | 3.6× |
+| `gzip` of the Python binary | 0.95 s | 3.46 s | 3.6× |
 | `/bin/true` 300 times | 0.89 s | 6.97 s | 7.8× |
 | `find /usr`, first and second time | 0.73, 0.24 s | 3.41, 1.24 s | 4.7×, 5.2× |
 | read 600 MiB from the disk (in the host's cache) | 0.88 s | 14.77 s | 17× |
