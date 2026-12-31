@@ -60,3 +60,24 @@ fn resolve(root: &Path, mut p: PathBuf) -> PathBuf {
     }
     p
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    /// Links inside of the sysroot stay there, whatever they say.
+    #[test]
+    fn links() {
+        let root = std::env::temp_dir().join(format!("sphyrna-root-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::write(root.join("lib/real"), "").unwrap();
+        symlink("/lib/real", root.join("lib/absolute")).unwrap();
+        symlink("absolute", root.join("lib/relative")).unwrap();
+        symlink("/lib/round", root.join("lib/round")).unwrap();
+        for n in ["real", "absolute", "relative"] { assert_eq!(resolve(&root, root.join("lib").join(n)), root.join("lib/real")) }
+        // In a circle it ends somewhere.
+        assert_eq!(resolve(&root, root.join("lib/round")), root.join("lib/round"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -470,3 +470,48 @@ pub fn syscall(c: &mut Cpu) -> Flow {
     if c.pending != 0 { signal::deliver(c, (r == -(EINTR as i64)).then_some(n)) }
     flow
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `struct stat` as programs for x86-64 have it.
+    #[test]
+    fn file_status() {
+        let mut s: stat = unsafe { std::mem::zeroed() };
+        (s.st_dev, s.st_ino, s.st_nlink, s.st_mode, s.st_uid, s.st_gid, s.st_rdev) = (1, 2, 3, 4, 5, 6, 7);
+        (s.st_size, s.st_blksize, s.st_blocks, s.st_atime, s.st_mtime_nsec, s.st_ctime) = (8, 9, 10, 11, 12, 13);
+        let mut b = [0xffu8; 160];
+        write_stat(b.as_mut_ptr() as u64, &s);
+        let long = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+        let short = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        assert_eq!([0, 8, 16, 40, 48, 56, 64, 72, 96, 104].map(long), [1, 2, 3, 7, 8, 9, 10, 11, 12, 13]);
+        assert_eq!([24, 28, 32, 36].map(short), [4, 5, 6, 0]);
+        assert!(b[120..144].iter().all(|b| *b == 0) && b[144..].iter().all(|b| *b == 0xff));
+    }
+
+    #[test]
+    fn lists_of_strings() {
+        let (a, b) = (c"one", c"two words");
+        let v = [a.as_ptr() as u64, b.as_ptr() as u64, 0, 1];
+        assert_eq!(strings(v.as_ptr() as u64), [a.to_owned(), b.to_owned()]);
+        assert!(strings(0).is_empty() && strings(&raw const v[2] as u64).is_empty());
+        assert_eq!(size_of::<Event>(), 12);
+    }
+
+    /// The heap grows and shrinks, and what comes back is empty.
+    #[test]
+    fn heap() {
+        set_brk(0x5000_0000_0001).unwrap();
+        let start = brk(0);
+        assert_eq!((start & 4095, brk(start - 1), brk(start + (1 << 33))), (0, start, start));
+        assert_eq!(brk(start + 5000), start + 5000);
+        let p = (start + 4096) as *mut u8;
+        // SAFETY: the heap has two pages now.
+        unsafe { p.write(7); assert_eq!(p.read(), 7) }
+        assert_eq!(brk(start + 10), start + 10);
+        assert_eq!(brk(start + 5000), start + 5000);
+        // SAFETY: as above.
+        unsafe { assert_eq!(p.read(), 0) }
+    }
+}
