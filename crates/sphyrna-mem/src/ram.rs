@@ -1,3 +1,4 @@
+use crate::bounds::fits;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::*};
 use std::sync::Mutex;
@@ -52,8 +53,8 @@ impl Ram {
 
     /// Where the host has `len` bytes at `at`, if all of them are RAM.
     pub fn host(&self, at: u64, len: u64) -> Option<*mut u8> {
-        // SAFETY: inside of the mapping.
-        (at.checked_add(len)? <= self.size).then(|| unsafe { self.base.add(at as usize) })
+        // SAFETY: inside of the mapping, which `fits` is proven to say.
+        fits(at, len, self.size).then(|| unsafe { self.base.add(at as usize) })
     }
 
     /// An aligned number. What is not RAM reads as all ones, as on a bus without a device.

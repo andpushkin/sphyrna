@@ -1,5 +1,6 @@
 //! What every way to run a machine shares, translated here or by KVM elsewhere:
 //! the guest's memory, how a processor reaches devices, and the clock.
+mod bounds;
 mod ram;
 
 pub use ram::{Plain, Ram};
