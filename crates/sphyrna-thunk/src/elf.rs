@@ -81,3 +81,39 @@ fn build(soname: &str, names: &[(&str, u32)]) -> Vec<u8> {
     f[..h.len()].copy_from_slice(&h);
     f
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Find names as a loader does: by the program headers, the dynamic section and the hash table.
+    #[test]
+    fn names_are_found() {
+        let names = [("glClear", 5), ("eglGetProcAddress", 0x1234_5678), ("SDL_Init", 0), ("glClearColor", 9)];
+        let f = build("libtest.so.1", &names);
+        let num = |at: usize, n: usize| f[at..at + n].iter().rev().fold(0usize, |v, b| v << 8 | *b as usize);
+        assert_eq!((&f[..7], num(16, 2), num(18, 2)), (&b"\x7fELF\x02\x01\x01"[..], 3, 62));
+        let headers: Vec<_> = (0..num(56, 2)).map(|k| num(32, 8) + 56 * k).collect();
+        // What is loaded is inside of the file, and never both writable and executable.
+        for h in headers.iter().filter(|h| num(**h, 4) == 1) { assert!(num(h + 8, 8) + num(h + 32, 8) <= f.len() && num(h + 4, 4) & 3 != 3 && num(h + 8, 8) == num(h + 16, 8)) }
+        let dynamic = num(headers.iter().find(|h| num(**h, 4) == 2).unwrap() + 8, 8);
+        let tag = |t: usize| (0..).map(|k| dynamic + 16 * k).take_while(|d| num(*d, 8) != 0).find(|d| num(*d, 8) == t).map(|d| num(d + 8, 8)).unwrap();
+        let (hash, strings, symbols) = (tag(4), tag(5), tag(6));
+        let text = |at: usize| std::ffi::CStr::from_bytes_until_nul(&f[strings + at..]).unwrap().to_str().unwrap();
+        assert_eq!(text(tag(14)), "libtest.so.1");
+        let find = |name: &str| {
+            // The hash function of the System V ABI.
+            let h = name.bytes().fold(0u32, |h, b| { let h = (h << 4) + b as u32; let g = h & 0xf000_0000; (h ^ if g != 0 { g >> 24 } else { 0 }) & !g }) as usize;
+            let buckets = num(hash, 4);
+            let mut k = num(hash + 8 + 4 * (h % buckets), 4);
+            while k != 0 && text(num(symbols + 24 * k, 4)) != name { k = num(hash + 8 + 4 * (buckets + k), 4) }
+            (k != 0).then(|| num(symbols + 24 * k + 8, 8))
+        };
+        for (n, number) in names { let at = find(n).unwrap(); assert_eq!((at % 16, &f[at..at + 16]), (0, &stub(number)[..]), "{n}") }
+        assert_eq!((find("glClea"), find("glFinish")), (None, None));
+    }
+
+    /// Only the system's own copies are replaced.
+    #[test]
+    fn other_libraries_stay() { for p in ["/home/me/libGL.so.1", "/usr/lib/x86_64-linux-gnu/libc.so.6", "/opt/game/libvulkan.so.1", "/"] { assert!(library(std::path::Path::new(p)).is_none()) } }
+}

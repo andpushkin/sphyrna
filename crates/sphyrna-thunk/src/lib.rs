@@ -225,6 +225,35 @@ pub(crate) fn trace() -> bool { std::env::var_os("SPHYRNA_TRACE").is_some() }
 mod tests {
     use super::*;
     #[test]
+    fn signatures() {
+        let parse = |s: &str| { let mut at = 0; Sig::parse(s.as_bytes(), &mut at).filter(|_| at == s.len()) };
+        assert_eq!(parse("v:ifd"), Some(Sig { result: Kind::Void, args: vec![Kind::Int, Kind::Single, Kind::Double], any: false }));
+        let s = parse("i:(v:i)l*").unwrap();
+        assert!(s.any && !s.plain() && matches!(s.args[..], [Kind::Function(Sig { result: Kind::Void, any: false, .. }), Kind::List]));
+        for bad in ["", "i", "x:i", "i:x", "i:(v", ":i"] { assert_eq!(parse(bad), None, "{bad}") }
+    }
+    /// Six numbers and eight floating point numbers go in registers, the others on the stack in their order.
+    #[test]
+    fn places_of_arguments() {
+        let mut stack = [0u64; 8];
+        let mut c = Cpu::default();
+        c.gpr[4] = stack.as_mut_ptr() as u64;
+        let s = Sig { result: Kind::Void, args: [vec![Kind::Double; 9], vec![Kind::Int; 8]].concat(), any: false };
+        for n in 9..17 { unsafe { *int_arg(&mut c, &s, n) = n as u64 } }
+        assert_eq!(INT.map(|r| c.gpr[r]), [9, 10, 11, 12, 13, 14]);
+        // Behind the return address and the ninth double.
+        assert_eq!(stack[..5], [0, 0, 15, 16, 0]);
+    }
+    #[test]
+    fn marks() {
+        #[repr(align(16))]
+        struct Code([u8; 32]);
+        let mut code = Code([0; 32]);
+        code.0[..16].copy_from_slice(&stub(0x1234_5678));
+        let at = code.0.as_ptr() as u64;
+        assert_eq!((marked(at), marked(at + 16), marked(at + 1)), (Some(0x1234_5678), None, None));
+    }
+    #[test]
     fn all_tables_parse() {
         for l in LIBRARIES { for (name, s) in lines(l.table) {
             let mut at = 0;
