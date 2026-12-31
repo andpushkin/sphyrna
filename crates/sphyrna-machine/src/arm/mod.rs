@@ -352,7 +352,8 @@ mod tests {
         assert_eq!(m.read(WINDOWS + 0x1000, 4), 0);
         // The numbers by which Linux finds a PL031.
         assert_eq!((0..8).map(|k| m.read(CLOCK + 0xfe0 + 4 * k, 4)).collect::<Vec<_>>(), [0x31, 0x10, 0x04, 0, 0x0d, 0xf0, 0x05, 0xb1]);
-        assert!(m.read(CLOCK, 4) > 1_700_000_000);
+        let clock = m.read(CLOCK, 4);
+        assert!(crate::seconds() - clock < 10);
     }
 
     #[test]
