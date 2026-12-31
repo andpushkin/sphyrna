@@ -44,6 +44,9 @@ pub struct Flow {
     // To the guest: acknowledged, sent, and how much it takes.
     una: u32,
     nxt: u32,
+    /// The end of all that was ever sent, which is more than `nxt` while something is sent again; and the end of FIN, once it was.
+    top: u32,
+    end: Option<u32>,
     window: u32,
     shift: u8,
     mss: u32,
@@ -72,7 +75,7 @@ impl Flow {
     /// `syn`: the guest's request. Without it, the connection goes to the guest.
     pub fn new(socket: OwnedFd, tcp: bool, guest: Address, peer: Address, start: u32, syn: Option<&Segment>) -> Result<Flow> {
         peek_from(socket.as_fd(), 0)?;
-        let mut f = Flow { socket, tcp, guest, peer, state: State::Guest, una: start, nxt: start, window: 0, shift: 0, mss: 1460, greeted: false, opening: false, ended: false,
+        let mut f = Flow { socket, tcp, guest, peer, state: State::Guest, una: start, nxt: start, top: start, end: None, window: 0, shift: 0, mss: 1460, greeted: false, opening: false, ended: false,
             readable: false, over: false, since: Instant::now(), tries: 0, same: 0, expect: 0, left: VecDeque::new(), last: false, shut: false, answer: false, told: 0 };
         if let Some(s) = syn { f.state = State::Host; f.hello(s) }
         Ok(f)
@@ -114,7 +117,7 @@ impl Flow {
         }
     }
     /// Send again from the last acknowledged byte on.
-    fn rewind(&mut self) {
+    pub(super) fn rewind(&mut self) {
         if self.opening { (self.opening, self.greeted) = (false, false) }
         self.nxt = self.una;
         (self.ended, self.over, self.readable, self.same) = (false, false, true, 0);
@@ -174,7 +177,13 @@ impl Flow {
     fn acknowledged(&mut self, s: &Segment) {
         let window = (s.window as u32) << self.shift;
         let n = s.ack.wrapping_sub(self.una);
-        if n != 0 && n <= self.nxt.wrapping_sub(self.una) {
+        // While it is sent again the guest can say that it had it all, but SYN has to be sent first.
+        let sent = if self.greeted { self.top } else { self.nxt }.wrapping_sub(self.una);
+        if n != 0 && n <= sent {
+            if n > self.nxt.wrapping_sub(self.una) {
+                self.nxt = s.ack;
+                if self.end == Some(s.ack) { (self.ended, self.over) = (true, true) }
+            }
             // SYN and FIN count as a byte each, and are not in the socket.
             let mut data = n;
             if self.opening { self.opening = false; data -= 1 }
@@ -213,6 +222,8 @@ impl Flow {
         if flags & SYN != 0 { b[t + 20..t + 28].copy_from_slice(&[2, 4, 5, 0xb4, 1, 3, 3, SHIFT]) }
         scatter(ram, to, &b);
         self.nxt = self.nxt.wrapping_add(len + (flags & (SYN | FIN) != 0) as u32);
+        if flags & FIN != 0 { self.end = Some(self.nxt) }
+        if self.nxt.wrapping_sub(self.una) > self.top.wrapping_sub(self.una) { self.top = self.nxt }
         if flags & ACK != 0 { self.answer = false }
     }
 

@@ -559,6 +559,35 @@ mod tests {
         while !g.nat.flows.is_empty() { g.get(); assert!(t.elapsed() < Duration::from_secs(10)) }
     }
 
+    /// A guest that was slow says that it has everything, after it was sent once more.
+    #[test]
+    fn a_late_answer() {
+        if !can_peek() { return }
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut g = Guest::new(vec![]);
+        let SocketAddr::V4(at) = server.local_addr().unwrap() else { unreachable!() };
+        g.nat.names = at;
+        let to = (NAMES, 53);
+        g.send_tcp(to, 5000, 1000, 0, SYN, &[]);
+        let theirs = g.tcp(SYN | ACK).0.wrapping_add(1);
+        g.send_tcp(to, 5000, 1001, theirs, ACK, &[]);
+        let (mut s, _) = server.accept().unwrap();
+        s.write_all(b"one").unwrap();
+        let data = |p: &[u8]| (p.len() > 54).then(|| (number(&p[38..42]), p[54..].to_vec()));
+        assert_eq!(g.until(data), (theirs, b"one".to_vec()));
+        g.nat.flows.values_mut().next().unwrap().rewind();
+        g.send_tcp(to, 5000, 1001, theirs + 3, ACK, &[]);
+        s.write_all(b"two").unwrap();
+        assert_eq!(g.until(data), (theirs + 3, b"two".to_vec()));
+        // The same with the end of it.
+        drop(s);
+        assert_eq!(g.tcp(FIN).0, theirs + 6);
+        g.nat.flows.values_mut().next().unwrap().rewind();
+        g.send_tcp(to, 5000, 1001, theirs + 7, FIN | ACK, &[]);
+        let t = Instant::now();
+        while !g.nat.flows.is_empty() { if let Some(p) = g.get() { assert_eq!((p.len(), p[47] & FIN), (54, 0)) } assert!(t.elapsed() < Duration::from_secs(10)) }
+    }
+
     #[test]
     fn a_connection_to_the_guest() {
         if !can_peek() { return }
