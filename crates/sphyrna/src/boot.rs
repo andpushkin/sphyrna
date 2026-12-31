@@ -157,3 +157,32 @@ fn door(s: &str) -> (Door, u16) {
     else { Door::Tcp(std::net::TcpListener::bind(("127.0.0.1", from.parse().unwrap_or_else(|_| fail(&format!("--forward {s}: which port?"))))).unwrap_or_else(|e| bad(e))) };
     (door, to)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    fn address(s: &str) -> (String, u16) {
+        let (Door::Tcp(l), to) = door(s) else { panic!("{s}: not a port") };
+        (l.local_addr().unwrap().ip().to_string(), to)
+    }
+
+    #[test]
+    fn ports() {
+        assert_eq!(address("0=80"), ("127.0.0.1".into(), 80));
+        assert_eq!(address("0.0.0.0:0=65535"), ("0.0.0.0".into(), 65535));
+    }
+
+    /// A socket that nobody listens on any more makes room for a new one.
+    #[test]
+    fn sockets() {
+        let path = std::env::temp_dir().join(format!("sphyrna-door-{}", std::process::id()));
+        drop(UnixListener::bind(&path).unwrap());
+        let (d, to) = door(&format!("{}=22", path.display()));
+        let connects = std::os::unix::net::UnixStream::connect(&path).is_ok();
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(d, Door::Unix(_)) && connects);
+        assert_eq!(to, 22);
+    }
+}
