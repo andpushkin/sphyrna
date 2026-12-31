@@ -174,22 +174,58 @@ For arm64 guests:
 - **Ubuntu 24.04** boots, all units start, and hashes, AES and sums of `sin` and `sqrt` are the same as on the host.
 - **The engine's own memory**, `tests/boot/window.py`: run inside of the guest, it checks that programs cannot change it.
 
+## Unit tests
+
+`cargo test --workspace` runs 138 tests on arm64 and x86-64 together. No computer runs all of them:
+
+| Crate | Tests | What they compare with | Where they run |
+|---|---|---|---|
+| `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
+| `sphyrna-machine` | 41 | drivers written for the tests, Linux's idea of the tables | everywhere; two need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
+| `sphyrna-kvm` | 9 | another decoder of x86-64, the interpreter for arm64 | x86-64, with `/dev/kvm` |
+| `sphyrna-x86` | 31 | the manual, FIPS 197, small programs | arm64 |
+| `sphyrna-jit` | 3 | a real x86-64 processor | arm64 |
+| `sphyrna-thunk`, `sphyrna-linux` | 6, 4 | the tables and structures of x86-64 | arm64 |
+| `sphyrna-a64` | 3 | an assembler, the definition of logical immediates | everywhere; the assembler on arm64 only |
+| `sphyrna-mem`, `sphyrna` | 3, 3 | | everywhere; one of `sphyrna` on arm64 |
+
+QEMU's user mode runs the tests for arm64 on x86-64, but not those of `sphyrna-jit`: they need `process_vm_readv`, which it does
+not have. Ubuntu for arm64 under `sphyrna boot` runs those as well.
+
 ## Proofs
 
 `proofs/verify.sh` checks proofs with [Anneal](https://github.com/google/anneal) 0.2.0-alpha.19, which reads what the compiler made of
-a Rust function and lets Lean check a proof about it.
+a Rust function and lets Lean check a proof about it. For each of these 41 functions it is proven that it returns, does nothing
+undefined, and gives the result that `Spec.lean` describes in the arithmetic of natural numbers. That holds for all arguments
+that `Spec.lean` allows, which are all that the function is called with; that nobody calls it with others is not proven.
 
-| Function | What is proven for all arguments |
-|---|---|
-| `fits` in `crates/sphyrna-mem/src/bounds.rs` | It returns, does nothing undefined, and says whether `start + len <= size` as natural numbers, which cannot wrap. |
+| Proof | Functions | What they are for |
+|---|---|---|
+| `bounds` | `fits` | whether an access is inside of the RAM of a machine |
+| `arm` | `bits`, `bit`, `signed`, `flags`, `nzcv`, `cond_holds`, `logic_flags`, `shift`, `extend`, `el`, `word`, `key` | fields of instructions, flags and conditions, shifted and extended operands |
+| `a64` | `fits12`, `fits_mem` | which constants fit in an instruction |
+| `kvm` | `register`, `control`, `index`, `slot`, `page_slot`, `each`, `halves`, `words`, `quads`, `is_branch`, `is_direct`, `ends`, `reads_flags` | page tables, places in caches, constants for vectors, kinds of instructions |
+| `linux` | `up`, `bit`, `open_flags` | pages, sets of signals, the flags of `open` on both architectures |
+| `machine` | `number` | the numbers of processors, as their registers have them |
+| `x86` | `mask`, `sext`, `element`, `times2`, `tlb_slot`, `lut_slot`, `canonical`, `base_of`, `limit_of` | operands, a step of AES, addresses and segments |
 
-`Ram::host` asks `fits` before it makes a pointer to RAM of a machine. That it asks, and that the mapping is as big as it
-says, is not proven. Neither is anything else in sphyrna: this version of Anneal takes functions of numbers only, without
-pointers and references, and refuses most calls into `core`. It calls itself experimental. A proof depends on the exact steps
-of a function, so a change of the function needs a change of its proof, also when both forms are right.
+They are in `src/bounds.rs` of `sphyrna-mem` and in `src/numbers.rs` of the other crates. `Ram::host` asks `fits` before it makes a
+pointer to RAM of a machine. That it asks, and that the mapping is as big as it says, is not proven.
 
-To add one, put the function in a file that uses nothing else of its crate, copy `proofs/bounds`, and change `request.json` and
-`Spec.lean`. `cargo anneal verify` then says what is missing in `Proof.lean`.
+Nothing else in sphyrna is proven. This version of Anneal, which calls itself experimental, takes functions of whole numbers,
+`bool` and `char` only. It refuses tuples, `Option`, structures, floating point, pointers, closures, division, and calls, those into
+`core` too; and the proofs here cannot deal with loops. So the arithmetic with flags, products and quotients, CRC, floating
+point, AES and all that touches memory have unit tests instead.
+
+To prove one more function:
+
+1. Put it in `src/numbers.rs` of its crate, which uses nothing else of the crate.
+2. Add its name to `roots` in `proofs/NAME/request.json`, and what it should do to `Spec.lean`.
+3. Run `proofs/ways.py NAME`. It writes `Ways.lean`: every way through each function and its result. Lean checks these, so the proof does
+   not depend on the script.
+4. Say in `Proof.lean` why these results are what `Spec.lean` wants, and run `proofs/verify.sh`.
+
+After a change of a function, steps 3 and 4 are needed again, also when both forms are right.
 
 ## How arm64 machines work on x86-64
 
