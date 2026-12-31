@@ -612,7 +612,7 @@ impl Tr {
         let imm = if keeps_c { Some(1) } else if m == Neg { None } else {
             match i.op1_kind() { OpKind::Register | OpKind::Memory => None, _ => Some(i.immediate(1) & mask(size)) }
         };
-        let place = to_mem.then(|| self.place(sz, i));
+        let place = to_mem.then(|| self.place_for(sz, i, writes));
         let a = if let Some(p) = place { self.load_at(sz, 1, p); 1 } else { self.reg(i.op0_register(), 1) };
         // Is the operand known to have nothing above its size?
         let mut b = ZR;
