@@ -769,3 +769,98 @@ fn ticks() -> u64 {
     unsafe { std::arch::asm!("mrs {t}, cntvct_el0", t = out(reg) t) }
     t
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All pairs of bytes, and numbers of 64 bits at their edges.
+    fn pairs() -> impl Iterator<Item = (u64, u64, usize)> {
+        const EDGES: [u64; 8] = [0, 1, 0xf, 0x7fff_ffff, i64::MAX as u64, 1 << 63, u64::MAX - 1, u64::MAX];
+        (0..65536).map(|k| (k >> 8, k & 255, 1)).chain((0..64).map(|k| (EDGES[k / 8], EDGES[k % 8], 8)))
+    }
+    fn signed(v: u64, size: usize) -> i128 { if size == 1 { v as i8 as i128 } else { v as i64 as i128 } }
+
+    #[test]
+    fn sums_and_their_flags() {
+        let mut c = Cpu::default();
+        for (a, b, size) in pairs() { for carry in 0..2 {
+            // Bits above the size do not matter.
+            let dirt = if size == 1 { 0xabcd_0000 } else { 0 };
+            let r = add(&mut c, a | dirt, b | dirt, carry, size);
+            let exact = a as u128 + b as u128 + carry as u128;
+            assert_eq!(r, exact as u64 & mask(size));
+            let s = signed(a, size) + signed(b, size) + carry as i128;
+            assert_eq!((c.cf(), c.of(), c.sf(), c.zf()), (exact > mask(size) as u128, s != signed(r, size), signed(r, size) < 0, r == 0), "{a:#x} + {b:#x} + {carry}");
+            assert_eq!((c.af & 16 != 0, c.parity()), ((a & 15) + (b & 15) + carry > 15, (r as u8).count_ones() % 2 == 0));
+
+            let r = sub(&mut c, a | dirt, b | dirt, carry, size);
+            let s = signed(a, size) - signed(b, size) - carry as i128;
+            assert_eq!(r, s as u64 & mask(size));
+            assert_eq!((c.cf(), c.of(), c.sf(), c.zf()), ((a as u128) < b as u128 + carry as u128, s != signed(r, size), signed(r, size) < 0, r == 0), "{a:#x} - {b:#x} - {carry}");
+            assert_eq!(c.af & 16 != 0, a & 15 < (b & 15) + carry);
+        } }
+    }
+
+    /// After a comparison the conditions say what their names do.
+    #[test]
+    fn conditions() {
+        use ConditionCode as K;
+        let mut c = Cpu::default();
+        for (a, b, size) in pairs() {
+            sub(&mut c, a, b, 0, size);
+            let (x, y) = (signed(a, size), signed(b, size));
+            for (k, want) in [(K::b, a < b), (K::ae, a >= b), (K::be, a <= b), (K::a, a > b), (K::l, x < y), (K::ge, x >= y), (K::le, x <= y), (K::g, x > y), (K::e, a == b), (K::ne, a != b), (K::None, true)] {
+                assert_eq!(cond(&c, k), want, "{k:?} {a:#x} {b:#x}")
+            }
+            for (k, not) in [(K::o, K::no), (K::s, K::ns), (K::p, K::np)] { assert_ne!(cond(&c, k), cond(&c, not)) }
+        }
+    }
+
+    /// A shift by many is as many shifts by one.
+    #[test]
+    fn shifts() {
+        use Mnemonic::*;
+        for m in [Shl, Shr, Sar, Rol, Ror, Rcl, Rcr] { for a in 0..256u64 { for n in 0..64 { for carry in [false, true] {
+            let mut c = Cpu { nzcv: if carry { C } else { 0 }, ..Cpu::default() };
+            let r = shift(&mut c, m, a, n, 1);
+            let (mut v, mut cf) = (a as u8, carry);
+            for _ in 0..n & 31 {
+                let (low, high) = (v & 1, v >> 7);
+                (v, cf) = match m {
+                    Shl => (v << 1, high != 0),
+                    Shr => (v >> 1, low != 0),
+                    Sar => (v >> 1 | high << 7, low != 0),
+                    Rol => (v << 1 | high, high != 0),
+                    Ror => (v >> 1 | low << 7, low != 0),
+                    Rcl => (v << 1 | cf as u8, high != 0),
+                    _ => (v >> 1 | (cf as u8) << 7, low != 0),
+                }
+            }
+            assert_eq!((r, c.cf()), (v as u64, cf), "{m:?} {a:#x} by {n}, carry: {carry}");
+            // Whether the sign changed, which has a meaning for one step only.
+            if n == 1 { assert_eq!(c.of(), m != Sar && (v ^ a as u8) >> 7 != 0, "{m:?} {a:#x}") }
+        } } } }
+        let mut c = Cpu::default();
+        assert_eq!((shift(&mut c, Shl, 1, 63, 8), shift(&mut c, Shl, 3, 64, 8), shift(&mut c, Ror, 1, 1, 4)), (1 << 63, 3, 1 << 31));
+    }
+
+    #[test]
+    fn bits_moved_by_a_mask() {
+        assert_eq!((deposit(0b101, 0b1101_0000), extract(0b1001_0000, 0b1101_0000)), (0b1001_0000, 0b101));
+        for (v, m) in [(0x1234_5678_9abc_def0u64, 0xff00_ff00_1234_8001u64), (u64::MAX, 0), (u64::MAX, u64::MAX), (0xaaaa, 0x8000_0000_0000_0001)] {
+            let n = m.count_ones();
+            assert_eq!(deposit(v, m) & !m, 0);
+            assert_eq!(extract(deposit(v, m), m), if n == 64 { v } else { v & ((1 << n) - 1) });
+            assert_eq!(deposit(extract(v, m), m), v & m);
+        }
+    }
+
+    #[test]
+    fn flags_of_logic() {
+        let mut c = Cpu::default();
+        add(&mut c, u64::MAX, 1, 0, 8);
+        assert_eq!(logic(&mut c, 0xff80, 1), 0x80);
+        assert_eq!((c.cf(), c.of(), c.sf(), c.zf(), c.parity(), c.af), (false, false, true, false, false, 0));
+    }
+}

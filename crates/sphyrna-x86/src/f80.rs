@@ -259,6 +259,14 @@ mod tests {
         for a in V { if a >= 0.0 { assert_eq!(f(a).sqrt().to_f32(), a.sqrt() as f32) } }
     }
     #[test]
+    fn whole_roots() {
+        for r in [0u128, 1, 2, 3, 1000, u32::MAX as u128, 1 << 32, (1 << 63) + 12345, u64::MAX as u128] {
+            assert_eq!(isqrt(r * r), r);
+            assert_eq!(isqrt(r * r + 2 * r), r);
+            if r > 0 { assert_eq!(isqrt(r * r - 1), r - 1) }
+        }
+    }
+    #[test]
     fn integers() {
         for v in [0i64, 1, -1, i64::MAX, i64::MIN, 123456789012345678] { assert_eq!(F80::from_i64(v).to_int(0, 64), v) }
         let r = |v: f64, m| F80::from_f64(v).to_int(m, 32);

@@ -10,6 +10,8 @@ mod simd;
 mod sse;
 mod strings;
 pub mod sys;
+#[cfg(test)]
+mod programs;
 mod x87;
 
 pub use iced_x86;

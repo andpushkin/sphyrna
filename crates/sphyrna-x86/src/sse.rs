@@ -373,3 +373,58 @@ fn pack16(a: u128, b: u128, f: impl Fn(i16) -> u8) -> u128 {
     let r: [u8; 16] = std::array::from_fn(|k| f(if k < 8 { x[k] } else { y[k - 8] }));
     u128::from_le_bytes(r)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a comparison gives for: greater, less, equal, and no numbers. From the table in Intel's manual.
+    #[test]
+    fn comparisons() {
+        const T: bool = true;
+        const F: bool = false;
+        let table = [
+            [F, F, T, F], [F, T, F, F], [F, T, T, F], [F, F, F, T], [T, T, F, T], [T, F, T, T], [T, F, F, T], [T, T, T, F],
+            [F, F, T, T], [F, T, F, T], [F, T, T, T], [F, F, F, F], [T, T, F, F], [T, F, T, F], [T, F, F, F], [T, T, T, T],
+        ];
+        for how in 0..32 { for (k, (x, y)) in [(2.0, 1.0), (1.0, 2.0), (1.0, 1.0), (1.0, f64::NAN)].into_iter().enumerate() {
+            assert_eq!(compare(x, y, how), table[how as usize % 16][k], "{x} {y} by {how}")
+        } }
+    }
+
+    #[test]
+    fn numbers_that_are_none() {
+        let (one, quiet, signals) = (1f64.to_bits(), 0x7ff8_0000_0000_0007, 0x7ff0_0000_0000_0005);
+        assert_eq!(fp64(Fp::Add, quiet, signals), quiet);
+        assert_eq!(fp64(Fp::Add, signals, quiet), signals | 1 << 51);
+        assert_eq!(fp64(Fp::Mul, one, signals), signals | 1 << 51);
+        // New ones are negative on x86.
+        assert_eq!(fp64(Fp::Div, 0, 0), NAN64);
+        assert_eq!(fp32(Fp::Sub, f32::INFINITY.to_bits(), f32::INFINITY.to_bits()), NAN32);
+        assert_eq!(fp64(Fp::Sqrt, 0, (-1f64).to_bits()), NAN64);
+        // The second one, if they cannot be compared or are both zero.
+        for op in [Fp::Min, Fp::Max] {
+            assert_eq!((fp64(op, quiet, one), fp64(op, one, quiet)), (one, quiet));
+            assert_eq!((fp64(op, 0, 1 << 63), fp64(op, 1 << 63, 0)), (1 << 63, 0));
+        }
+    }
+
+    #[test]
+    fn conversions() {
+        for (v, want) in [(1.0, 1), (-1.0, u32::MAX), (2147483647.0, i32::MAX as u32), (2147483648.0, 1 << 31), (-2147483648.0, 1 << 31), (-2147483649.0, 1 << 31), (f64::NAN, 1 << 31)] { assert_eq!(to_i32(v), want, "{v}") }
+        for (v, want) in [(1e18, 10u64.pow(18)), (9223372036854775808.0, 1 << 63), (-1.0, u64::MAX), (f64::NAN, 1 << 63)] { assert_eq!(to_i64(v), want, "{v}") }
+        for v in [0f32, -0.0, 1.5, 1e-45, f32::MAX, f32::INFINITY] { assert_eq!((widen(v.to_bits()), narrow((v as f64).to_bits())), ((v as f64).to_bits(), v.to_bits())) }
+        // What is left of a payload survives, and it is quiet then.
+        assert_eq!((widen(0xff80_0001), narrow(0xfff8_0000_2000_0000)), (0xfff8_0000_2000_0000, 0xffc0_0001));
+    }
+
+    #[test]
+    fn elements() {
+        let (a, b) = (0x0f0e_0d0c_0b0a_0908_0706_0504_0302_0100, 0x1f1e_1d1c_1b1a_1918_1716_1514_1312_1110);
+        assert_eq!(interleave(a, b, 1), 0x1707_1606_1505_1404_1303_1202_1101_1000);
+        assert_eq!(interleave(a, b, 4), 0x1716_1514_0706_0504_1312_1110_0302_0100);
+        assert_eq!(interleave(a, b, 8), 0x1716_1514_1312_1110_0706_0504_0302_0100);
+        assert_eq!(pack16(0x0100_0002_0001, 0xffff_0003, |x| x.clamp(0, 255) as u8), 3 << 64 | 0xff_0201);
+        assert_eq!(l16(0x1_ffff, 0x2_0001, u16::wrapping_add), 0x3_0000);
+    }
+}

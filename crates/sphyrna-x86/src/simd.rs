@@ -515,3 +515,59 @@ impl Fused {
         Some(Fused { order: s.get(..3)?.parse().ok()?, size: if s.ends_with('s') { 4 } else { 8 }, scalar: s.as_bytes()[3] == b's', negative, minus, alternate })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Products of polynomials, and of bytes in the field of AES.
+    #[test]
+    fn products() {
+        assert_eq!((carryless(3, 3), carryless(1 << 63, 1 << 63), carryless(0xff, 0xff)), (5, 1 << 126, 0x5555));
+        for x in 0..256u32 { for n in 0..16u32 {
+            // Divided by x^8 + x^4 + x^3 + x + 1.
+            let mut r = carryless(x as u64, n as u64) as u32;
+            for k in (8..12).rev() { if r >> k & 1 != 0 { r ^= 0x11b << (k - 8) } }
+            assert_eq!(times(x as u8, n as u8) as u32, r);
+        } }
+    }
+
+    #[test]
+    fn boxes() {
+        let [f, b] = sbox();
+        assert_eq!((f[0], f[1], f[0x53], f[0xff]), (0x63, 0x7c, 0xed, 0x16));
+        for k in 0..=255u8 { assert_eq!(b[f[k as usize] as usize], k) }
+        let v = 0x0f0e_0d0c_0b0a_0908_0706_0504_0302_0100;
+        assert_eq!(aes(aes(v, false), true), v);
+        assert_eq!(mix(mix(v, [2, 3, 1, 1]), [14, 11, 13, 9]), v);
+    }
+
+    /// Every number of 16 bits survives the way to 32 bits and back, with every way to round.
+    #[test]
+    fn halves_survive() {
+        let c = Cpu::default();
+        for h in 0..=u16::MAX {
+            let s = half_to_single(h);
+            for how in 0..4 { assert_eq!(single_to_half(&c, s, how), if h & 0x7fff > 0x7c00 { h | 0x200 } else { h }) }
+        }
+    }
+
+    #[test]
+    fn rounded_to_halves() {
+        let mut c = Cpu::default();
+        let half = |c: &Cpu, v: f32, how| single_to_half(c, v.to_bits(), how);
+        // Between 1 and the next: nearest, down, up, to zero.
+        let (low, middle, high) = (1.0001f32, 1.0 + 1.0 / 2048.0, 1.0009f32);
+        for (v, want) in [(low, [0, 0, 1, 0]), (middle, [0, 0, 1, 0]), (high, [1, 0, 1, 0]), (middle + 1.0 / 1024.0, [2, 1, 2, 1])] {
+            for (how, want) in want.into_iter().enumerate() { assert_eq!(half(&c, v, how as u128), 0x3c00 + want, "{v} {how}") }
+        }
+        assert_eq!((half(&c, -low, 1), half(&c, -low, 2)), (0xbc01, 0xbc00));
+        assert_eq!([65519.0, 65520.0, 1e9].map(|v| half(&c, v, 0)), [0x7bff, 0x7c00, 0x7c00]);
+        assert_eq!((half(&c, 1e9, 3), half(&c, -1e9, 2), half(&c, -1e9, 1)), (0x7bff, 0xfbff, 0xfc00));
+        // The smallest there is, and half of it.
+        assert_eq!((half(&c, 2f32.powi(-24), 0), half(&c, 2f32.powi(-25), 0), half(&c, 2f32.powi(-25), 2)), (1, 0, 1));
+        // As MXCSR says.
+        c.mxcsr = 0x1f80 | 2 << 13;
+        assert_eq!(half(&c, low, 4), 0x3c01);
+    }
+}
