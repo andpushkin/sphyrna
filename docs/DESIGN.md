@@ -114,7 +114,7 @@ x86-64 and i386 (with KVM also arm64), nested virtualization, AVX-512, old PC ha
 | `seam-thunk` | calls into native libraries | yes |
 | `seam-linux` | x86 Linux system calls on arm64 Linux | some |
 | `seam-stub` | `no_std` supervisor inside the VM for `full` mode | yes |
-| `seam-machine` | platform, devices, snapshots | little |
+| `seam-machine` | devices; the platform of each guest architecture, now `pc`; snapshots | little |
 | `seam` | command line, configuration, control API | no |
 
 From elsewhere: [rust-vmm](https://github.com/rust-vmm) for KVM, guest memory and
@@ -317,6 +317,33 @@ back. That needs a CPU model that both sides can provide, chosen when the machin
 created. It would let the same image run at full speed on a server and be examined
 on a phone.
 
+### 7.1 Other engines and other guests
+
+Two things are to come later, and the parts are cut so that each is an addition, not a change:
+
+- **KVM on another host.** Memory, devices and boot code know nothing of how instructions
+  are run. A KVM engine calls the same `Bus` for the same accesses.
+- **Guests of other architectures**: arm64, RISC-V and so on.
+
+What a new guest architecture needs, and what it finds:
+
+| Part | For all guests | Per architecture |
+|---|---|---|
+| `seam-mem` | RAM, `Bus`: device accesses, waiting, power off | what else its processor can ask, as x86's `PcBus`: ports, MSRs, vectors |
+| `seam-machine` | virtio, serial port, terminal, waking up | a module beside `pc`: interrupt controllers, ACPI or device tree, the kernel's boot protocol |
+| processor state, interpreter, page tables | | a crate beside `seam-x86` |
+| `seam-a64` | the encoder for the host | |
+| `seam-jit` | code memory, linking, the table of code addresses, the software TLB's check | templates and flags, now mixed with the common part in `block.rs` |
+
+`seam-jit` is the part that is **not** cut yet: its register map and its flags are those of x86.
+That is to be done with the second architecture at hand, because one example does not show where the
+line is. Two things are known already. RISC-V has no flags and 31 registers, so it fits the host with one or
+two registers in memory. An arm64 guest on an arm64 host needs little translation: most
+instructions can be copied, except those that touch memory, the program counter or system registers.
+
+Only x86's stronger memory ordering makes `app` mode hard; arm64 and RISC-V guests are as weakly
+ordered as the host, or nearly so.
+
 ## 8. Security
 
 | Mode | A hostile guest is held by |
@@ -365,11 +392,13 @@ going on.
 | 1 | Decoder, reference interpreter, tier 0, a few system calls | static x86-64 programs run; both agree on random instruction sequences | |
 | 2 | Tier 1, ordering, threads, signals | 7-Zip ≥ 50 % of native; x86 litmus tests pass | below 35 %: find out why before any device work |
 | 3 | Generated thunks: libc, libm, SDL2, GL, Vulkan | glmark2 ≥ 95 % of native; three games run | too many exceptions per library: use box64's wrappers as the source of descriptions, if the licence allows |
-| 4 | `full` on host C: APIC, ACPI, software TLB, virtio | Debian boots to a login; faster than QEMU TCG | |
+| 4 | `full` on host C: APIC, ACPI, software TLB, virtio | Ubuntu boots to a login; faster than QEMU TCG | |
+| 4b | Docker in that guest: a network, more disk | a container from a registry runs | |
 | 5 | Direct views, then the helper module | ≥ 1.3× QEMU TCG for a kernel build | drop views; keep the software TLB |
 | 6 | KVM: `native`, `hybrid`, then `seam-stub` | `full` ≥ 2× QEMU TCG | |
 | 7 | Islands | ≥ 1.2× on a TLS or file copy test | drop section 6.2 |
 | 8 | Snapshots between x86 KVM and arm64 | a running Debian moves both ways | |
+| 9 | A second guest architecture (section 7.1) | its Linux boots, with the devices unchanged | |
 
 Steps 1 to 3 give a box64-like program that is useful alone.
 

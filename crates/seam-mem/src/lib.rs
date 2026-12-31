@@ -4,34 +4,36 @@ mod ram;
 
 pub use ram::{Plain, Ram};
 
-/// What a processor asks of the machine around it.
+/// What a processor of any architecture asks of the machine around it.
 ///
 /// An engine calls this for each access that is not RAM. KVM reports such accesses as exits, so its
-/// engine can call the same functions. Only the last group is for engines without interrupt
-/// controllers of their own.
+/// engine can call the same functions.
 pub trait Bus: Send {
     fn read(&mut self, at: u64, size: usize) -> u64;
     fn write(&mut self, at: u64, size: usize, v: u64);
-    fn port_in(&mut self, port: u16, size: usize) -> u32;
-    fn port_out(&mut self, port: u16, size: usize, v: u32);
     /// The guest has asked for power off or a reset.
     fn over(&self) -> Option<End>;
+    /// Take in what happened on other threads and what is due by the clock. Says whether an interrupt waits.
+    fn poll(&mut self) -> bool;
+    /// Sleep until `poll` has something to do.
+    fn sleep(&mut self);
+}
 
+/// What only x86 has. The last three are for engines without interrupt controllers of their own.
+pub trait PcBus: Bus {
+    fn port_in(&mut self, port: u16, size: usize) -> u32;
+    fn port_out(&mut self, port: u16, size: usize, v: u32);
     /// Model specific registers outside of the processor's core. None: there is no such register.
     fn msr_read(&mut self, n: u32) -> Option<u64>;
     fn msr_write(&mut self, n: u32, v: u64) -> Option<()>;
-    /// Take in what happened on other threads and what is due by the clock. Says whether an interrupt waits.
-    fn poll(&mut self) -> bool;
-    /// Accept the most important waiting interrupt.
+    /// Accept the most important waiting interrupt: its vector.
     fn interrupt(&mut self) -> Option<u8>;
-    /// Sleep until `poll` has something to do.
-    fn sleep(&mut self);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum End { Off, Reset }
 
-/// The time stamp counter of the guest: the host's counter, made faster by a fixed ratio.
+/// The time stamp counter of an x86 guest: the host's counter, made faster by a fixed ratio.
 pub mod clock {
     pub const RATIO: (u32, u32) = (625, 12);
     pub fn host_hz() -> u64 {

@@ -1,7 +1,7 @@
 //! `seam boot`: a whole machine that runs a kernel.
 use crate::fail;
 use seam_machine::virtio::{Access, Block, Entropy};
-use seam_machine::{boot, Machine};
+use seam_machine::pc::{boot, Machine};
 use seam_mem::End;
 use seam_x86::sys::{Sys, Table};
 use seam_x86::Cpu;

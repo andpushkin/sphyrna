@@ -7,7 +7,7 @@ pub use mmu::{lut_slot, Entry, Tables, LUT_BITS, TLB_BITS};
 pub use system::{cpuid, step};
 
 use crate::{Cpu, MORE};
-use seam_mem::{Bus, Ram};
+use seam_mem::{PcBus, Ram};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -30,7 +30,7 @@ pub struct Table { pub base: u64, pub limit: u32 }
 
 pub struct Sys {
     pub ram: Arc<Ram>,
-    pub bus: RefCell<Box<dyn Bus>>,
+    pub bus: RefCell<Box<dyn PcBus>>,
     /// The bus was used, so an interrupt may wait now.
     pub touched: Cell<bool>,
     pub tables: Box<Tables>,
@@ -76,7 +76,7 @@ impl Clone for Sys {
 
 impl Sys {
     /// In 64-bit mode with paging, as a loader leaves the processor for a kernel.
-    pub fn new(ram: Arc<Ram>, bus: Box<dyn Bus>, cr3: u64) -> Sys {
+    pub fn new(ram: Arc<Ram>, bus: Box<dyn PcBus>, cr3: u64) -> Sys {
         Sys {
             ram, bus: RefCell::new(bus), touched: Cell::new(false), tables: Tables::new(),
             cpl: 0, cr0: 0x8005_0033, cr2: 0, cr3, cr4: 0x6a0, cr8: 0,
@@ -206,6 +206,7 @@ impl Sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seam_mem::Bus;
     use iced_x86::{Decoder, DecoderOptions};
 
     /// A device that gives back the address, and remembers the last write.
@@ -213,14 +214,16 @@ mod tests {
     impl Bus for Echo {
         fn read(&mut self, at: u64, _: usize) -> u64 { at }
         fn write(&mut self, at: u64, _: usize, v: u64) { *self.0.lock().unwrap() = (at, v) }
+        fn over(&self) -> Option<seam_mem::End> { None }
+        fn poll(&mut self) -> bool { false }
+        fn sleep(&mut self) {}
+    }
+    impl PcBus for Echo {
         fn port_in(&mut self, _: u16, _: usize) -> u32 { 7 }
         fn port_out(&mut self, _: u16, _: usize, _: u32) {}
-        fn over(&self) -> Option<seam_mem::End> { None }
         fn msr_read(&mut self, _: u32) -> Option<u64> { None }
         fn msr_write(&mut self, _: u32, _: u64) -> Option<()> { None }
-        fn poll(&mut self) -> bool { false }
         fn interrupt(&mut self) -> Option<u8> { None }
-        fn sleep(&mut self) {}
     }
 
     const DEVICE: u64 = 0xf000_0000;
