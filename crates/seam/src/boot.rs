@@ -25,6 +25,12 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
             "--append" => append = value().to_string_lossy().into_owned(),
             "--memory" => memory = value().to_str().and_then(|s| s.parse().ok()).unwrap_or_else(|| fail("--memory needs a number of MiB")),
             "--disk" => disks.push(value().to_string_lossy().into_owned()),
+            // Held as long as this runs, so that others can see it.
+            "--lock" => {
+                let f = File::options().write(true).create(true).truncate(false).open(value()).unwrap_or_else(|e| fail(&format!("--lock: {e}")));
+                if f.try_lock().is_err() { fail("this machine runs already") }
+                std::mem::forget(f)
+            }
             "--net" => net = true,
             "--forward" => doors.push(door(&value().to_string_lossy())),
             "--interp" => interpret = true,

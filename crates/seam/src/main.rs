@@ -1,4 +1,5 @@
 mod boot;
+mod docker;
 
 use seam_jit::Exit;
 use seam_linux::Flow;
@@ -15,6 +16,8 @@ fn main() {
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     let mut args = std::env::args_os().skip(1).peekable();
     if args.next_if(|a| a == "boot").is_some() { boot::main(args) }
+    if args.next_if(|a| a == "docker").is_some() { docker::main(args) }
+    if args.next_if(|a| a == "machine").is_some() { docker::machine(args) }
     let (mut interp, mut ordered, mut sysroot, mut argv0, mut program, mut native) = (false, false, None::<PathBuf>, None, None, None::<String>);
     let mut level = 3;
     while let Some(a) = args.next() {
