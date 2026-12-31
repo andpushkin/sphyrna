@@ -242,6 +242,7 @@ impl Cache {
     pub fn patch_at(&mut self, pc: u64, p: Option<Patch>) {
         self.invalidate(pc, 1);
         match p { Some(p) => self.patches.insert(pc, p), None => self.patches.remove(&pc) };
+        CHANGES.fetch_add(1, Relaxed);
     }
 
     pub fn find(&mut self, pc: u64, ordered: bool) -> u64 {

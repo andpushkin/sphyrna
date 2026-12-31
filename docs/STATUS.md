@@ -178,7 +178,7 @@ For arm64 guests:
 
 ## Unit tests
 
-`cargo test --workspace` runs 139 tests on arm64 and x86-64 together. No computer runs all of them:
+`cargo test --workspace` runs 140 tests on arm64 and x86-64 together. No computer runs all of them:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
@@ -186,7 +186,7 @@ For arm64 guests:
 | `sphyrna-machine` | 41 | drivers written for the tests, Linux's idea of the tables | everywhere; two need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
 | `sphyrna-kvm` | 10 | another decoder of x86-64, the interpreter for arm64 | x86-64, with `/dev/kvm` |
 | `sphyrna-x86` | 31 | the manual, FIPS 197, small programs | arm64 |
-| `sphyrna-jit` | 3 | a real x86-64 processor | arm64 |
+| `sphyrna-jit` | 4 | a real x86-64 processor | arm64 |
 | `sphyrna-thunk`, `sphyrna-linux` | 6, 4 | the tables and structures of x86-64 | arm64 |
 | `sphyrna-a64` | 3 | an assembler, the definition of logical immediates | everywhere; the assembler on arm64 only |
 | `sphyrna-mem`, `sphyrna` | 3, 3 | | everywhere; one of `sphyrna` on arm64 |

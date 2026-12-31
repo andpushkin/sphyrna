@@ -47,7 +47,7 @@ const SHADOW_SIZE: usize = 1 << 20;
 static RX: AtomicU64 = AtomicU64::new(u64::MAX);
 /// How many pages are protected because there is translated code.
 static GUARDED: AtomicU64 = AtomicU64::new(0);
-/// Counts changes of the memory map.
+/// Counts changes of the memory map and of what is special in it. Counted after the change.
 static CHANGES: AtomicU64 = AtomicU64::new(0);
 static LEAVE: AtomicU64 = AtomicU64::new(0);
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
@@ -111,8 +111,9 @@ impl Thread {
             if self.interpret && c.jit[WHY] != 2 { c.jit[WHY] = 1 }
             if c.jit[WHY] == 2 { let (s, code, a) = FAULT.get(); return Exit::Fault(s, code, a) }
             if c.pending != 0 { return Exit::Pending }
+            let known = if self.interpret { self.known(c.rip) } else { None };
             // The lock must be free again before a resolver runs.
-            let what = if c.jit[WHY] == 1 { cache().lock().unwrap().what_is(c.rip) } else { Special::No };
+            let what = if c.jit[WHY] == 1 && known.is_none() { cache().lock().unwrap().what_is(c.rip) } else { Special::No };
             let special = match what {
                 Special::No => false,
                 Special::Native => true,
@@ -121,7 +122,7 @@ impl Thread {
             };
             if c.jit[WHY] == 1 && !special {
                 // Not worth translating, or it cannot be.
-                let i = match self.decode(c.rip) { Some(i) => i, None => return Exit::Fault(libc::SIGSEGV, 1, c.rip) };
+                let i = match known.or_else(|| self.decode(c.rip)) { Some(i) => i, None => return Exit::Fault(libc::SIGSEGV, 1, c.rip) };
                 if matches!(i.mnemonic(), Mnemonic::Syscall) {
                     let _ = sphyrna_x86::step(c, &i);
                     return Exit::Trap(Trap::Syscall);
@@ -147,12 +148,17 @@ impl Thread {
         }
     }
 
-    /// The instruction at `pc`, if there is memory.
-    fn decode(&mut self, pc: u64) -> Option<Instruction> {
-        if !self.interpret { return cache().lock().unwrap().can_read(pc).then(|| cache::decode(pc)) }
+    /// The instruction at `pc` if this thread had it before and nothing changed since. Then nothing special is there.
+    /// Without the lock: threads that wait for each other at every instruction are slower than one alone.
+    fn known(&mut self, pc: u64) -> Option<Instruction> {
         let v = CHANGES.load(Relaxed);
         if v != self.version { self.decoded.clear(); self.version = v }
-        if let Some(i) = self.decoded.get(&pc) { return Some(*i) }
+        self.decoded.get(&pc).copied()
+    }
+
+    /// The instruction at `pc`, if there is memory. After `known`, as a change between the two must be seen next time.
+    fn decode(&mut self, pc: u64) -> Option<Instruction> {
+        if !self.interpret { return cache().lock().unwrap().can_read(pc).then(|| cache::decode(pc)) }
         let mut k = cache().lock().unwrap();
         if !k.can_read(pc) { return None }
         let i = cache::decode(pc);
@@ -192,6 +198,7 @@ pub fn mapped(at: u64, len: u64, fd: i32, offset: u64) {
     changed(at, len, false);
     let mut k = cache().lock().unwrap();
     k.patches.extend(sphyrna_thunk::in_file(fd, at, offset).into_iter().filter(|(a, _)| (at..at + len).contains(a)));
+    CHANGES.fetch_add(1, Relaxed);
 }
 
 /// At the start of a resolver: let the guest choose its function, and put the native one in its place.
@@ -368,18 +375,33 @@ mod tests {
     /// Code that changed is translated again, once somebody says so.
     #[test]
     fn changed_code() {
-        let at = place(&[0xb8, 1, 0, 0, 0, 0x0f, 0x05]); // mov eax, 1; syscall
-        let mut t = Thread::new(false);
-        let mut run = || {
-            let mut c = Cpu { rip: at as u64, ..Cpu::default() };
-            assert!(matches!(t.run(&mut c), Exit::Trap(Trap::Syscall)));
-            (c.gpr[0], c.rip - at as u64)
-        };
-        assert_eq!(run(), (1, 7));
-        // SAFETY: inside of the code, which nobody else uses.
-        unsafe { at.add(1).write_volatile(2) }
-        changed(at as u64, 7, false);
-        assert_eq!(run(), (2, 7));
+        for interpret in [false, true] {
+            let at = place(&[0xb8, 1, 0, 0, 0, 0x0f, 0x05]); // mov eax, 1; syscall
+            let mut t = Thread::new(interpret);
+            let mut run = || {
+                let mut c = Cpu { rip: at as u64, ..Cpu::default() };
+                assert!(matches!(t.run(&mut c), Exit::Trap(Trap::Syscall)));
+                (c.gpr[0], c.rip - at as u64)
+            };
+            assert_eq!(run(), (1, 7));
+            // SAFETY: inside of the code, which nobody else uses.
+            unsafe { at.add(1).write_volatile(2) }
+            changed(at as u64, 7, false);
+            assert_eq!(run(), (2, 7));
+        }
+    }
+
+    /// The interpreter asks again what is at an address after something else was put in its place.
+    #[test]
+    fn known_until_patched() {
+        let at = place(&[0x90, 0x0f, 0x05]) as u64; // nop; syscall
+        let mut t = Thread::new(true);
+        assert!(t.known(at).is_none());
+        t.run(&mut Cpu { rip: at, ..Cpu::default() });
+        // Tests that run at the same time change things too, so once is enough.
+        assert!((0..1000).any(|_| { t.run(&mut Cpu { rip: at, ..Cpu::default() }); t.known(at).is_some() }));
+        cache().lock().unwrap().patch_at(at, None);
+        assert!(t.known(at).is_none());
     }
 
     #[test]
