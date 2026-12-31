@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering::*};
 use translate::*;
-use vm::{Vm, CODE, CODE_SIZE, JUMPS, PAGES, STATE, USERS, WINDOW};
+use vm::{Vm, CODE, CODE_SIZE, JUMPS, PAGES, PAGE_NUMBERS, PAGE_PLACES, STATE, USERS, WINDOW};
 
 /// For numbers that nobody chooses to be difficult.
 #[derive(Default)]
@@ -36,6 +36,8 @@ pub type Map<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
 struct Block {
     at: u32,
     entry: u32,
+    /// The part that rarely runs.
+    rare: u32,
     pa: u64,
     mode: Mode,
     /// The guest changed the code: whoever still jumps here is sent back.
@@ -53,7 +55,9 @@ struct Engine {
     known: Map<(u64, u64), u32>,
     /// Blocks by the page of the guest's memory that they come from.
     pages: Map<u64, Vec<u32>>,
+    /// Where there is room for more, for both parts of a block.
     free: usize,
+    free_rare: usize,
     /// How often everything was forgotten.
     generation: u64,
     /// The guest's kernel. It may have a second set of page tables, for the way to programs and back.
@@ -85,6 +89,20 @@ enum Which { Kernel, Flat, User }
 
 fn key(pa: u64, m: &Mode) -> (u64, u64) { (pa | m.bits(), m.fixed.unwrap_or(0)) }
 fn code(at: u32) -> u64 { WINDOW + CODE as u64 + at as u64 }
+/// Where the parts of blocks begin that rarely run.
+const RARE: usize = CODE_SIZE / 5 * 3 & !4095;
+/// What stands for a page in jumps that look for it, or None if it has no such number.
+fn page_number(pa: u64, m: &Mode) -> Option<u32> { (pa >> 32 == 0 && m.fixed.is_none()).then_some((pa >> 12) as u32 | (m.bits() >> 52) as u32 & 0x7f << 20 | 1 << 31) }
+/// The page of an address is not known any more.
+fn forget(va: u64) {
+    let n = page_slot(va);
+    // SAFETY: entries of our tables.
+    unsafe { (vm::window(PAGES + 8 * n) as *mut u64).write(0); (vm::window(PAGE_NUMBERS + 4 * n) as *mut u32).write(0) }
+}
+fn forget_pages() {
+    // SAFETY: the tables are ours.
+    unsafe { vm::window(PAGES).write_bytes(0, 8 * PAGE_SLOTS); vm::window(PAGE_NUMBERS).write_bytes(0, 4 * PAGE_SLOTS) }
+}
 fn patch(at: u32, b: &[u8]) {
     assert!(at as usize + b.len() <= CODE_SIZE);
     // SAFETY: inside of the memory for code, which does not run now.
@@ -171,10 +189,12 @@ impl Engine {
         self.blocks.clear();
         self.known.clear();
         self.pages.clear();
-        self.free = 0;
+        patch(0, &translate::shared());
+        (self.free, self.free_rare) = (2 * SHARED, RARE);
         self.generation += 1;
-        // SAFETY: the tables are ours.
-        unsafe { vm::window(JUMPS).write_bytes(0, 16 * JUMP_SLOTS); vm::window(PAGES).write_bytes(0, 16 * PAGE_SLOTS) }
+        // SAFETY: the table is ours.
+        unsafe { vm::window(JUMPS).write_bytes(0, 16 * JUMP_SLOTS) }
+        forget_pages()
     }
     /// The code of a page of the guest's memory changed.
     fn stale(&mut self, pa: u64) {
@@ -198,13 +218,11 @@ impl Engine {
         self.user = None;
         for n in std::mem::take(&mut sys.notes) {
             if let Note::Page(va, _) = n {
-                // SAFETY: an entry of our table.
-                unsafe { vm::window(PAGES + 16 * page_slot(va)).write_bytes(0, 16) }
+                forget(va)
             }
             match n {
                 Note::All => {
-                    // SAFETY: the table is ours.
-                    unsafe { vm::window(PAGES).write_bytes(0, 16 * PAGE_SLOTS) }
+                    forget_pages();
                     self.kernel_clear();
                     for k in 0..self.spaces.len() { let s = &self.spaces[k]; let (a, f) = (s.asid, s.from); self.reset(k, a, f) }
                     self.kernel_moved(sys, None)
@@ -290,12 +308,20 @@ impl Engine {
         let page = |n: usize| (n < 1024).then(|| unsafe { base.add(n).read_volatile() });
         let t = stats::now();
         let out = translate::Block::translate(&page, (pa & 4095) as usize / 4, p.mode, self.gs, &mut self.constants);
-        if self.free + out.code.len() + 16 > CODE_SIZE {
-            self.flush()
+        let (often, rarely) = out.code.split_at(out.rare as usize);
+        if self.free + often.len() + 16 > RARE || self.free_rare + rarely.len() + 16 > CODE_SIZE { self.flush() }
+        let (at, rare) = (self.free as u32, self.free_rare as u32);
+        // Where a place in the code comes to be, and what that does to distances.
+        let to = |k: u32| if k < out.rare { at + k } else { rare + k - out.rare };
+        patch(at, often);
+        patch(rare, rarely);
+        for s in out.between.iter().copied() {
+            let d = i32::from_le_bytes(out.code[s as usize..s as usize + 4].try_into().unwrap());
+            patch(to(s), &(to((s as i32 + 4 + d) as u32) as i32 - to(s) as i32 - 4).to_le_bytes())
         }
-        let at = self.free as u32;
-        patch(at, &out.code);
-        self.free += out.code.len().next_multiple_of(16);
+        for (s, why) in out.shared { patch(to(s), &((if why == LOOKUP { 0 } else { SHARED }) as i32 - to(s) as i32 - 4).to_le_bytes()) }
+        self.free += often.len().next_multiple_of(16);
+        self.free_rare += rarely.len();
         for (k, v) in self.constants.iter().enumerate() {
             // SAFETY: there is a place for each of them.
             unsafe { (vm::window(CONSTANTS + 16 * k) as *mut u128).write(*v) }
@@ -303,15 +329,29 @@ impl Engine {
         let (instructions, bytes) = (out.instructions, out.code.len());
         let n = self.blocks.len() as u32;
         let faults = out.faults.into_iter().map(|f| Fault { at: f.at + at, ..f }).collect();
-        let links = out.links.into_iter().map(|l| Link { site: l.site + at, back: l.back + at, ..l }).collect();
-        self.blocks.push(Block { at, entry: at + out.entry, pa, mode: p.mode, stale: false, faults, links });
+        let links = out.links.into_iter().map(|l| Link { site: to(l.site), back: to(l.back), place: l.place.map(to), ..l }).collect();
+        self.blocks.push(Block { at, entry: at + out.entry, rare, pa, mode: p.mode, stale: false, faults, links });
         self.known.insert(key(pa, &p.mode), n);
         self.pages.entry(pa & !4095).or_default().push(n);
         stats::translated(t, instructions, bytes);
         Some(n)
     }
+    /// Tell translated code where the page of `va` is, for which there is the block `n`. Gives what stands for the page in the table of jumps.
+    fn learn(&self, va: u64, p: &Place, n: u32) -> u64 {
+        // Code of the kernel depends on its address too, other code only on its place in memory.
+        let b = &self.blocks[n as usize];
+        let page = match b.mode.fixed { Some(v) => v.wrapping_add(p.tag & !4095), None => b.pa & !4095 | b.mode.bits() };
+        let k = page_slot(va);
+        // SAFETY: entries of our tables.
+        unsafe {
+            (vm::window(PAGES + 8 * k) as *mut u64).write((va & !4095).wrapping_add(p.tag));
+            (vm::window(PAGE_PLACES + 8 * k) as *mut u64).write(page);
+            (vm::window(PAGE_NUMBERS + 4 * k) as *mut u32).write(page_number(b.pa, &b.mode).unwrap_or(0))
+        }
+        page
+    }
     /// The block with this place in it.
-    fn block_at(&self, at: u64) -> Option<&Block> { self.blocks[..self.blocks.partition_point(|b| b.at as u64 <= at)].last() }
+    fn block_at(&self, at: u64) -> Option<&Block> { self.blocks[..self.blocks.partition_point(|b| if at < RARE as u64 { b.at } else { b.rare } as u64 <= at)].last() }
 
     /// The kernel used the memory of a program: remember where that is.
     fn remember(&mut self, c: &Cpu, va: u64, user: u64) {
@@ -374,11 +414,12 @@ fn run(c: &mut Cpu, pending: &AtomicU64) -> End {
     let high = || { let t = vm::new_table().unwrap(); vm::add_window(t, true).and_then(|_| vm::add_direct(t)).unwrap(); t };
     let flat = || { let t = vm::new_table().unwrap(); vm::add_window(t, true).unwrap(); t };
     let mut e = Engine {
-        blocks: vec![], known: Map::default(), pages: Map::default(), free: 0, generation: 0,
+        blocks: vec![], known: Map::default(), pages: Map::default(), free: 0, free_rare: 0, generation: 0,
         kernels: [kernel(high(), 1, space::tag(&mut tags)), kernel(high(), 2, space::tag(&mut tags))], kernel: 0, how: (0, 0),
         flat: kernel(flat(), 3, space::tag(&mut tags)),
         spaces: vec![], now: 0, user: None, time: 0, tags, user_tags: 0, constants: first_constants(), fpcr: 0, gs: gs_is_enough(),
     };
+    e.flush();
     *vm::mxcsr() = control(0);
     go(&mut e, c, pending)
 }
@@ -418,7 +459,7 @@ fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
             all = false;
             let back = c.jit[vm::RIP];
             // Code of the kernel goes from page to page without saying so.
-            if p.mode.fixed.is_some() && why & 0xff != MISSING { if let Some(b) = e.block_at(back.wrapping_sub(code(1))) { c.jit[HERE] = b.mode.fixed.unwrap() } }
+            if p.mode.fixed.is_some() && !matches!(why & 0xff, LOOKUP | MISSING) { if let Some(b) = e.block_at(back.wrapping_sub(code(1))) { c.jit[HERE] = b.mode.fixed.unwrap() } }
             let off = (why >> 8) as u64;
             if why & 0x80 != 0 {
                 if exception(e, c, &p, why & 0x7f, back) { (at, all) = (back, true); continue }
@@ -430,15 +471,9 @@ fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
                     let Some(n) = same(e, c, &p) else { break };
                     let to = code(e.blocks[n as usize].at);
                     if p.tag != 2 {
-                        // Code of the kernel depends on its address too, other code only on its place in memory.
-                        let b = &e.blocks[n as usize];
-                        let page = match b.mode.fixed { Some(v) => v.wrapping_add(p.tag & !4095), None => b.pa & !4095 | b.mode.bits() };
-                        let at = page | c.pc & 4095;
-                        // SAFETY: entries of our tables.
-                        unsafe {
-                            (vm::window(PAGES + 16 * page_slot(c.pc)) as *mut [u64; 2]).write([(c.pc & !4095).wrapping_add(p.tag), page]);
-                            (vm::window(JUMPS + 16 * slot(at)) as *mut [u64; 2]).write([at, to])
-                        }
+                        let at = e.learn(c.pc, &p, n) | c.pc & 4095;
+                        // SAFETY: an entry of our table.
+                        unsafe { (vm::window(JUMPS + 16 * slot(at)) as *mut [u64; 2]).write([at, to]) }
                     }
                     at = to
                 }
@@ -465,6 +500,25 @@ fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
                     let b = &e.blocks[n as usize];
                     let to = if l.backward { b.at } else { b.entry };
                     if e.generation == before && leads(from, l.to as i64, (b.pa, b.mode)) { patch(l.site, &(to as i32 - l.site as i32 - 4).to_le_bytes()) }
+                    at = code(to)
+                }
+                FAR => {
+                    let back = (back - code(0)) as u32;
+                    let l = *e.block_at(back as u64 - 1).unwrap().links.iter().find(|l| l.back == back).unwrap();
+                    c.pc = here(c).wrapping_add_signed(l.to as i64);
+                    let before = e.generation;
+                    let Some(n) = same(e, c, &p) else { break };
+                    let b = &e.blocks[n as usize];
+                    let to = if l.backward { b.at } else { b.entry };
+                    if e.generation == before && p.tag != 2 {
+                        // It looks for this page from now on, and jumps there, or looks for the code if there is another page.
+                        if let Some(k) = page_number(b.pa, &b.mode) {
+                            patch(l.place.unwrap(), &k.to_le_bytes());
+                            patch(l.site, &(to as i32 - l.site as i32 - 4).to_le_bytes())
+                        }
+                        patch(back - 7, &[0x0f, 0x1f, 0x80, 0, 0, 0, 0]);
+                        e.learn(c.pc, &p, n);
+                    }
                     at = code(to)
                 }
                 STALE => {

@@ -10,7 +10,7 @@
 use super::asm::*;
 use super::stats;
 use crate::numbers::{ends, is_branch, is_direct, reads_flags, JUMP_SLOTS, PAGE_SLOTS};
-use super::vm::{CODE, JUMPS, JUMPS_SIZE, PAGES, PINNED, STATE, USERS};
+use super::vm::{CODE, JUMPS, JUMPS_SIZE, PAGES, PAGE_NUMBERS, PAGE_PLACES, PINNED, STATE, USERS};
 use sphyrna_arm::sys::{self, key};
 use sphyrna_arm::{bit, bits, logical_mask, signed, Cpu};
 use std::mem::offset_of;
@@ -33,6 +33,8 @@ pub const POLL: u32 = 3;
 pub const STALE: u32 = 4;
 /// As `LOOKUP`, but the page is known and only the code is not there.
 pub const MISSING: u32 = 5;
+/// The first time a jump leads to another page: see `far`.
+pub const FAR: u32 = 6;
 
 /// What constants the vector instructions have, after the table of pages of programs.
 pub const CONSTANTS: usize = USERS + 0x2000;
@@ -46,6 +48,21 @@ pub const NOBODY: u64 = 4095;
 
 const fn jit(n: usize) -> i32 { (offset_of!(Cpu, jit) + 8 * n) as i32 }
 macro_rules! field { ($f:ident) => { offset_of!(Cpu, $f) as i32 } }
+
+/// Code at the start of the memory for it, which all blocks share: what to do if a lookup finds nothing.
+pub fn shared() -> Vec<u8> {
+    let mut a = Asm::default();
+    for why in [LOOKUP, MISSING] {
+        a.code.resize(a.at().next_multiple_of(SHARED), 0xcc);
+        a.store(8, state(field!(pc)), RAX);
+        a.imm(RAX, why as u64);
+        a.raw(&[0x0f, 0x05]);
+    }
+    a.code.resize(2 * SHARED, 0xcc);
+    a.code
+}
+/// The size of each of them.
+pub const SHARED: usize = 32;
 
 /// What a block depends on besides its instructions.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -71,13 +88,19 @@ pub const IN_HOST_INVERTED: u8 = 2;
 pub const IN_HOST_FP: u8 = 3;
 
 /// A jump whose place is to be filled in: where its distance is, where the code is that asks for it, and the target from the start of the page.
+/// `place`: where the number of the target's page is, for a jump that has to look whether that is still there.
 #[derive(Clone, Copy, Debug)]
-pub struct Link { pub site: u32, pub back: u32, pub to: i32, pub backward: bool }
+pub struct Link { pub site: u32, pub back: u32, pub to: i32, pub backward: bool, pub place: Option<u32> }
 
 pub struct Out {
     pub code: Vec<u8>,
     pub faults: Vec<Fault>,
     pub links: Vec<Link>,
+    /// Where the part begins that rarely runs. It is kept elsewhere, so that the rest of all blocks is close together.
+    pub rare: u32,
+    /// Distances of jumps between the two parts, and those to `shared`.
+    pub between: Vec<u32>,
+    pub shared: Vec<(u32, u32)>,
     /// Where jumps go that need not look for interrupts.
     pub entry: u32,
     pub instructions: usize,
@@ -93,7 +116,7 @@ struct Flags { saved: bool, host: Host }
 enum Cond { Always, One(u8), AndNotP(u8), OrP(u8) }
 
 /// Code that comes after the block, for what rarely happens.
-enum Late { Link(usize, i32, bool), Far(Vec<usize>, i32), Exit(usize, u32), Miss(usize, usize), Slow { from: Vec<usize>, back: usize, reason: u32 } }
+enum Late { Link(usize, i32, bool), Far(Vec<usize>, i32), FarSlow { from: [usize; 2], site: usize, place: usize, to: i32 }, Exit(usize, u32), Slow { from: Vec<usize>, back: usize, reason: u32 } }
 
 pub struct Block<'a> {
     pub a: Asm,
@@ -104,6 +127,7 @@ pub struct Block<'a> {
     flags: Flags,
     pub faults: Vec<Fault>,
     late: Vec<Late>,
+    shared: Vec<(u32, u32)>,
     pub constants: &'a mut Vec<u128>,
     /// Vector registers whose upper half is known to be zero, and those where all but the lowest 32 bits are.
     pub clean: u32,
@@ -136,7 +160,7 @@ impl Mode {
 impl<'a> Block<'a> {
     /// Translate from instruction `first` of the page. `page` gives its instructions.
     pub fn translate(page: &'a dyn Fn(usize) -> Option<u32>, first: usize, mode: Mode, gs: bool, constants: &'a mut Vec<u128>) -> Out {
-        let mut b = Block { a: Asm::default(), mode, page, index: first, flags: Flags { saved: true, host: Host::No }, faults: vec![], late: vec![], constants, clean: 0, clean_single: 0, gs, done: false };
+        let mut b = Block { a: Asm::default(), mode, page, index: first, flags: Flags { saved: true, host: Host::No }, faults: vec![], late: vec![], shared: vec![], constants, clean: 0, clean_single: 0, gs, done: false };
         // How far it goes, and whether the flags are needed after each instruction.
         let mut n = first;
         while n < 1024 && n - first < 128 {
@@ -163,7 +187,7 @@ impl<'a> Block<'a> {
         while b.index < n && !b.done {
             let i = page(b.index).unwrap_or(0);
             let before = reads_flags(i) || needed[b.index - first] && !sets_flags(i);
-            let (code, faults, late, flags, clean) = (b.a.at(), b.faults.len(), b.late.len(), b.flags, (b.clean, b.clean_single));
+            let (code, faults, late, shared, flags, clean) = (b.a.at(), b.faults.len(), b.late.len(), b.shared.len(), b.flags, (b.clean, b.clean_single));
             b.a.clobber = false;
             b.one(i, needed[b.index - first]);
             let sets = sets_flags(i);
@@ -172,6 +196,7 @@ impl<'a> Block<'a> {
                 b.a.code.truncate(code);
                 b.faults.truncate(faults);
                 b.late.truncate(late);
+                b.shared.truncate(shared);
                 (b.flags, b.done, (b.clean, b.clean_single)) = (flags, false, clean);
                 b.save();
                 b.a.clobber = false;
@@ -181,9 +206,12 @@ impl<'a> Block<'a> {
             b.index += 1
         }
         if !b.done { b.save(); b.jump(4 * b.index as i32) }
-        b.a.raw(&[0x0f, 0x1f, 0x80, 0, 0, 0, 0]);
-        let (links, instructions) = (b.finish(), b.index - first);
-        Out { code: b.a.code, faults: b.faults, links, entry, instructions }
+        // There must be room at `entry` for what `Engine::stale` writes there.
+        let least = entry as usize + 7;
+        if b.a.at() < least { b.a.code.resize(least, 0x90) }
+        let rare = b.a.at() as u32;
+        let ((links, between), instructions) = (b.finish(), b.index - first);
+        Out { code: b.a.code, faults: b.faults, links, rare, between, shared: b.shared, entry, instructions }
     }
 
     /// Whether the code that a branch leads to reads the flags before it sets them.
@@ -336,77 +364,103 @@ impl<'a> Block<'a> {
     /// Go to an address of the page or near it.
     fn jump(&mut self, to: i32) {
         if (0..4096).contains(&to) || self.mode.fixed.is_some() { let s = self.a.jmp(); self.link(s, to) }
-        else { self.address(RAX, to as i64); self.count_programs(stats::FAR); self.lookup() }
+        else { self.far(to) }
     }
     fn jump_if(&mut self, cc: u8, to: i32) {
         let s = self.a.jcc(cc);
         if (0..4096).contains(&to) || self.mode.fixed.is_some() { self.link(s, to) } else { self.late.push(Late::Far(vec![s], to)) }
     }
     fn link(&mut self, site: usize, to: i32) { self.late.push(Late::Link(site, to, to <= self.offset() as i32)) }
+    /// Go to a place in another page. Where that page is in the guest's memory was looked up once, and the jump leads to the code for it.
+    /// It has to look whether the address space still has the same page there: programs share code, but not the pages it needs.
+    fn far(&mut self, to: i32) {
+        self.count_programs(stats::FAR);
+        self.count(stats::LOOKUPS);
+        let a = &mut self.a;
+        a.clobber = true;
+        a.mov(true, R11, state(jit(HERE)));
+        a.lea(true, R11, at(R11, to & !4095));
+        a.mov(false, RCX, R11);
+        a.shift(SHR, false, RCX, 12);
+        a.alu_imm(AND, false, RCX, PAGE_SLOTS as i32 - 1);
+        a.mov(true, RAX, state(field!(tag)));
+        a.alu(ADD, true, RAX, R11);
+        a.alu(CMP, true, RAX, table(PAGES, 3));
+        let s = a.jcc(NE);
+        // No page has the number 0.
+        a.op(0, false, &[0x81], CMP, table(PAGE_NUMBERS, 2), false);
+        let place = a.at();
+        a.raw(&[0; 4]);
+        let t = a.jcc(NE);
+        a.store(8, state(jit(HERE)), R11);
+        let site = a.jmp();
+        self.late.push(Late::FarSlow { from: [s, t], site, place, to })
+    }
     /// Go to the address in rax. One table has the pages of this address space with code, and the place of each in the guest's memory.
-    /// The other has the translated code by that place, whatever program it is for.
+    /// Another has the translated code by that place, whatever program it is for.
     fn lookup(&mut self) {
         self.count(stats::LOOKUPS);
         let a = &mut self.a;
         a.clobber = true;
         a.mov(false, RCX, RAX);
-        a.shift(SHR, false, RCX, 8);
-        a.alu_imm(AND, false, RCX, (16 * PAGE_SLOTS - 16) as i32);
+        a.shift(SHR, false, RCX, 12);
+        a.alu_imm(AND, false, RCX, PAGE_SLOTS as i32 - 1);
         a.mov(true, R11, RAX);
         a.alu_imm(AND, true, R11, -4096);
         a.store(8, state(jit(HERE)), R11);
         a.alu(ADD, true, R11, state(field!(tag)));
-        let page = Mem { base: RSP, index: Some((RCX, 0)), disp: PAGES as i32 - STATE as i32, gs: false };
-        a.alu(CMP, true, R11, page);
+        a.alu(CMP, true, R11, table(PAGES, 3));
         let s = a.jcc(NE);
         a.alu_imm(AND, false, RAX, 0xfff);
-        a.alu(ADD, true, RAX, Mem { disp: page.disp + 8, ..page });
+        a.alu(ADD, true, RAX, table(PAGE_PLACES, 3));
         a.mov(false, RCX, RAX);
         a.alu_imm(AND, false, RCX, (4 * JUMP_SLOTS - 4) as i32);
         let slot = Mem { base: RSP, index: Some((RCX, 2)), disp: (JUMPS - STATE) as i32, gs: false };
         a.alu(CMP, true, RAX, slot);
         let t = a.jcc(NE);
         a.op(0, false, &[0xff], 4, Mem { disp: slot.disp + 8, ..slot }, false);
-        self.late.push(Late::Miss(s, t))
+        // For the second one, rax is not the address any more. `Engine::go` puts the two together.
+        self.shared.extend([(s as u32, LOOKUP), (t as u32, MISSING)])
     }
 
-    fn finish(&mut self) -> Vec<Link> {
-        let mut links = vec![];
-        for l in std::mem::take(&mut self.late) {
+    /// The part that rarely runs. Gives the jumps to fill in, and the distances between the two parts.
+    fn finish(&mut self) -> (Vec<Link>, Vec<u32>) {
+        let (mut links, mut between) = (vec![], vec![]);
+        let hot = self.a.at();
+        let mut k = 0;
+        while k < self.late.len() {
+            let l = std::mem::replace(&mut self.late[k], Late::Far(vec![], 0));
+            k += 1;
+            let from = match &l {
+                Late::Link(s, ..) | Late::Exit(s, _) => vec![*s],
+                Late::Far(s, _) | Late::Slow { from: s, .. } => s.clone(),
+                Late::FarSlow { from, .. } => from.to_vec(),
+            };
+            for s in from { self.a.here(s); if s < hot { between.push(s as u32) } }
             match l {
                 Late::Link(site, to, backward) => {
-                    self.a.here(site);
                     self.exit(LINK);
-                    links.push(Link { site: site as u32, back: self.a.at() as u32, to, backward })
+                    links.push(Link { site: site as u32, back: self.a.at() as u32, to, backward, place: None })
                 }
-                Late::Far(sites, to) => {
-                    for s in sites { self.a.here(s) }
+                Late::Far(_, to) => self.far(to),
+                Late::FarSlow { site, place, to, .. } => {
+                    // The first time only. Then something without effect takes the place of these 7 bytes.
+                    self.exit(FAR);
+                    links.push(Link { site: site as u32, back: self.a.at() as u32, to, backward: to < 0, place: Some(place as u32) });
                     self.address(RAX, to as i64);
-                    self.count_programs(stats::FAR_IF);
-                    self.lookup();
-                    // What that left for later is the last thing.
-                    if let Some(Late::Miss(s, t)) = self.late.pop() { self.miss(s, t) }
+                    self.lookup()
                 }
-                Late::Exit(s, reason) => { self.a.here(s); self.exit(reason) }
-                Late::Miss(s, t) => self.miss(s, t),
-                Late::Slow { from, back, reason } => {
-                    for s in from { self.a.here(s) }
+                Late::Exit(_, reason) => self.exit(reason),
+                Late::Slow { back, reason, .. } => {
                     self.exit(reason);
                     let s = self.a.jmp();
                     let d = (back as i64 - s as i64 - 4) as i32;
-                    self.a.code[s..s + 4].copy_from_slice(&d.to_le_bytes())
+                    self.a.code[s..s + 4].copy_from_slice(&d.to_le_bytes());
+                    between.push(s as u32)
                 }
             }
         }
-        links
-    }
-    fn miss(&mut self, s: usize, t: usize) {
-        self.a.here(s);
-        self.a.store(8, state(field!(pc)), RAX);
-        self.exit(LOOKUP);
-        self.a.here(t);
-        self.a.store(8, state(field!(pc)), RAX);
-        self.exit(MISSING)
+        (links, between)
     }
 
     /// For `stats`: count that this ran.
@@ -1306,6 +1360,8 @@ pub fn target(i: u32) -> Option<i64> {
     }
 }
 
+/// An entry of one of the tables of pages, whose number is in rcx. It has `1 << size` bytes.
+fn table(at: usize, size: u8) -> Mem { Mem { base: RSP, index: Some((RCX, size)), disp: at as i32 - STATE as i32, gs: false } }
 pub fn state(disp: i32) -> Mem { Mem { base: RSP, index: None, disp, gs: false } }
 pub fn at(base: u8, disp: i32) -> Mem { Mem { base, index: None, disp, gs: false } }
 pub fn guest(base: u8, disp: i32) -> Mem { Mem { base, index: None, disp, gs: true } }

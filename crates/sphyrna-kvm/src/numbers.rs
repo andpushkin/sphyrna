@@ -14,8 +14,8 @@ pub fn index(va: u64, level: u32) -> usize { (va >> (12 + 9 * (level - 1)) & 511
 /// Entries of the table of jumps, and which of them is for an address.
 pub const JUMP_SLOTS: usize = 1 << 19;
 pub fn slot(at: u64) -> usize { at as usize >> 2 & (JUMP_SLOTS - 1) }
-/// Entries of the table of pages with code, of 16 bytes: the tag and what stands for the page in the table of jumps.
-pub const PAGE_SLOTS: usize = 4096;
+/// Entries of the tables of pages with code.
+pub const PAGE_SLOTS: usize = 1 << 14;
 pub fn page_slot(va: u64) -> usize { (va >> 12) as usize & (PAGE_SLOTS - 1) }
 
 /// A vector whose elements are all the same.
