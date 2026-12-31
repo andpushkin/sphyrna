@@ -758,7 +758,8 @@ impl Tr {
                             self.exits.push((f, None, i.near_branch_target(), vec![]));
                         } else { self.look(true) }
                         self.a.fix(after);
-                        self.go(i.next_ip())
+                        // The return has set `HERE` to the page of its target, which is in x0.
+                        if self.leaves_page(i.next_ip()) { self.look(false) } else { self.go(i.next_ip()) }
                     }
                     Ret if i.op_count() == 0 || i.op0_kind() == OpKind::Immediate16 => {
                         self.ret(if i.op_count() == 1 { i.immediate(0) } else { 0 })

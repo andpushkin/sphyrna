@@ -1,5 +1,6 @@
 //! `seam boot`: a whole machine that runs a kernel.
 use crate::fail;
+use seam_machine::virtio::{Access, Block, Entropy};
 use seam_machine::{boot, Machine};
 use seam_mem::End;
 use seam_x86::sys::{Sys, Table};
@@ -7,11 +8,12 @@ use seam_x86::Cpu;
 use std::ffi::OsString;
 use std::fs::File;
 
-const USAGE: &str = "usage: seam boot --kernel FILE [--initrd FILE] [--append TEXT] [--memory MIB] [--cpu v1|v2|v3] [--interp]";
+const USAGE: &str = "usage: seam boot --kernel FILE [--initrd FILE] [--append TEXT] [--memory MIB] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]...";
 
 pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
     let mut interpret = false;
     let (mut kernel, mut initrd, mut append, mut memory) = (None, None, String::from("console=ttyS0"), 2048u64);
+    let mut disks = vec![];
     while let Some(a) = args.next() {
         let a = a.to_string_lossy().into_owned();
         let mut value = || args.next().unwrap_or_else(|| fail(&format!("{a} needs a value\n{USAGE}")));
@@ -20,13 +22,20 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
             "--initrd" => initrd = Some(open(value())),
             "--append" => append = value().to_string_lossy().into_owned(),
             "--memory" => memory = value().to_str().and_then(|s| s.parse().ok()).unwrap_or_else(|| fail("--memory needs a number of MiB")),
+            "--disk" => disks.push(value().to_string_lossy().into_owned()),
             "--interp" => interpret = true,
             "--cpu" => seam_x86::limit(crate::cpu_level(value().to_str())),
             _ => { eprintln!("{USAGE}"); std::process::exit(if a == "--help" || a == "-h" { 0 } else { 127 }) }
         }
     }
     let kernel = kernel.unwrap_or_else(|| fail(USAGE));
-    let m = Machine::new(memory << 20).unwrap_or_else(|e| fail(&format!("cannot make the machine: {e}")));
+    let mut m = Machine::new(memory << 20).unwrap_or_else(|e| fail(&format!("cannot make the machine: {e}")));
+    for d in disks {
+        let (path, access) = match d.rsplit_once(',') { Some((p, "ro")) => (p, Access::Read), Some((p, "temporary")) => (p, Access::Temporary), _ => (&d[..], Access::Write) };
+        let b = Block::new(path.as_ref(), access, m.ram.clone(), m.kick.clone()).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
+        m.add(Box::new(b));
+    }
+    m.add(Box::new(Entropy::new().unwrap_or_else(|e| fail(&format!("/dev/urandom: {e}")))));
     m.describe();
     let start = boot::linux(&m.ram, &kernel, initrd.as_ref(), &append).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
     let (ram, kick) = (m.ram.clone(), m.kick.clone());

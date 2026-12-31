@@ -5,6 +5,7 @@ mod apic;
 pub mod boot;
 mod kick;
 mod serial;
+pub mod virtio;
 
 pub use kick::Kick;
 
@@ -16,6 +17,9 @@ use std::time::Duration;
 const LOCAL: u64 = 0xfee0_0000;
 const BOARD: u64 = 0xfec0_0000;
 const COM1: u16 = 0x3f8;
+/// virtio devices: one page and one interrupt each.
+const WINDOWS: u64 = 0xd000_0000;
+const PINS: usize = 5;
 
 pub struct Machine {
     pub ram: Arc<Ram>,
@@ -26,6 +30,7 @@ pub struct Machine {
     serial: serial::Serial,
     clock: u8,
     over: Option<End>,
+    windows: Vec<virtio::Window>,
 }
 
 impl Machine {
@@ -35,20 +40,27 @@ impl Machine {
         let ram = Arc::new(Ram::new(memory)?);
         let kick = Arc::new(Kick::default());
         Ok(Machine { ram, alarm: Alarm::new(kick.clone()), local: apic::Local::new(), board: apic::Board::new(), serial: serial::Serial::new(kick.clone()),
-            kick, clock: 0, over: None })
+            kick, clock: 0, over: None, windows: vec![] })
     }
     /// Describe the machine to the guest. After all devices are there.
-    pub fn describe(&self) { acpi::write(&self.ram, boot::ACPI, 1, &[]) }
+    pub fn describe(&self) {
+        let w: Vec<_> = (0..self.windows.len()).map(|k| acpi::Window { at: WINDOWS as u32 + 0x1000 * k as u32, size: 0x1000, pin: (PINS + k) as u32 }).collect();
+        acpi::write(&self.ram, boot::ACPI, 1, &w)
+    }
+    pub fn add(&mut self, d: Box<dyn virtio::Device>) {
+        assert!(PINS + self.windows.len() < apic::PINS, "too many devices");
+        self.windows.push(virtio::Window::new(d))
+    }
 
     fn raise(&mut self, pin: usize) { self.board.raise(pin, &mut self.local) }
 }
 
 impl Bus for Machine {
-    fn read(&mut self, at: u64, _size: usize) -> u64 {
+    fn read(&mut self, at: u64, size: usize) -> u64 {
         match at & !0xfff {
             LOCAL => self.local.read(at & 0xfff) as u64,
             BOARD => self.board.read(at & 0xfff) as u64,
-            _ => u64::MAX,
+            w => match self.windows.get_mut(((w.wrapping_sub(WINDOWS)) >> 12) as usize) { Some(w) => w.read(at & 0xfff, size), None => u64::MAX },
         }
     }
     fn write(&mut self, at: u64, _size: usize, v: u64) {
@@ -59,7 +71,10 @@ impl Bus for Machine {
                 if self.local.due != due { self.alarm.set(self.local.due) }
             }
             BOARD => self.board.write(at & 0xfff, v as u32, &mut self.local),
-            _ => {}
+            w => {
+                let k = (w.wrapping_sub(WINDOWS) >> 12) as usize;
+                if self.windows.get_mut(k).is_some_and(|w| w.write(at & 0xfff, v as u32, &self.ram)) { self.raise(PINS + k) }
+            }
         }
     }
     fn port_in(&mut self, port: u16, _size: usize) -> u32 {
@@ -95,6 +110,7 @@ impl Bus for Machine {
         self.local.tick();
         if self.local.due != due { self.alarm.set(self.local.due) }
         if self.serial.poll() { self.raise(4) }
+        for k in 0..self.windows.len() { if self.windows[k].work(&self.ram) { self.raise(PINS + k) } }
         self.local.waits()
     }
     fn interrupt(&mut self) -> Option<u8> { self.local.accept() }
