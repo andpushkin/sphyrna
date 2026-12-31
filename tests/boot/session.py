@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Boot, log in on the serial console, run commands, power off. Prints how long each part took.
-   session.py LIMIT COMMAND... -- MACHINE [ARGUMENT...]"""
+   session.py LIMIT COMMAND... -- MACHINE [ARGUMENT...]
+With SHELL_ONLY=1 the machine must have been told init=/bin/bash: no other program disturbs measurements."""
 import os, pty, re, select, sys, time
 limit = float(sys.argv[1]); cut = sys.argv.index("--"); todo = sys.argv[2:cut]; cmd = sys.argv[cut + 1:]
 start = time.time(); pid, fd = pty.fork()
@@ -19,12 +20,15 @@ def wait(pattern):
             log.write(d); log.flush(); text += re.sub(rb"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07\\\\]*(\x07|\x1b\\\\)|\r", b"", d)
 def say(s): os.write(fd, s.encode() + b"\n")
 def note(what): print(f"{time.time() - start:7.2f} s  {what}", flush=True)
-wait(rb"init as init process"); note("kernel is up")
-wait(rb"seam login: "); note("login prompt")
-say("ubuntu"); wait(rb"Password: "); say("seam"); wait(rb"\$ "); note("logged in")
+wait(rb"as init process"); note("kernel is up")
+alone = "SHELL_ONLY" in os.environ
+if alone: wait(rb"# ")
+else:
+    wait(rb"seam login: "); note("login prompt")
+    say("ubuntu"); wait(rb"Password: "); say("seam"); wait(rb"\$ "); note("logged in")
 # Written so that the echo of this line is not taken for the prompt itself.
 say("stty -echo; bind 'set enable-bracketed-paste off'; unset PROMPT_COMMAND PS0; PS1='#g''o# '"); wait(rb"#go# ")
 for c in todo:
     say(c); t = time.time(); out = wait(rb"#go# "); print(f"--- {c}   [{time.time() - t:.2f} s]\n{out.strip()}", flush=True)
-say("sudo poweroff"); t = time.time(); wait(rb"(?i)power down"); note("power down"); wait(rb"never appears")
+say("mount -t proc proc /proc; echo o > /proc/sysrq-trigger" if alone else "sudo poweroff"); t = time.time(); wait(rb"(?i)power down"); note("power down"); wait(rb"never appears")
 _, status = os.waitpid(pid, 0); note(f"ended, exit code {os.waitstatus_to_exitcode(status)}")
