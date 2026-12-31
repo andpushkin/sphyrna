@@ -159,3 +159,174 @@ impl Asm {
     pub fn jmp(&mut self) -> usize { self.put(&[0xe9, 0, 0, 0, 0]); self.at() - 4 }
     pub fn here(&mut self, site: usize) { let d = (self.at() - site - 4) as i32; self.code[site..site + 4].copy_from_slice(&d.to_le_bytes()) }
 }
+
+/// What a decoder reads is what was asked for, with all registers and kinds of addresses.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+
+    /// The only instruction that `f` writes.
+    fn one(f: impl FnOnce(&mut Asm)) -> Instruction {
+        let mut a = Asm::default();
+        f(&mut a);
+        let i = Decoder::new(64, &a.code, DecoderOptions::NONE).decode();
+        assert!(!i.is_invalid() && i.len() == a.code.len(), "{:02x?}", a.code);
+        i
+    }
+    fn same(i: &Instruction, n: u32, want: Rm, bytes: usize) {
+        match want {
+            Rm::R(r) => {
+                let x = i.op_register(n);
+                assert_eq!((x.full_register(), x.size()), (Register::RAX + r as u32, bytes), "{i:?}");
+                assert!(!matches!(x, Register::AH | Register::CH | Register::DH | Register::BH));
+            }
+            Rm::M(m) => {
+                assert_eq!((i.op_kind(n), i.memory_base(), i.memory_displacement64()), (OpKind::Memory, Register::RAX + m.base as u32, m.disp as i64 as u64), "{i:?}");
+                let index = m.index.map_or((Register::None, 1), |(x, s)| (Register::RAX + x as u32, 1 << s));
+                assert_eq!((i.memory_index(), i.memory_index_scale()), index);
+                assert_eq!(i.segment_prefix() == Register::GS, m.gs);
+            }
+        }
+    }
+    fn places() -> Vec<Mem> {
+        let mut v = vec![];
+        for base in 0..16 { for disp in [0, 1, -128, 127, 128, -129, i32::MAX, i32::MIN] { for gs in [false, true] {
+            v.push(Mem { base, index: None, disp, gs });
+            for x in (0..16).filter(|x| *x != RSP) { v.push(Mem { base, index: Some((x, base & 3)), disp, gs }) }
+        } } }
+        v
+    }
+
+    #[test]
+    fn registers() {
+        use Mnemonic::*;
+        for d in 0..16 { for s in 0..16 { for wide in [false, true] {
+            let n = if wide { 8 } else { 4 };
+            for (k, m) in [Add, Or, Adc, Sbb, And, Sub, Xor, Cmp].into_iter().enumerate() {
+                let i = one(|a| a.alu(k as u8, wide, d, s));
+                assert_eq!(i.mnemonic(), m);
+                same(&i, 0, R(d), n);
+                same(&i, 1, R(s), n);
+            }
+            for (i, m) in [(one(|a| a.imul(wide, d, s)), Imul), (one(|a| a.cmov(E, wide, d, s)), Cmove), (one(|a| a.test(wide, d, s)), Test)] {
+                assert_eq!(i.mnemonic(), m);
+                same(&i, 0, R(d), n);
+                same(&i, 1, R(s), n);
+            }
+            for (k, m) in [(SHL, Shlx), (SHR, Shrx), (SAR, Sarx)] {
+                let i = one(|a| a.shift_by(k, wide, d, s, 15 - d));
+                assert_eq!(i.mnemonic(), m);
+                for (k, r) in [d, s, 15 - d].into_iter().enumerate() { same(&i, k as u32, R(r), n) }
+            }
+            let i = one(|a| a.andn(wide, d, 15 - d, s));
+            assert_eq!(i.mnemonic(), Andn);
+            for (k, r) in [d, 15 - d, s].into_iter().enumerate() { same(&i, k as u32, R(r), n) }
+            let i = one(|a| a.rotate_right(wide, d, s, 7));
+            assert_eq!((i.mnemonic(), i.immediate8()), (Rorx, 7));
+            same(&i, 1, R(s), n);
+            let i = one(|a| a.load(1, d, s));
+            assert_eq!(i.mnemonic(), Movzx);
+            same(&i, 1, R(s), 1);
+            let i = one(|a| a.load_signed(4, true, d, s));
+            assert_eq!(i.mnemonic(), Movsxd);
+            same(&i, 0, R(d), 8);
+        } } }
+        for d in 0..16 {
+            let i = one(|a| a.setcc(L, d));
+            assert_eq!(i.mnemonic(), Setl);
+            same(&i, 0, R(d), 1);
+            for wide in [false, true] { let i = one(|a| a.bswap(wide, d)); assert_eq!(i.mnemonic(), Bswap); same(&i, 0, R(d), if wide { 8 } else { 4 }) }
+            for (k, m) in [(2, Not), (3, Neg), (4, Mul), (5, Imul), (6, Div), (7, Idiv)] { assert_eq!(one(|a| a.unary(k, true, d)).mnemonic(), m) }
+            for (k, m) in [(ROR, Ror), (SHL, Shl), (SHR, Shr), (SAR, Sar)] { let i = one(|a| a.shift(k, true, d, 9)); assert_eq!((i.mnemonic(), i.immediate8()), (m, 9)); same(&i, 0, R(d), 8) }
+        }
+    }
+
+    #[test]
+    fn memory() {
+        use Mnemonic::*;
+        for m in places() { for r in [0, 3, 5, 6, 9, 15] {
+            for n in [1, 2, 4, 8] {
+                let i = one(|a| a.store(n, m, r));
+                assert_eq!((i.mnemonic(), i.memory_size().size()), (Mov, n));
+                same(&i, 0, M(m), 0);
+                same(&i, 1, R(r), n);
+                let i = one(|a| a.load(n, r, m));
+                assert_eq!((i.mnemonic(), i.memory_size().size()), (if n < 4 { Movzx } else { Mov }, n));
+                same(&i, 1, M(m), 0);
+                let i = one(|a| a.cmpxchg(n, m, r));
+                assert_eq!((i.mnemonic(), i.memory_size().size()), (Cmpxchg, n));
+                same(&i, 1, R(r), n);
+                if n < 8 { let i = one(|a| a.load_signed(n, true, r, m)); assert_eq!((i.memory_size().size(), i.op0_register().size()), (n, 8)); same(&i, 1, M(m), 0) }
+            }
+            // An address is not a place, so it has no segment.
+            let i = one(|a| a.lea(true, r, m));
+            assert_eq!(i.mnemonic(), Lea);
+            same(&i, 1, M(Mem { gs: false, ..m }), 0);
+            // Vectors: three operands, short and long prefixes, 16 and 32 bytes.
+            for (map, wide, large) in [(1, false, false), (2, false, true)] {
+                let i = one(|a| a.vex(X66, map, wide, large, if map == 1 { 0xfe } else { 0x40 }, r, 15 - r, m));
+                let first = if large { Register::YMM0 } else { Register::XMM0 };
+                assert_eq!((i.mnemonic(), i.op0_register(), i.op1_register()), (if map == 1 { Vpaddd } else { Vpmulld }, first + r as u32, first + 15 - r as u32));
+                same(&i, 2, M(m), 0);
+            }
+        } }
+        for n in [1, 2, 4, 8] { for v in [0, -1, 100] {
+            let m = Mem { base: 13, index: None, disp: 0, gs: true };
+            let i = one(|a| a.store_imm(n, m, v));
+            let mask = u64::MAX >> (64 - 8 * n);
+            assert_eq!((i.mnemonic(), i.memory_size().size(), i.immediate(1) & mask), (Mov, n, v as i64 as u64 & mask));
+        } }
+    }
+
+    #[test]
+    fn numbers() {
+        for d in 0..16 {
+            for v in [0, 1, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, 1 << 32, i64::MAX as u64, 1 << 63, -5i64 as u64, i32::MIN as i64 as u64, 0x1234_5678_9abc_def0] {
+                let i = one(|a| a.imm(d, v));
+                let x = i.op0_register();
+                // The upper half is zero after an instruction for 32 bits.
+                assert_eq!((x.full_register(), if x.size() == 4 { i.immediate(1) as u32 as u64 } else { i.immediate(1) }), (Register::RAX + d as u32, v));
+            }
+            for v in [0, -1, 127, 128, -129, i32::MAX] { let i = one(|a| a.alu_imm(AND, true, d, v)); assert_eq!((i.mnemonic(), i.immediate(1)), (Mnemonic::And, v as i64 as u64)) }
+            let i = one(|a| a.test_imm(1, d, 0x80));
+            assert_eq!((i.mnemonic(), i.immediate8()), (Mnemonic::Test, 0x80));
+            same(&i, 0, R(d), 1);
+        }
+    }
+
+    #[test]
+    fn jumps() {
+        let mut a = Asm::default();
+        a.byte(0x90);
+        let (one, two) = (a.jcc(NE), a.jmp());
+        a.byte(0x90);
+        a.here(one);
+        a.byte(0x90);
+        a.here(two);
+        let mut d = Decoder::with_ip(64, &a.code, 0, DecoderOptions::NONE);
+        let _ = d.decode();
+        let (one, two) = (d.decode(), d.decode());
+        assert_eq!((one.mnemonic(), one.near_branch64(), two.mnemonic(), two.near_branch64()), (Mnemonic::Jne, 13, Mnemonic::Jmp, 14));
+    }
+
+    /// The translator has to know which instructions change the flags of the host.
+    #[test]
+    fn who_changes_flags() {
+        let changes = |f: &dyn Fn(&mut Asm)| {
+            let mut a = Asm::default();
+            f(&mut a);
+            let i = Decoder::new(64, &a.code, DecoderOptions::NONE).decode();
+            assert_eq!(a.clobber, i.rflags_modified() != 0, "{i:?}");
+        };
+        let m = Mem { base: 1, index: None, disp: 0, gs: false };
+        let all: [&dyn Fn(&mut Asm); 20] = [
+            &|a| a.mov(true, 1, 2), &|a| a.store(8, m, 1), &|a| a.store_imm(4, m, 1), &|a| a.load(1, 1, 2), &|a| a.load_signed(2, true, 1, 2), &|a| a.imm(1, 0), &|a| a.lea(true, 1, m),
+            &|a| a.alu(ADD, true, 1, 2), &|a| a.alu_imm(CMP, true, 1, 2), &|a| a.test(true, 1, 2), &|a| a.test_imm(1, 1, 1), &|a| a.shift(SHL, true, 1, 1), &|a| a.shift_by(SHL, true, 1, 2, 3),
+            &|a| a.rotate_right(true, 1, 2, 3), &|a| a.unary(2, true, 1), &|a| a.unary(3, true, 1), &|a| a.imul(true, 1, 2), &|a| a.andn(true, 1, 2, 3), &|a| a.bswap(true, 1), &|a| a.cmpxchg(8, m, 1),
+        ];
+        for f in all { changes(f) }
+        changes(&|a| a.cmov(E, true, 1, 2));
+        changes(&|a| a.setcc(E, 1));
+    }
+}

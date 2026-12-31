@@ -12,3 +12,8 @@ sphyrna-arm.workspace = true
 sphyrna-mem.workspace = true
 sphyrna-machine.workspace = true
 libc.workspace = true
+
+# The tests read the code that is made, and assemble programs for the guest.
+[dev-dependencies]
+iced-x86.workspace = true
+sphyrna-a64.workspace = true

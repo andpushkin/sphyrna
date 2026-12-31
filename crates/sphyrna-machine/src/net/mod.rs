@@ -536,15 +536,16 @@ mod tests {
         let (start, ack, ports, _) = g.tcp(SYN | ACK);
         assert_eq!((ack, ports), (1001, [53, 5000]));
         let theirs = start.wrapping_add(1);
+        // The server speaks before the guest knows that it is connected.
+        let (mut s, _) = server.accept().unwrap();
+        s.write_all(b"yes").unwrap();
         g.send_tcp(to, 5000, 1001, theirs, ACK, b"hello");
         // The same again, with more behind it, as after a loss.
         g.send_tcp(to, 5000, 1001, theirs, ACK, b"hello you");
-        let (mut s, _) = server.accept().unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let mut b = [0; 9];
         s.read_exact(&mut b).unwrap();
         assert_eq!(&b, b"hello you");
-        s.write_all(b"yes").unwrap();
         let (seq, data) = g.until(|p| (p.len() > 54).then(|| (number(&p[38..42]), p[54..].to_vec())));
         assert_eq!((seq, &data[..]), (theirs, &b"yes"[..]));
         // Both ends close.

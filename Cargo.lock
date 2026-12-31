@@ -196,7 +196,9 @@ dependencies = [
 name = "sphyrna-kvm"
 version = "0.1.0"
 dependencies = [
+ "iced-x86",
  "libc",
+ "sphyrna-a64",
  "sphyrna-arm",
  "sphyrna-machine",
  "sphyrna-mem",

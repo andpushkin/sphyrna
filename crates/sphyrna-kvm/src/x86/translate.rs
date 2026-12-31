@@ -1258,7 +1258,7 @@ const C_CVAP: u32 = key(0, 3, 7, 12, 1);
 const C_CIVAC: u32 = key(0, 3, 7, 14, 1);
 
 /// Where a direct branch leads, in instructions from itself.
-fn target(i: u32) -> Option<i64> {
+pub fn target(i: u32) -> Option<i64> {
     let s = |v: u32, n| signed(v as u64, n) as i64;
     match i >> 24 {
         0x14..=0x17 | 0x94..=0x97 => Some(s(i & 0x3ff_ffff, 26)),

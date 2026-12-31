@@ -3,6 +3,8 @@
 mod asm;
 mod simd;
 mod space;
+#[cfg(test)]
+mod tests;
 mod translate;
 mod vm;
 
