@@ -1,4 +1,5 @@
 //! What the translator believes about the guest's instructions, against the interpreter, and one run of the whole engine.
+use super::leads;
 use super::translate::{sets_flags, target, Mode};
 use super::Processor;
 use crate::numbers::{ends, is_branch, is_direct, reads_flags};
@@ -115,6 +116,20 @@ fn modes() {
         all.insert(m.bits());
     }
     assert_eq!(all.len(), 128);
+}
+
+/// A jump may lead to one place only, whatever a program says about where it is.
+#[test]
+fn jumps_for_all() {
+    let user = Mode { el: 0, fp: true, slow: false, counter: true, zero: true, second: false, fixed: None };
+    let kernel = Mode { el: 1, fixed: Some(0xffff_8000_0000_5000), ..user };
+    assert!(leads((0x7010, user), 0x20, (0x7020, user)));
+    for pa in [0x701c, 0x7024, 0x8020, 0x6020] { assert!(!leads((0x7010, user), 0x20, (pa, user)), "{pa:#x}") }
+    for m in [Mode { fp: false, ..user }, Mode { el: 1, ..user }, kernel] { assert!(!leads((0x7010, user), 0x20, (0x7020, m)) && !leads((0x7010, m), 0x20, (0x7020, user))) }
+    // Code of the kernel goes on in the next page of its addresses, wherever that is in memory.
+    let next = Mode { fixed: Some(0xffff_8000_0000_6000), ..kernel };
+    assert!(leads((0x7010, kernel), 0x1008, (0x3008, next)) && !leads((0x7010, kernel), 0x1008, (0x8008, kernel)) && !leads((0x7010, kernel), 0x1008, (0x300c, next)));
+    assert!(leads((0x7010, kernel), -0x1000 + 8, (0x9008, Mode { fixed: Some(0xffff_8000_0000_4000), ..kernel })));
 }
 
 /// Works on 4 KiB of numbers, with calls, flags, vectors and floating point.

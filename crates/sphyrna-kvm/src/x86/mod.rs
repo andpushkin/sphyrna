@@ -407,7 +407,7 @@ fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
             }
             match why & 0xff {
                 LOOKUP | MISSING => {
-                    if why & 0xff == MISSING { c.pc = c.jit[HERE] | c.pc & 4095 }
+                    if why & 0xff == MISSING { c.pc = here(c) | c.pc & 4095 }
                     let Some(n) = same(e, c, &p) else { break };
                     let to = code(e.blocks[n as usize].at);
                     if p.tag != 2 {
@@ -424,7 +424,7 @@ fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
                     at = to
                 }
                 INTERPRET => {
-                    c.pc = c.jit[HERE] + off;
+                    c.pc = here(c) + off;
                     let next = c.pc + 4;
                     let before = e.generation;
                     let i = e.block_at(back.wrapping_sub(code(1))).map_or(0, |b| c.sys.ram.read::<u32>((b.pa & !4095) + off));
@@ -440,22 +440,22 @@ fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
                     let back = (back - code(0)) as u32;
                     let b = e.block_at(back as u64 - 1).unwrap();
                     let (l, from) = (*b.links.iter().find(|l| l.back == back).unwrap(), (b.pa, b.mode));
-                    c.pc = c.jit[HERE].wrapping_add_signed(l.to as i64);
+                    c.pc = here(c).wrapping_add_signed(l.to as i64);
                     let before = e.generation;
                     let Some(n) = same(e, c, &p) else { break };
                     let b = &e.blocks[n as usize];
                     let to = if l.backward { b.at } else { b.entry };
-                    if e.generation == before && leads(from, (b.pa, b.mode)) { patch(l.site, &(to as i32 - l.site as i32 - 4).to_le_bytes()) }
+                    if e.generation == before && leads(from, l.to as i64, (b.pa, b.mode)) { patch(l.site, &(to as i32 - l.site as i32 - 4).to_le_bytes()) }
                     at = code(to)
                 }
                 STALE => {
-                    c.pc = c.jit[HERE] + off;
+                    c.pc = here(c) + off;
                     let (old, before) = ((back - code(0)) as u32, e.generation);
                     let from = e.block_at(old as u64 - 1).map(|b| (b.pa, b.mode));
                     let Some(n) = same(e, c, &p) else { break };
                     let b = &e.blocks[n as usize];
                     let to = b.at;
-                    if e.generation == before && from.is_some_and(|f| leads(f, (b.pa, b.mode))) {
+                    if e.generation == before && from.is_some_and(|f| leads(f, off as i64, (b.pa, b.mode))) {
                         // Who still jumps there finds the new one from now on.
                         let site = old - 7;
                         let mut j = vec![0xe9];
@@ -464,18 +464,22 @@ fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
                     }
                     at = code(to)
                 }
-                _ => { c.pc = c.jit[HERE] + off; pending.store(0, SeqCst); c.sys.asked = true; break }
+                _ => { c.pc = here(c) + off; pending.store(0, SeqCst); c.sys.asked = true; break }
             }
         }
     }
 }
 
-/// May a jump in one block, given by its place in memory and its mode, lead to the other from now on, for all who run it?
-/// Programs share blocks, and where one says that it is, `HERE`, may be wrong. But code of programs has such jumps inside of a page
-/// only, so the other block must be in the same page. Where code of the kernel is belongs to its mode.
-fn leads(from: (u64, Mode), to: (u64, Mode)) -> bool {
-    let rights = |m: Mode| Mode { fixed: None, ..m };
-    rights(from.1) == rights(to.1) && match (from.1.fixed, to.1.fixed) { (Some(_), Some(_)) => true, (None, None) => from.0 >> 12 == to.0 >> 12, _ => false }
+/// Which page the program is in, as it says itself.
+fn here(c: &Cpu) -> u64 { c.jit[HERE] & !4095 }
+
+/// May a jump in the block `from`, to `off` from the start of its page, lead to the block `to` from now on, for all who run it?
+/// Blocks are given by their place in memory and their mode. Programs share them, and where one says that it is, `HERE`, may be
+/// wrong. So `to` must be exactly where the jump goes: in the same page of the memory, or for code of the kernel, whose mode has its address, there.
+fn leads(from: (u64, Mode), off: i64, to: (u64, Mode)) -> bool {
+    let rights = |m: Mode| (Mode { fixed: None, ..m }, m.fixed.is_some());
+    let page = |b: (u64, Mode)| b.1.fixed.unwrap_or(b.0 & !4095);
+    rights(from.1) == rights(to.1) && page(from).wrapping_add_signed(off) == page(to) | to.0 & 4095
 }
 
 /// Go on at another place with the same rights.
@@ -526,7 +530,7 @@ fn exception(e: &mut Engine, c: &mut Cpu, p: &Place, kind: u32, at: u64) -> bool
     let Ok(n) = b.faults.binary_search_by_key(&(at as u32), |f| f.at) else { panic!("exception {kind} (error {:x}) in translated code at {at:#x}, address {:#x}, block for {:#x}", c.jit[vm::ERROR], c.jit[vm::CR2], b.pa) };
     let f = b.faults[n];
     let page = b.pa & !4095;
-    c.pc = c.jit[HERE] + 4 * f.index as u64;
+    c.pc = here(c) + 4 * f.index as u64;
     let x = c.jit[vm::RFLAGS];
     let (n, z, v, carry) = (x >> 7 & 1, x >> 6 & 1, x >> 11 & 1, x & 1);
     match f.flags {

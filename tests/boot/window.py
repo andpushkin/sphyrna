@@ -19,18 +19,21 @@ for name, at in refused.items():
         bad = 1
 
 # A program can say wrongly where its code is. That may lead itself astray, but must not change code for others who share it:
-# `str x1, [x0]; b 1f; nop; 1: mov x0, N; ret` in two pages, and the first says that it is the second.
+# `str x1, [x0]; b 1f; nop; 1: mov x0, N; ret; nop; mov x0, 3; ret` in pages of their own. The first says that it is another one,
+# and the others that they begin a little later than they do.
 HERE = WINDOW + 0x41c0
 def page(n):
     m = mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
-    for k, w in enumerate([0xf900_0001, 0x1400_0002, 0xd503_201f, 0xd280_0000 | n << 5, 0xd65f_03c0]): m[4 * k:4 * k + 4] = w.to_bytes(4, "little")
+    for k, w in enumerate([0xf900_0001, 0x1400_0002, 0xd503_201f, 0xd280_0000 | n << 5, 0xd65f_03c0, 0xd503_201f, 0xd280_0060, 0xd65f_03c0]): m[4 * k:4 * k + 4] = w.to_bytes(4, "little")
     return m, ctypes.addressof(ctypes.c_char.from_buffer(m))
-(one, first), (two, second) = page(1), page(2)
-call = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(first)
 harmless = ctypes.create_string_buffer(8)
-call(HERE, second)
-if call(ctypes.addressof(harmless), 0) != 1:
-    print("not refused: a jump for all")
-    bad = 1
+other = page(2)
+for wrong in [None, 4, 8, 12]:
+    own = page(1)
+    call = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(own[1])
+    call(HERE, other[1] if wrong is None else own[1] + wrong)
+    if (said := call(ctypes.addressof(harmless), 0)) != 1:
+        print("not refused: a jump for all, to", "another page" if wrong is None else f"{wrong} bytes further", "- result", said)
+        bad = 1
 print("the window is", "OPEN" if bad else "closed")
 sys.exit(bad)
