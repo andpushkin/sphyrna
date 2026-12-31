@@ -634,6 +634,7 @@ abbrev a32 (i : Nat) : SymScalar := .var i .i32 false
 abbrev a64 (i : Nat) : SymScalar := .var i .i64 false
 abbrev a128 (i : Nat) : SymScalar := .var i .i128 false
 abbrev asize (i : Nat) : SymScalar := .var i .isize false
+abbrev as32 (i : Nat) : SymScalar := .var i .i32 true
 abbrev as64 (i : Nat) : SymScalar := .var i .i64 true
 abbrev c8 (n : Nat) : SymScalar := .lit (word .i8 false n)
 abbrev c16 (n : Nat) : SymScalar := .lit (word .i16 false n)
@@ -727,6 +728,9 @@ theorem bits64 : IntWidth.bitWidth .i64 = 64 := rfl
 theorem bits128 : IntWidth.bitWidth .i128 = 128 := rfl
 theorem bitssize : IntWidth.bitWidth .isize = 64 := rfl
 
+theorem half32 : half .i32 = 2 ^ 31 := rfl
+theorem half64 : half .i64 = 2 ^ 63 := rfl
+
 theorem shr_plain (w : IntWidth) (x n : Nat) : shr w false x n = x / 2 ^ n :=
   (ite_eq_right (fun h => by cases h.1)).trans (Nat.shiftRight_eq_div_pow _ _)
 theorem recast_plain (w to : IntWidth) (x : Nat) : recast w false to x = x % all to := ite_eq_right (fun h => by cases h.1)
@@ -740,7 +744,7 @@ macro "formulas" : tactic => `(tactic|
   simp (decide := true) only [allSay, says, truth_first, truth_next, truth_lit, truth_not, truth_and, truth_or, truth_same, truth_other,
     truth_eq', truth_ne, truth_lt, truth_le, truth_gt, truth_ge, order, raw_const, raw_first, raw_next, raw_add, raw_sub, raw_mul,
     raw_and, raw_or, raw_xor, raw_not, raw_shl, raw_shr, raw_cast, type_add, type_sub, type_mul, type_and, type_or, type_xor, type_not,
-    type_shl, type_shr, type_cast, type_const, type_var, all8, all16, all32, all64, all128, allsize, bits8, bits16, bits32, bits64, bits128,
+    type_shl, type_shr, type_cast, type_const, type_var, all8, all16, all32, all64, all128, allsize, half32, half64, bits8, bits16, bits32, bits64, bits128,
     bitssize, shr_plain, recast_plain, and_true, true_and, forall_const, false_implies, Bool.false_eq_true, ite_false, ite_true, Nat.shiftLeft_eq, Nat.reduceMod])
 
 /-! ### Arithmetic of bits -/
@@ -784,11 +788,26 @@ theorem there_and_back (w : IntWidth) {n : Nat} (v : Nat) (h : 0 < n) (l : n ≤
     have c : ¬ 2 ^ (n - 1) ≤ x := fun h => c ⟨rfl, Nat.mul_le_mul_right _ h⟩
     rw [ite_eq_left (Nat.lt_of_not_le c), Nat.mul_div_cancel _ k]
 
+/-- `&` with ones that begin at bit `k`. -/
+theorem and_field (x n k : Nat) : x &&& (2 ^ n - 1) * 2 ^ k = x / 2 ^ k % 2 ^ n * 2 ^ k := by
+  rw [← Nat.shiftLeft_eq, ← Nat.shiftLeft_eq, ← Nat.and_two_pow_sub_one_eq_mod, ← Nat.shiftRight_eq_div_pow]
+  apply Nat.eq_of_testBit_eq
+  intro i
+  simp only [Nat.testBit_and, Nat.testBit_shiftLeft, Nat.testBit_shiftRight]
+  rcases Nat.lt_or_ge i k with h | h
+  · simp only [ge_iff_le, Nat.not_le_of_lt h, decide_false, Bool.false_and, Bool.and_false]
+  · rw [show k + (i - k) = i by omega]; simp only [ge_iff_le, h, decide_true, Bool.true_and]
+
 theorem signed_lt {w n x : Nat} (h : n ≤ w) : Words.signed w n x < 2 ^ w := by
   have a := Nat.pow_le_pow_right (n := 2) (by decide) h
   have b : x % 2 ^ n < 2 ^ n := Nat.mod_lt _ (Nat.two_pow_pos n)
   unfold Words.signed
   split <;> omega
+
+/-- A shift to the left and back again leaves the low `n` bits. -/
+theorem low_bits {w n : Nat} (v : Nat) (h : n ≤ w) : v * 2 ^ (w - n) % 2 ^ w / 2 ^ (w - n) = v % 2 ^ n := by
+  rw [show 2 ^ w = 2 ^ n * 2 ^ (w - n) by rw [← Nat.pow_add]; congr 1; omega, Nat.mul_mod_mul_right,
+    Nat.mul_div_cancel _ (Nat.two_pow_pos _)]
 
 /-- `as` between a signed and an unsigned type of the same size changes nothing. -/
 theorem recast_same {w to : IntWidth} (s : Bool) {x : Nat} (e : all w = all to) (h : x < all to) : recast w s to x = x := by

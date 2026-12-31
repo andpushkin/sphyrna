@@ -17,6 +17,9 @@ def u16 (n : Nat) : Val := .scalar ⟨.i16, false, BitVec.ofNat 128 n⟩
 def u32 (n : Nat) : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 n⟩
 def u64 (n : Nat) : Val := .scalar ⟨.i64, false, BitVec.ofNat 128 n⟩
 def u128 (n : Nat) : Val := .scalar ⟨.i128, false, BitVec.ofNat 128 n⟩
+/-- A signed number is given by its bits, so that -1 is the greatest number. -/
+def i32 (n : Nat) : Val := .scalar ⟨.i32, true, BitVec.ofNat 128 n⟩
+def i64 (n : Nat) : Val := .scalar ⟨.i64, true, BitVec.ofNat 128 n⟩
 def usize (n : Nat) : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 n⟩
 
 def bool (b : Bool) : Val := .bool b
