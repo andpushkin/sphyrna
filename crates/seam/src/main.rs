@@ -6,17 +6,22 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 static INTERP: AtomicBool = AtomicBool::new(false);
 
-const USAGE: &str = "usage: seam [--interp] [--ordered] [--native LIST] [--sysroot DIR] [--argv0 NAME] [--] PROGRAM [ARGUMENTS]";
+const USAGE: &str = "usage: seam [--interp] [--ordered] [--cpu v1|v2|v3] [--native LIST] [--sysroot DIR] [--argv0 NAME] [--] PROGRAM [ARGUMENTS]";
 
 fn main() {
     // Rust ignores it, and the guest would inherit that.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     let mut args = std::env::args_os().skip(1);
     let (mut interp, mut ordered, mut sysroot, mut argv0, mut program, mut native) = (false, false, None::<PathBuf>, None, None, None::<String>);
+    let mut level = 3;
     while let Some(a) = args.next() {
         match a.to_str() {
             Some("--interp") => { interp = true; INTERP.store(true, Relaxed) }
             Some("--ordered") => ordered = true,
+            Some("--cpu") => level = match args.next().as_ref().and_then(|s| s.to_str()) {
+                Some("v1") => 1, Some("v2") => 2, Some("v3") => 3,
+                _ => fail("--cpu needs v1, v2 or v3: the level of x86-64 that programs find"),
+            },
             Some("--native") => native = args.next().and_then(|s| s.into_string().ok()),
             Some("--sysroot") => sysroot = args.next().map(Into::into),
             Some("--argv0") => argv0 = args.next(),
@@ -35,6 +40,8 @@ fn main() {
     let mut again = vec!["seam".to_string()];
     if interp { again.push("--interp".into()) }
     if ordered { again.push("--ordered".into()) }
+    seam_x86::limit(level);
+    if level != 3 { again.extend(["--cpu".into(), format!("v{level}")]) }
     if let Some(l) = native {
         seam_thunk::only(l.split(',').map(Into::into).collect());
         again.extend(["--native".into(), l]);

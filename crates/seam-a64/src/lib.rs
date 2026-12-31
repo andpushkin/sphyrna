@@ -112,6 +112,8 @@ impl Asm {
     pub fn orr(&mut self, wide: bool, d: R, n: R, m: R, sh: Sh, k: u32) { self.logic(wide, 1, false, d, n, m, sh, k) }
     pub fn eor(&mut self, wide: bool, d: R, n: R, m: R, sh: Sh, k: u32) { self.logic(wide, 2, false, d, n, m, sh, k) }
     pub fn ands(&mut self, wide: bool, d: R, n: R, m: R, sh: Sh, k: u32) { self.logic(wide, 3, false, d, n, m, sh, k) }
+    pub fn bic(&mut self, wide: bool, d: R, n: R, m: R) { self.logic(wide, 0, true, d, n, m, Sh::Lsl, 0) }
+    pub fn bics(&mut self, wide: bool, d: R, n: R, m: R) { self.logic(wide, 3, true, d, n, m, Sh::Lsl, 0) }
     pub fn orn(&mut self, wide: bool, d: R, n: R, m: R) { self.logic(wide, 1, true, d, n, m, Sh::Lsl, 0) }
     /// op: 0 and, 1 orr, 2 eor, 3 ands. False if the value has no encoding.
     pub fn logic_i(&mut self, wide: bool, op: u32, d: R, n: R, v: u64) -> bool {
@@ -217,6 +219,7 @@ impl Asm {
     /// mode: 1 post-index, 2 offset, 3 pre-index.
     pub fn pair(&mut self, load: bool, mode: u32, a: R, b: R, n: R, off: i32) { self.w(0xa800_0000 | mode << 23 | (load as u32) << 22 | ((off >> 3) as u32 & 0x7f) << 15 | r(b) << 10 | r(n) << 5 | r(a)) }
     pub fn vpair(&mut self, load: bool, mode: u32, a: R, b: R, n: R, off: i32) { self.w(0xac00_0000 | mode << 23 | (load as u32) << 22 | ((off >> 4) as u32 & 0x7f) << 15 | r(b) << 10 | r(n) << 5 | r(a)) }
+    pub fn dpair(&mut self, load: bool, a: R, b: R, n: R, off: i32) { self.w(0x6d00_0000 | (load as u32) << 22 | ((off >> 3) as u32 & 0x7f) << 15 | r(b) << 10 | r(n) << 5 | r(a)) }
     pub fn ldapr(&mut self, size: u32, t: R, n: R) { self.w(0x38bf_c000 | size << 30 | r(n) << 5 | r(t)) }
     pub fn stlr(&mut self, size: u32, t: R, n: R) { self.w(0x089f_fc00 | size << 30 | r(n) << 5 | r(t)) }
     pub fn dmb_ish(&mut self) { self.w(0xd503_3bbf) }
@@ -251,6 +254,24 @@ impl Asm {
     }
     pub fn zip(&mut self, second: bool, z: u32, d: R, n: R, m: R) { self.w(0x4e00_3800 | z << 22 | r(m) << 16 | (second as u32) << 14 | r(n) << 5 | r(d)) }
     pub fn uzp2(&mut self, z: u32, d: R, n: R, m: R) { self.w(0x4e00_5800 | z << 22 | r(m) << 16 | r(n) << 5 | r(d)) }
+    pub fn uzp1(&mut self, z: u32, d: R, n: R, m: R) { self.w(0x4e00_1800 | z << 22 | r(m) << 16 | r(n) << 5 | r(d)) }
+    pub fn trn(&mut self, second: bool, z: u32, d: R, n: R, m: R) { self.w(0x4e00_2800 | z << 22 | r(m) << 16 | (second as u32) << 14 | r(n) << 5 | r(d)) }
+    /// `movi v.16b, #v`
+    pub fn movi_b(&mut self, d: R, v: u8) { self.w(0x4f00_e400 | (v as u32 >> 5) << 16 | (v as u32 & 31) << 5 | r(d)) }
+    /// Bytes of `n`, or of `n` and the register after it, by the numbers in `m`. Zero for those out of range.
+    pub fn tbl(&mut self, two: bool, d: R, n: R, m: R) { self.w(0x4e00_0000 | r(m) << 16 | (two as u32) << 13 | r(n) << 5 | r(d)) }
+    /// Shift right with rounding, to lanes of half the size: `z` is theirs. `high` fills the upper half.
+    pub fn rshrn(&mut self, high: bool, z: u32, d: R, n: R, k: u32) { self.w(0x0f00_8c00 | (high as u32) << 30 | ((16 << z) - k) << 16 | r(n) << 5 | r(d)) }
+    /// To lanes of twice the size: `z` is that of the source.
+    pub fn widen(&mut self, high: bool, unsigned: bool, z: u32, d: R, n: R) { self.w(0x0f00_a400 | (high as u32) << 30 | (unsigned as u32) << 29 | (8 << z) << 16 | r(n) << 5 | r(d)) }
+    /// op: 0 encrypt, 1 decrypt, 2 mix columns, 3 its inverse.
+    pub fn aes(&mut self, op: u32, d: R, n: R) { self.w(0x4e28_4800 | op << 12 | r(n) << 5 | r(d)) }
+    pub fn pmull(&mut self, high: bool, d: R, n: R, m: R) { self.w(0x0ee0_e000 | (high as u32) << 30 | r(m) << 16 | r(n) << 5 | r(d)) }
+    pub fn crc32c(&mut self, size: u32, d: R, n: R, m: R) { self.w(0x1ac0_5000 | ((size == 3) as u32) << 31 | size << 10 | r(m) << 16 | r(n) << 5 | r(d)) }
+    /// The sum of eight bytes.
+    pub fn addv_b(&mut self, d: R, n: R) { self.w(0x0e31_b800 | r(n) << 5 | r(d)) }
+    /// op: 0 a + n * m, 1 a - n * m, 2 -a - n * m, 3 -a + n * m.
+    pub fn fused(&mut self, op: u32, dbl: bool, d: R, n: R, m: R, a: R) { self.w(0x1f00_0000 | (dbl as u32) << 22 | (op >> 1) << 21 | r(m) << 16 | (op & 1) << 15 | r(a) << 10 | r(n) << 5 | r(d)) }
     pub fn ext(&mut self, d: R, n: R, m: R, k: u32) { self.w(0x6e00_0000 | r(m) << 16 | k << 11 | r(n) << 5 | r(d)) }
     /// Lane `i` of `d` becomes lane `j` of `n`.
     pub fn ins(&mut self, z: u32, d: R, i: u32, n: R, j: u32) { self.w(0x6e00_0400 | (i << 1 | 1) << z << 16 | j << z << 11 | r(n) << 5 | r(d)) }
@@ -276,6 +297,9 @@ pub const F_ADD: (u32, u32, u32) = (0, 0, 0x1a);
 pub const F_SUB: (u32, u32, u32) = (0, 1, 0x1a);
 pub const F_MUL: (u32, u32, u32) = (1, 0, 0x1b);
 pub const F_DIV: (u32, u32, u32) = (1, 0, 0x1f);
+pub const F_ADDP: (u32, u32, u32) = (1, 0, 0x1a);
+pub const F_MLA: (u32, u32, u32) = (0, 0, 0x19);
+pub const F_MLS: (u32, u32, u32) = (0, 1, 0x19);
 pub const F_CMEQ: (u32, u32, u32) = (0, 0, 0x1c);
 pub const F_CMGE: (u32, u32, u32) = (1, 0, 0x1c);
 pub const F_CMGT: (u32, u32, u32) = (1, 1, 0x1c);
@@ -288,8 +312,8 @@ mod tests {
     #[test]
     fn same_as_the_assembler() {
         let mut a = Asm::default();
-        let mut text = String::from(".arch armv8.2-a+rcpc\n");
-        macro_rules! t { ($s:expr, $f:ident($($x:expr),*)) => { text.push_str($s); text.push('\n'); let n = a.here(); let _ = a.$f($($x),*); assert_eq!(a.here(), n + 1, $s); } }
+        let mut text = String::from(".arch armv8.2-a+rcpc+crypto\n");
+        macro_rules! t { ($s:expr, $f:ident($($x:expr),*)) => { text.push_str(&$s.replace("{{", "{").replace("}}", "}")); text.push('\n'); let n = a.here(); let _ = a.$f($($x),*); assert_eq!(a.here(), n + 1, $s); } }
         use Sh::*;
         t!("mov x3, x4", mov(true, 3, 4)); t!("mov w3, w4", mov(false, 3, 4)); t!("mov x29, sp", mov_sp(29, SP));
         t!("movz x1, #0x1234, lsl #32", movz(1, 0x1234, 2)); t!("movn w1, #5", movn(false, 1, 5, 0)); t!("movk x1, #7, lsl #48", movk(1, 7, 3));
@@ -330,6 +354,19 @@ mod tests {
         t!("fadd v1.4s, v2.4s, v3.4s", vf(F_ADD, 2, 1, 2, 3)); t!("fsub v1.2d, v2.2d, v3.2d", vf(F_SUB, 3, 1, 2, 3)); t!("fmul v1.2d, v2.2d, v3.2d", vf(F_MUL, 3, 1, 2, 3)); t!("fdiv v1.4s, v2.4s, v3.4s", vf(F_DIV, 2, 1, 2, 3)); t!("fcmeq v1.4s, v2.4s, v3.4s", vf(F_CMEQ, 2, 1, 2, 3)); t!("fcmge v1.2d, v2.2d, v3.2d", vf(F_CMGE, 3, 1, 2, 3)); t!("fcmgt v1.2d, v2.2d, v3.2d", vf(F_CMGT, 3, 1, 2, 3));
         t!("fadd d1, d2, d3", sf(2, true, 1, 2, 3)); t!("fdiv s1, s2, s3", sf(1, false, 1, 2, 3)); t!("fsqrt d1, d2", fsqrt(true, 1, 2)); t!("fcvt d1, s2", fcvt(true, 1, 2)); t!("fcvt s1, d2", fcvt(false, 1, 2)); t!("fcmp d1, d2", fcmp(true, 1, 2)); t!("fccmp s1, s2, #1, eq", fccmp(false, 1, 2, 1, cc::EQ));
         t!("scvtf d1, x2", fgen(true, true, 2, 1, 2)); t!("scvtf s1, w2", fgen(false, false, 2, 1, 2)); t!("fmov d1, x2", fgen(true, true, 7, 1, 2)); t!("fmov x1, d2", fgen(true, true, 6, 1, 2)); t!("fmov w1, s2", fgen(false, false, 6, 1, 2)); t!("fmov s1, w2", fgen(false, false, 7, 1, 2)); t!("fcvtzs x1, d2", fgen(true, true, 24, 1, 2)); t!("fcvtns w1, s2", fgen(false, false, 0, 1, 2)); t!("fmov d1, d2", fmov_dd(1, 2)); t!("fmov s1, s2", fmov_ss(1, 2));
+        t!("bic x1, x2, x3", bic(true, 1, 2, 3)); t!("bics w1, w2, w3", bics(false, 1, 2, 3)); t!("stp d8, d9, [sp, #96]", dpair(false, 8, 9, SP, 96)); t!("ldp d8, d9, [sp, #96]", dpair(true, 8, 9, SP, 96));
+        t!("uzp1 v1.8h, v2.8h, v3.8h", uzp1(1, 1, 2, 3)); t!("trn1 v1.4s, v2.4s, v3.4s", trn(false, 2, 1, 2, 3)); t!("trn2 v1.4s, v2.4s, v3.4s", trn(true, 2, 1, 2, 3)); t!("movi v1.16b, #0x8f", movi_b(1, 0x8f));
+        t!("tbl v1.16b, {{v2.16b}}, v3.16b", tbl(false, 1, 2, 3)); t!("tbl v1.16b, {{v2.16b, v3.16b}}, v4.16b", tbl(true, 1, 2, 4)); t!("rshrn v1.4h, v2.4s, #15", rshrn(false, 1, 1, 2, 15)); t!("rshrn2 v1.8h, v2.4s, #15", rshrn(true, 1, 1, 2, 15));
+        t!("sxtl v1.8h, v2.8b", widen(false, false, 0, 1, 2)); t!("uxtl2 v1.4s, v2.8h", widen(true, true, 1, 1, 2)); t!("sxtl v1.2d, v2.2s", widen(false, false, 2, 1, 2));
+        t!("aese v1.16b, v2.16b", aes(0, 1, 2)); t!("aesd v1.16b, v2.16b", aes(1, 1, 2)); t!("aesmc v1.16b, v2.16b", aes(2, 1, 2)); t!("aesimc v1.16b, v2.16b", aes(3, 1, 2));
+        t!("pmull v1.1q, v2.1d, v3.1d", pmull(false, 1, 2, 3)); t!("pmull2 v1.1q, v2.2d, v3.2d", pmull(true, 1, 2, 3)); t!("crc32cb w1, w2, w3", crc32c(0, 1, 2, 3)); t!("crc32cx w1, w2, x3", crc32c(3, 1, 2, 3));
+        t!("cnt v1.8b, v2.8b", v2(0, 0, 0, 5, 1, 2)); t!("addv b1, v2.8b", addv_b(1, 2)); t!("fmadd d1, d2, d3, d4", fused(0, true, 1, 2, 3, 4)); t!("fmsub s1, s2, s3, s4", fused(1, false, 1, 2, 3, 4));
+        t!("fnmadd d1, d2, d3, d4", fused(2, true, 1, 2, 3, 4)); t!("fnmsub d1, d2, d3, d4", fused(3, true, 1, 2, 3, 4)); t!("fmla v1.4s, v2.4s, v3.4s", vf(F_MLA, 2, 1, 2, 3)); t!("fmls v1.2d, v2.2d, v3.2d", vf(F_MLS, 3, 1, 2, 3));
+        t!("faddp v1.4s, v2.4s, v3.4s", vf(F_ADDP, 2, 1, 2, 3)); t!("addp v1.8h, v2.8h, v3.8h", v3(0, 1, 0x17, 1, 2, 3)); t!("umaxp v1.4s, v2.4s, v3.4s", v3(1, 2, 0x14, 1, 2, 3)); t!("cmhi v1.2d, v2.2d, v3.2d", v3(1, 3, 6, 1, 2, 3));
+        t!("neg v1.4s, v2.4s", v2(1, 1, 2, 0xb, 1, 2)); t!("abs v1.8h, v2.8h", v2(1, 0, 1, 0xb, 1, 2)); t!("sqxtun v1.4h, v2.4s", v2(0, 1, 1, 0x12, 1, 2)); t!("fneg v1.4s, v2.4s", v2(1, 1, 2, 0xf, 1, 2)); t!("fneg v1.2d, v2.2d", v2(1, 1, 3, 0xf, 1, 2));
+        t!("frintn v1.4s, v2.4s", v2(1, 0, 0, 0x18, 1, 2)); t!("frintm v1.2d, v2.2d", v2(1, 0, 1, 0x19, 1, 2)); t!("frintp v1.4s, v2.4s", v2(1, 0, 2, 0x18, 1, 2)); t!("frintz v1.2d, v2.2d", v2(1, 0, 3, 0x19, 1, 2));
+        t!("fcvtzs v1.2d, v2.2d", v2(1, 0, 3, 0x1b, 1, 2)); t!("fcvtns v1.2d, v2.2d", v2(1, 0, 1, 0x1a, 1, 2)); t!("fcvtl v1.4s, v2.4h", v2(0, 0, 0, 0x17, 1, 2)); t!("fcvtn v1.4h, v2.4s", v2(0, 0, 0, 0x16, 1, 2)); t!("fcvtl v1.2d, v2.2s", v2(0, 0, 1, 0x17, 1, 2));
+        t!("cmtst v1.16b, v2.16b, v3.16b", v3(0, 0, 0x11, 1, 2, 3)); t!("sshl v1.4s, v2.4s, v3.4s", v3(0, 2, 8, 1, 2, 3)); t!("fmov d1, d2", fmov_dd(1, 2));
         let n = a.here();
         text.push_str("1: b 2f\nb.eq 2f\ncbz x1, 2f\ncbnz w1, 2f\ntbz x1, #40, 2f\ntbnz w1, #3, 2f\nadr x1, 2f\nb 1b\n2:\n");
         let f = [a.b(), a.b_cond(cc::EQ), a.cbz(true, 1), a.cbnz(false, 1), a.tbz(1, 40), a.tbnz(1, 3), a.adr(1)];

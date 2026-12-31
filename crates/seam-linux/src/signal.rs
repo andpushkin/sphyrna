@@ -26,6 +26,8 @@ static ACTIONS: Mutex<[Action; 65]> = Mutex::new([Action { handler: 0, flags: 0,
 /// Caused by instructions. This program needs them itself, so the host never blocks or ignores them.
 const OWN: u64 = bit(libc::SIGSEGV) | bit(libc::SIGBUS) | bit(libc::SIGILL);
 const fn bit(s: i32) -> u64 { 1 << (s - 1) }
+const XSTATE: u32 = 0x4650_5853;
+const XSTATE_END: u32 = 0x4650_5845;
 type Info = [u64; 16];
 
 thread_local! {
@@ -216,13 +218,20 @@ fn handle(c: &mut Cpu, sig: i32, info: &Info, restart: &mut Option<u64>, address
     let stack = alt_stack(c.gpr[4]);
     // Below the 128 bytes that a function may use without moving RSP.
     let mut sp = if a.flags & SA_ONSTACK != 0 && stack.flags == 0 { stack.sp + stack.size } else { c.gpr[4] - 128 };
-    sp = (sp - 512) & !63;
+    // As `xsave` leaves it, with a note of that where programs look for it.
+    sp = (sp - seam_x86::XSAVE_SIZE - 4) & !63;
     let fp = sp;
-    seam_x86::save_fp(c, fp);
+    unsafe {
+        std::ptr::write_bytes(fp as *mut u8, 0, 576);
+        seam_x86::xsave(c, fp, 7, false);
+        let note = (fp + 464) as *mut u32;
+        for (k, v) in [XSTATE, seam_x86::XSAVE_SIZE as u32 + 4, 7, 0, seam_x86::XSAVE_SIZE as u32].into_iter().enumerate() { note.add(k).write_unaligned(v) }
+        ((fp + seam_x86::XSAVE_SIZE) as *mut u32).write_unaligned(XSTATE_END);
+    }
     let at = ((sp - std::mem::size_of::<Frame>() as u64) & !15) - 8;
     let g = &c.gpr;
     let frame = Frame {
-        ret: a.restorer, uc_flags: 0, link: 0, stack,
+        ret: a.restorer, uc_flags: 1, link: 0, stack,
         mc: Context { r8_15: g[8..16].try_into().unwrap(), di: g[7], si: g[6], bp: g[5], bx: g[3], dx: g[2], ax: g[0], cx: g[1], sp: g[4],
             ip: c.rip, flags: c.rflags(), segments: [0x33, 0, 0, 0x2b], err: 0, trap: if sig == libc::SIGSEGV { 14 } else { 0 }, old_mask: old,
             cr2: address, fp, reserved: [0; 8] },
@@ -247,6 +256,9 @@ pub(crate) fn sigreturn(c: &mut Cpu) {
     c.gpr = [m.ax, m.cx, m.dx, m.bx, m.sp, m.bp, m.si, m.di, m.r8_15[0], m.r8_15[1], m.r8_15[2], m.r8_15[3], m.r8_15[4], m.r8_15[5], m.r8_15[6], m.r8_15[7]];
     c.rip = m.ip;
     c.set_rflags(m.flags);
-    if m.fp != 0 { seam_x86::restore_fp(c, m.fp) }
+    if m.fp != 0 {
+        let whole = unsafe { ((m.fp + 464) as *const u32).read_unaligned() == XSTATE && ((m.fp + seam_x86::XSAVE_SIZE) as *const u32).read_unaligned() == XSTATE_END };
+        if whole { seam_x86::xrestore(c, m.fp, 7) } else { seam_x86::restore_fp(c, m.fp); c.high = [0; 16] }
+    }
     set_mask(f.mask);
 }

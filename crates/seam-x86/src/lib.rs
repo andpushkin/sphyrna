@@ -3,13 +3,16 @@
 //! uses it for instructions it has no template for.
 mod f80;
 mod interp;
+mod simd;
 mod sse;
+mod strings;
 mod x87;
 
 pub use iced_x86;
 pub use f80::F80;
-pub use x87::{restore as restore_fp, save as save_fp, Fpu};
-pub use interp::{cond, cpuid, step, Trap};
+pub use x87::{restore as restore_fp, save as save_fp, xrestore, xsave, Fpu, XSAVE_SIZE};
+pub use interp::{cond, cpuid, level, limit, step, Trap};
+pub use simd::{Fused, base, high_imm, is_vex, shape, Shape};
 
 /// Flags are kept in the arm64 layout: N = SF, Z = ZF, C = CF, V = OF.
 pub const N: u64 = 1 << 31;
@@ -41,13 +44,15 @@ pub struct Cpu {
     pub pending: u64,
     /// While other code than translated code works for the instruction there: its address.
     pub outside: u64,
+    /// The upper halves of YMM0 to YMM15.
+    pub high: [u128; 16],
     pub fpu: Fpu,
 }
 
 impl Default for Cpu {
     fn default() -> Self {
         Cpu { gpr: [0; 16], rip: 0, nzcv: 0, pf: 1, af: 0, fs: 0, gs: 0, df: 0, ordered: 0,
-              jit: [0; 8], xmm: [0; 16], mxcsr: 0x1f80, pending: 0, outside: 0, fpu: Fpu::default() }
+              jit: [0; 8], xmm: [0; 16], mxcsr: 0x1f80, pending: 0, outside: 0, high: [0; 16], fpu: Fpu::default() }
     }
 }
 
@@ -93,6 +98,7 @@ mod tests {
         assert_eq!(offset_of!(Cpu, xmm), 256);
         assert_eq!(offset_of!(Cpu, pending), 520);
         assert_eq!(offset_of!(Cpu, outside), 528);
+        assert_eq!(offset_of!(Cpu, high), 544);
     }
 
     #[test]

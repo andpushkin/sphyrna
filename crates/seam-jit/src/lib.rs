@@ -231,6 +231,17 @@ fn install_handlers() {
     });
 }
 
+/// The vector registers in what the kernel saves for a signal.
+unsafe fn vectors(m: *const libc::mcontext_t) -> *const u128 {
+    // They are the record with this number, after the general registers and at a multiple of 16.
+    let mut p = (m as u64 + 280).next_multiple_of(16) as *const u32;
+    while *p != 0x4650_8001 {
+        assert!(*p != 0, "no vector registers");
+        p = p.byte_add(*p.add(1) as usize);
+    }
+    p.add(4) as *const u128
+}
+
 extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     unsafe {
         let m = &mut (*(ctx as *mut libc::ucontext_t)).uc_mcontext;
@@ -256,6 +267,11 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
         if inside {
             let k = k.as_ref().unwrap();
             if let Some(p) = k.guest_pc(m.pc) {
+                let dirt = k.dirt(m.pc);
+                if !dirt.is_empty() {
+                    let (cpu, v) = (&mut *(m.regs[28] as *mut Cpu), vectors(&raw const *m));
+                    for (k, r) in dirt { cpu.high[*k as usize] = if *r == 0 { 0 } else { v.add(*r as usize).read_unaligned() } }
+                }
                 m.regs[0] = p;
                 m.regs[1] = 2;
                 m.regs[2] = 0;

@@ -43,6 +43,8 @@ pub struct Block {
     pub places: Vec<(u32, u64)>,
     /// Atomic instructions, and where to go on if their address is not aligned.
     pub atomics: Vec<(u32, u32)>,
+    /// From which position on which upper halves are only in registers.
+    pub dirt: Vec<(u32, Dirt)>,
     /// Kept as long as the code, which points to them.
     #[allow(clippy::vec_box, dead_code)]
     pub decoded: Vec<Box<Instruction>>,
@@ -62,6 +64,84 @@ pub enum Flags {
     Float,
 }
 
+/// Which upper halves of YMM registers are not in `Cpu::high`: guest register, and host register or 0 for zero.
+pub type Dirt = Vec<(u8, R)>;
+
+/// What is known about the upper halves of YMM registers.
+#[derive(Clone, Default)]
+pub struct High {
+    /// Guest register, host register (v8 to v15), and if it must still be stored. The last used is at the end.
+    pub held: Vec<(usize, R, bool)>,
+    /// Known to be zero.
+    pub zero: u16,
+    /// Of these, those that must still be stored.
+    pub late: u16,
+}
+impl High {
+    pub fn dirt(&self) -> Dirt {
+        let mut d: Dirt = self.held.iter().filter(|x| x.2).map(|x| (x.0 as u8, x.1)).collect();
+        d.extend((0..16).filter(|k| self.late >> k & 1 != 0).map(|k| (k, 0)));
+        d.sort();
+        d
+    }
+}
+/// Store upper halves. Takes v0.
+fn wash(a: &mut Asm, dirt: &Dirt, live: u16) {
+    let d: Vec<_> = dirt.iter().filter(|x| live >> x.0 & 1 != 0).collect();
+    if d.iter().any(|x| x.1 == 0) { a.vzero(0) }
+    let mut n = 0;
+    while n < d.len() {
+        let (k, r) = *d[n];
+        let at = 544 + 16 * k as i64;
+        if d.get(n + 1).is_some_and(|x| x.0 == k + 1) { a.vpair(false, 2, r, d[n + 1].1, CPU, at as i32); n += 2 }
+        else { a.vmem_i(false, 4, r, CPU, at); n += 1 }
+    }
+}
+
+/// Upper halves that an instruction reads, and those that it writes in any case.
+fn high_use(i: &Instruction) -> (u16, u16) {
+    use Mnemonic::*;
+    if !seam_x86::is_vex(i) { return (if format!("{:?}", i.mnemonic()).starts_with('X') { 0xffff } else { 0 }, 0) }
+    if matches!(i.mnemonic(), Vzeroupper | Vzeroall) { return (0, 0xffff) }
+    let (mut read, mut write) = (0, 0);
+    for n in 0..i.op_count() {
+        if i.op_kind(n) != OpKind::Register || !i.op_register(n).is_vector_register() { continue }
+        let bit = 1 << (i.op_register(n).number() & 15);
+        let only_read = matches!(i.mnemonic(), Vptest | Vtestps | Vtestpd | Vucomiss | Vucomisd | Vcomiss | Vcomisd | Vpcmpestri | Vpcmpistri | Vpcmpestrm | Vpcmpistrm
+            | Vpcmpestri64 | Vpcmpestrm64) || i.memory_index().is_vector_register();
+        let fused = i.op_count() == 3 && format!("{:?}", i.mnemonic()).starts_with("Vf");
+        if n > 0 || only_read || fused { read |= bit }
+        if n == 0 && !only_read { write |= bit }
+    }
+    if i.memory_index().is_vector_register() { read |= 1 << (i.memory_index().number() & 15) }
+    (read, write)
+}
+/// Upper halves that code from `start` on may read before it writes them. If in doubt, all.
+fn high_live(k: &mut Cache, start: u64, depth: u32) -> u16 {
+    let (mut open, mut live, mut pc) = (0xffffu16, 0u16, start);
+    for _ in 0..64 {
+        if !k.can_read(pc) || !k.can_read(pc + 14) || k.is_writable(pc) || !matches!(k.special(pc), Special::No) { break }
+        let i = decode(pc);
+        if i.is_invalid() { break }
+        let (read, write) = high_use(&i);
+        live |= read & open;
+        open &= !write;
+        if open == 0 { return live }
+        if i.is_jmp_short_or_near() { pc = i.near_branch_target(); if pc == start { return live } }
+        else if i.is_jcc_short_or_near() {
+            let to = i.near_branch_target();
+            // The way back to `start` adds nothing new.
+            if to != start {
+                if depth == 0 { break }
+                live |= high_live(k, to, depth - 1) & open;
+            }
+            pc = i.next_ip();
+        } else if i.flow_control() != seam_x86::iced_x86::FlowControl::Next { break }
+        else { pc = i.next_ip() }
+    }
+    live | open
+}
+
 pub struct Ins { pub i: Instruction, pub live_in: u32, pub live_out: u32, at_target: u32 }
 
 pub struct Tr {
@@ -73,9 +153,11 @@ pub struct Tr {
     pub flags: Flags,
     /// The flags are also in NZCV.
     pub saved: bool,
-    exits: Vec<(Fix, Option<Fix>, u64)>,
-    bails: Vec<(Fix, u64, u64)>,
-    atomics: Vec<(u32, u64)>,
+    pub high: High,
+    pub dirt: Vec<(u32, Dirt)>,
+    exits: Vec<(Fix, Option<Fix>, u64, Dirt)>,
+    bails: Vec<(Fix, u64, u64, Dirt)>,
+    atomics: Vec<(u32, u64, Dirt)>,
     step: usize,
     exit: usize,
     ret_miss: usize,
@@ -202,7 +284,7 @@ pub fn translate(k: &mut Cache, base: usize, pc: u64, ordered: bool) -> (Vec<u32
     };
     let alone = native.is_some_and(|n| !n.1);
     let (list, end) = if alone { (vec![], End::Other) } else { collect(k, pc) };
-    let mut t = Tr { a: Asm::default(), base, ordered, live_in: 0, live_out: 0, flags: Flags::Saved, saved: true,
+    let mut t = Tr { a: Asm::default(), base, ordered, live_in: 0, live_out: 0, flags: Flags::Saved, saved: true, high: High::default(), dirt: vec![],
         exits: vec![], bails: vec![], atomics: vec![], step: k.step, exit: k.exit, ret_miss: k.ret_miss, decoded: vec![], interpreted: vec![] };
     let mut places = Vec::with_capacity(list.len());
     let mut pages: Vec<u64> = Vec::new();
@@ -221,18 +303,24 @@ pub fn translate(k: &mut Cache, base: usize, pc: u64, ordered: bool) -> (Vec<u32
     if let End::Jump(to) = end {
         t.live_in = list.last().unwrap().live_out;
         t.save_flags(t.live_in);
+        if !t.high.dirt().is_empty() { let live = high_live(k, to, 2); t.high_wash(live) }
         if to <= list.last().unwrap().i.ip() { t.poll(to) }
         t.go(to)
     }
     // Rarely used code comes after the block.
+    t.high = High::default();
     let mut exits = Vec::new();
-    for (site, cond, to) in std::mem::take(&mut t.exits) {
+    for (site, cond, to, dirt) in std::mem::take(&mut t.exits) {
         // A condition leads to a jump, which leads to the dispatcher until it is linked.
         let back = cond.is_some() && to <= pc_of(&places, site.0);
-        // A way back goes through the poll each time, so its condition is never linked directly.
+        let dirty = !dirt.is_empty() && cond.is_some();
+        // A way back goes through the poll each time, and another may have something to store,
+        // so its condition is never linked directly.
         let (site, cond) = if let Some(c) = cond {
             t.a.fix(c);
-            if back { t.poll(to); (t.a.b(), None) } else { (t.a.b(), Some(c)) }
+            if dirty { let live = high_live(k, to, 2); wash(&mut t.a, &dirt, live) }
+            if back { t.poll(to) }
+            if back || dirty { (t.a.b(), None) } else { (t.a.b(), Some(c)) }
         } else { (site, None) };
         t.a.fix(site);
         let f = t.a.adr(1);
@@ -242,18 +330,20 @@ pub fn translate(k: &mut Cache, base: usize, pc: u64, ordered: bool) -> (Vec<u32
         t.b_abs(t.exit);
         exits.push((site.0, cond.map(|c| c.0), to));
     }
-    for (f, at, why) in std::mem::take(&mut t.bails) {
+    for (f, at, why, dirt) in std::mem::take(&mut t.bails) {
         t.a.fix(f);
+        wash(&mut t.a, &dirt, 0xffff);
         t.leave(at, why);
     }
     let mut atomics = Vec::new();
-    for (site, at) in std::mem::take(&mut t.atomics) {
+    for (site, at, dirt) in std::mem::take(&mut t.atomics) {
         atomics.push((site, t.a.here() as u32));
+        wash(&mut t.a, &dirt, 0xffff);
         t.leave(at, 1);
     }
     let again = t.a.here();
     t.leave(pc, 0);
-    (t.a.code, Block { pc, len: 0, again, pages, exits, places, atomics, decoded: t.decoded, interpreted: t.interpreted })
+    (t.a.code, Block { pc, len: 0, again, pages, exits, places, atomics, dirt: t.dirt, decoded: t.decoded, interpreted: t.interpreted })
 }
 
 impl Tr {
@@ -271,9 +361,10 @@ impl Tr {
     fn poll(&mut self, to: u64) {
         self.a.mem_i(true, 2, 1, CPU, crate::PENDING);
         let f = self.a.cbnz(false, 1);
-        self.bails.push((f, to, 0));
+        let d = self.high.dirt();
+        self.bails.push((f, to, 0, d));
     }
-    fn go(&mut self, to: u64) { let f = self.a.b(); self.exits.push((f, None, to)) }
+    fn go(&mut self, to: u64) { let f = self.a.b(); self.exits.push((f, None, to, vec![])) }
 
     // Flags.
     pub fn need(&self, f: u32) -> bool { self.live_out & f != 0 }
@@ -344,12 +435,13 @@ impl Tr {
 
     // Ways out.
     /// Leave if the condition holds, to interpret this instruction. Flags must be saved.
-    pub fn bail(&mut self, f: Fix, pc: u64) { self.bails.push((f, pc, 1)) }
+    pub fn bail(&mut self, f: Fix, pc: u64) { let d = self.high.dirt(); self.bails.push((f, pc, 1, d)) }
 
     /// Before an atomic instruction, which must come before any change of the guest's state.
     pub fn atomic_next(&mut self, pc: u64) {
         self.save_flags(self.live_in);
-        self.atomics.push((self.a.here() as u32, pc));
+        let d = self.high.dirt();
+        self.atomics.push((self.a.here() as u32, pc, d));
     }
 
     fn ret(&mut self, more: u64) {
@@ -465,8 +557,24 @@ impl Tr {
         self.floats(true, 2);
     }
 
+    /// Remember from here on what a fault has to save.
+    pub fn high_note(&mut self) {
+        let d = self.high.dirt();
+        if self.dirt.last().map_or(!d.is_empty(), |x| x.1 != d) { self.dirt.push((self.a.here() as u32, d)) }
+    }
+    /// Store upper halves that are only in registers, if they are in `live`. The others are lost.
+    fn high_wash(&mut self, live: u16) {
+        let d = self.high.dirt();
+        if d.is_empty() { return }
+        wash(&mut self.a, &d, live);
+        for x in &mut self.high.held { x.2 = false }
+        self.high.late = 0;
+        self.high_note();
+    }
+
     pub fn interpret(&mut self, i: &Instruction) {
         self.interpreted.push(mnemonic_name(i));
+        self.high_wash(0xffff);
         self.save_flags(self.live_in);
         let b = Box::new(*i);
         self.a.imm(0, &*b as *const _ as u64);
@@ -474,6 +582,8 @@ impl Tr {
         let d = self.step as i64 - (self.base + self.a.here()) as i64;
         self.a.w(0x9400_0000 | d as u32 & 0x03ff_ffff);
         self.set(Flags::Saved);
+        self.high.held.clear();
+        if seam_x86::is_vex(i) || matches!(i.mnemonic(), Mnemonic::Xrstor | Mnemonic::Xrstor64) { self.high.zero = 0 }
     }
 
     fn one(&mut self, i: &Instruction, at_target: u32) {
@@ -482,12 +592,14 @@ impl Tr {
             let c = self.cond(i.condition_code());
             self.save_flags(at_target);
             let f = self.a.b_cond(c);
-            self.exits.push((f, Some(f), i.near_branch_target()));
+            let d = self.high.dirt();
+            self.exits.push((f, Some(f), i.near_branch_target(), d));
             return;
         }
         match i.mnemonic() {
             Jmp if i.is_jmp_short_or_near() => {}
             Jmp | Call | Ret => {
+                self.high_wash(0xffff);
                 self.save_flags(self.live_in | self.live_out);
                 match i.mnemonic() {
                     Jmp if i.is_jmp_near_indirect() => {
@@ -504,7 +616,7 @@ impl Tr {
                         if direct {
                             self.a.w(0x9400_0000);
                             let f = Fix(self.a.here() - 1);
-                            self.exits.push((f, None, i.near_branch_target()));
+                            self.exits.push((f, None, i.near_branch_target(), vec![]));
                         } else { lookup(&mut self.a, true, self.exit, self.base) }
                         self.a.fix(after);
                         self.go(i.next_ip())
@@ -516,11 +628,12 @@ impl Tr {
                 }
             }
             Syscall | Int3 | Ud2 | INVALID | Hlt | Jrcxz | Jecxz | Loop | Loope | Loopne => {
+                self.high_wash(0xffff);
                 self.save_flags(FLAGS);
                 self.leave(i.ip(), 1)
             }
             _ => {
-                if i.flow_control() != seam_x86::iced_x86::FlowControl::Next { self.save_flags(FLAGS); return self.leave(i.ip(), 1) }
+                if i.flow_control() != seam_x86::iced_x86::FlowControl::Next { self.high_wash(0xffff); self.save_flags(FLAGS); return self.leave(i.ip(), 1) }
                 let short = i.memory_base().is_gpr32() || i.memory_index().is_gpr32();
                 if short || !(self.integer(i) || self.vector(i)) { self.interpret(i) }
             }

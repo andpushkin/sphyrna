@@ -33,17 +33,53 @@ or input, only a headless desktop and screenshots. `vkcube` draws with Vulkan.
 glmark2 mostly measures the GPU and its native driver. It shows that calls into native libraries
 cost little, not that translated code is that fast; 7-Zip and Doom show that.
 
+### Compared with box64 and QEMU
+
+`tests/bench`: eight small loops, each built for three levels of x86-64, in percent of the same
+source built for arm64. One after another on cpu 7; box64 0.3.8, QEMU 10.2.1 (user mode). box86
+itself runs only 32-bit programs, so its sibling box64 stands in for it. The results were right everywhere.
+
+| | v1: seam | box64 | QEMU | v2: seam | box64 | QEMU | v3: seam | box64 | QEMU |
+|---|---|---|---|---|---|---|---|---|---|
+| integer | 48 | 48 | 36 | 48 | 48 | 36 | 48 | 48 | 36 |
+| bits | 35 | 68 | 9 | 42 | 81 | 10 | 61 | 62 | 17 |
+| sort | 81 | 90 | 17 | 81 | 90 | 18 | 81 | 88 | 18 |
+| calls | 60 | 27 | 6 | 60 | 27 | 7 | 55 | 27 | 7 |
+| scalar-fp | 40 | 42 | 6 | 42 | 40 | 6 | 41 | 41 | 6 |
+| float-loop | 44 | 44 | 16 | 44 | 44 | 16 | 44 | 44 | 15 |
+| matmul | 97 | 101 | 5 | 98 | 101 | 5 | 237 | 240 | 7 |
+| byte-sad | 39 | 24 | 5 | 46 | 35 | 4 | 36 | 34 | 7 |
+| **geometric mean** | **52** | **50** | **10** | **55** | **53** | **10** | **61** | **57** | **11** |
+
+More than 100 % for `matmul` means that GCC made a better loop for AVX than for arm64, not that translation is free.
+
+Whole programs, also on cpu 7:
+
+| | native | seam | box64 | QEMU |
+|---|---|---|---|---|
+| 7-Zip `b 1 -mmt1 -md20` (MIPS) | 7051 | 4643 (66 %) | 4905 (70 %) | 708 (10 %) |
+| OpenSSL AES-256-GCM (MB/s) | 2370 | 1147 (48 %) | aborts | 172 (7 %) |
+| … without AES instructions (`--cpu v1`) | | 60 | | |
+| OpenSSL ChaCha20-Poly1305 (MB/s) | 800 | 390 (49 %) | aborts | 64 (8 %) |
+| OpenSSL SHA-256 (MB/s) | 1681 | 270 (16 %) | aborts | 150 (9 %) |
+
+So on 7-Zip box64 is a little faster, mostly in decompression. OpenSSL stops with a signal in this box64; it was
+not looked into, and can be the setup here. For SHA-256 the native program uses instructions for it, and seam does not offer those of x86.
+
 ## Tests
 
 - **Random instruction sequences**, `seam-fuzz`: translated and interpreted code agree, with and
-  without `--ordered`. The interpreter was compared with QEMU for each of 249 kinds of
-  instruction: 243 agree. For the other 6 the difference is in cases where QEMU seems wrong (which of two NaNs
-  `addps`, `divps`, `mulps` and `subps` give; CF after 16-bit `rcl` and `rcr`). That is from reading Intel's manual:
+  without `--ordered`. The interpreter was compared with QEMU for 699 kinds of instructions. The differences
+  left are in cases where QEMU seems wrong: which of two NaNs an operation gives; `rcl` and `rcr` of 8 and 16 bits by
+  as many places as change nothing; and `pcmpestri` and `pcmpestrm` with lengths of 64 bits, of which QEMU takes 32
+  (these four are left out of the runs). That is from reading Intel's manual:
   **no real x86 processor was at hand**, which the design asks for.
 - **Memory ordering**, `tests/x86/litmus.c`: ten tests, 27 to 47 million rounds each, and no
   outcome that x86 forbids. The same source built for arm64 shows 8 of the 10 forbidden outcomes on this
   phone, so the test can find them. It never shows LB and IRIW, so for these two the test says little.
 - **Signals, faults, self-modifying code**, `tests/x86/signals.c`: 20 checks, in all modes.
+- **AVX state**, `tests/x86/avx.c`: upper halves of registers across faults, signals, system calls and threads,
+  and `xsave`. Passes in all modes, and with QEMU.
 - **Native libraries**: `tests/x86/native.c`, `gles.c` (the picture is the same to the bit) and `sdl.c`.
 - **Programs**: bash, coreutils, perl, Python, sqlite3, openssl, 7-Zip, and GCC 15, which built these tests.
 
@@ -64,6 +100,17 @@ change most registers, so little has to be saved.
 - **libc and libm** stay the guest's own. Only `memcpy`, `strlen` and the like, and functions such as `sin`,
   are replaced. If the result is zero, tiny, infinite or no number, the guest's own code runs, which sets its `errno`.
 
+## Newer instructions
+
+The program finds a processor of level x86-64-v3, called a Haswell: up to AVX2, BMI1 and 2, FMA, F16C, AES and
+PCLMULQDQ. `--cpu v1` or `v2` offers less. A 256-bit operation is two of 128 bits. The lower halves are always in
+registers of the host; the upper halves are in memory between blocks and in v8 to v15 inside one. They are stored
+at the end of a block, and only if the code that follows can read them. If an instruction faults before that,
+the signal handler takes them from the registers.
+
+A few rare instructions have no template and are interpreted, which is much slower: gathers, masked
+moves, `pdep`, `pext`, `bextr`, the string comparisons of SSE4.2, `mpsadbw`, `phminposuw`, `aeskeygenassist`.
+
 ## Deliberately not like x86
 
 - **Ordering starts with the second thread** or the first shared writable mapping. Before that nobody can see a difference.
@@ -74,9 +121,9 @@ change most registers, so little has to be saved.
 
 ## Known gaps
 
-- Only x86-64-v1 is offered (SSE2). There is no SSE3, SSE4 or AVX; programs that need them will not run. No 32-bit programs.
+- No AVX-512, SHA, ADX or MMX, also not the forms of SSSE3 with MMX registers. No 32-bit programs.
 - No tier 1: loops are not optimised across blocks.
-- The rounding modes and flush-to-zero of `MXCSR` are ignored.
+- The rounding modes and flush-to-zero of `MXCSR` are ignored in translated code, also by `roundps` and the like if they ask for the current mode.
 - The cache for translated code is 128 MiB and never emptied; when full, the program ends.
 - Code that overwrites instructions a few bytes ahead in the same block runs the old ones once. Code that is
   written through a second mapping of the same memory is not noticed.

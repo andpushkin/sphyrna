@@ -1,5 +1,6 @@
 use crate::f80::{F80, NAN, ONE, ZERO};
 use crate::interp::{address, load, store, Trap};
+use crate::sse::{load128, store128};
 use crate::{Cpu, C, N, V, Z};
 use iced_x86::{Instruction, MemorySize, Mnemonic, OpKind, Register};
 use std::cmp::Ordering;
@@ -47,37 +48,65 @@ fn tags(f: &Fpu) -> u16 {
 }
 
 /// The registers of x87 and SSE in memory, as `fxsave` lays them out.
-pub fn save(c: &Cpu, a: u64) {
+pub fn save(c: &Cpu, a: u64) { save_part(c, a, 3) }
+fn save_part(c: &Cpu, a: u64, parts: u64) {
+    if parts & 1 != 0 { save_x87(c, a) }
+    if parts & 6 != 0 {
+        store(c, a + 24, 4, c.mxcsr as u64);
+        store(c, a + 28, 4, 0xffff);
+    }
+    if parts & 2 == 0 { return }
+    for k in 0..16 { store128(c, a + 160 + 16 * k as u64, c.xmm[k]) }
+}
+fn save_x87(c: &Cpu, a: u64) {
     store(c, a, 2, c.fpu.cw as u64);
     store(c, a + 2, 2, c.fpu.status() as u64);
     store(c, a + 4, 2, c.fpu.used as u64);
     store(c, a + 6, 2, 0);
     store(c, a + 8, 8, 0);
     store(c, a + 16, 8, 0);
-    store(c, a + 24, 4, c.mxcsr as u64);
-    store(c, a + 28, 4, 0xffff);
     for k in 0..8 {
         let v = c.fpu.r[c.fpu.at(k)];
         store(c, a + 32 + 16 * k as u64, 8, v.m);
         store(c, a + 40 + 16 * k as u64, 8, v.se as u64);
     }
-    for k in 0..16 {
-        store(c, a + 160 + 16 * k as u64, 8, c.xmm[k] as u64);
-        store(c, a + 168 + 16 * k as u64, 8, (c.xmm[k] >> 64) as u64);
-    }
 }
 pub fn restore(c: &mut Cpu, a: u64) {
+    restore_x87(c, a);
+    c.mxcsr = load(c, a + 24, 4) as u32;
+    for k in 0..16 { c.xmm[k] = load128(c, a + 160 + 16 * k as u64) }
+}
+
+/// What `xsave` writes for x87, SSE and AVX: `fxsave`'s 512 bytes, a header of 64, and the upper halves.
+/// The compact form is the same, as nothing is left out before those.
+pub const XSAVE_SIZE: u64 = 512 + 64 + 256;
+pub fn xsave(c: &Cpu, a: u64, parts: u64, compact: bool) {
+    let parts = parts & 7;
+    save_part(c, a, parts);
+    if parts & 4 != 0 { for k in 0..16 { store128(c, a + 576 + 16 * k as u64, c.high[k]) } }
+    let old = if compact { store(c, a + 520, 8, 1 << 63 | parts); 0 } else { load(c, a + 512, 8) & !parts };
+    store(c, a + 512, 8, old | parts);
+}
+pub fn xrestore(c: &mut Cpu, a: u64, parts: u64) {
+    let there = load(c, a + 512, 8);
+    if parts & 1 != 0 { if there & 1 != 0 { restore_x87(c, a) } else { c.fpu = Fpu::default() } }
+    if parts & 6 != 0 { c.mxcsr = load(c, a + 24, 4) as u32 }
+    for k in 0..16 {
+        if parts & 2 != 0 { c.xmm[k] = if there & 2 != 0 { load128(c, a + 160 + 16 * k as u64) } else { 0 } }
+        if parts & 4 != 0 { c.high[k] = if there & 4 != 0 { load128(c, a + 576 + 16 * k as u64) } else { 0 } }
+    }
+}
+
+fn restore_x87(c: &mut Cpu, a: u64) {
     c.fpu.cw = load(c, a, 2) as u16;
     c.fpu.sw = load(c, a + 2, 2) as u16;
     c.fpu.top = c.fpu.sw >> 11 & 7;
     c.fpu.used = load(c, a + 4, 1) as u8;
-    c.mxcsr = load(c, a + 24, 4) as u32;
     for k in 0..8 {
         let v = F80 { m: load(c, a + 32 + 16 * k as u64, 8), se: load(c, a + 40 + 16 * k as u64, 2) as u16 };
         let n = c.fpu.at(k);
         c.fpu.r[n] = v;
     }
-    for k in 0..16 { c.xmm[k] = load(c, a + 160 + 16 * k as u64, 8) as u128 | (load(c, a + 168 + 16 * k as u64, 8) as u128) << 64 }
 }
 
 pub(crate) fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
@@ -90,6 +119,16 @@ pub(crate) fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
 
     match m {
         Fxsave | Fxsave64 => { let a = address(c, i); save(c, a) }
+        Xsave | Xsave64 | Xsaveopt | Xsaveopt64 | Xsavec | Xsavec64 => {
+            let (a, parts) = (address(c, i), c.gpr[2] << 32 | c.gpr[0] & 0xffff_ffff);
+            if a & 63 != 0 { return Err(Trap::Privileged) }
+            xsave(c, a, parts, matches!(m, Xsavec | Xsavec64))
+        }
+        Xrstor | Xrstor64 => {
+            let (a, parts) = (address(c, i), c.gpr[2] << 32 | c.gpr[0] & 0xffff_ffff);
+            if a & 63 != 0 { return Err(Trap::Privileged) }
+            xrestore(c, a, parts)
+        }
         Fxrstor | Fxrstor64 => { let a = address(c, i); restore(c, a) }
         Fld => { let v = if mem { fetch(c, i) } else { c.fpu.st(st(0)) }; c.fpu.push(v) }
         Fild => { let v = fetch(c, i); c.fpu.push(v) }

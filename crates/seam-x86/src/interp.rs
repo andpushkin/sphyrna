@@ -314,11 +314,23 @@ fn string(c: &mut Cpu, i: &Instruction, m: Mnemonic, size: usize) {
     }
 }
 
-/// An x86-64-v1 processor: SSE2 and nothing newer except `cmpxchg16b`.
+static LEVEL: AtomicU8 = AtomicU8::new(3);
+/// Offer the guest no more than x86-64-v1, v2 or v3.
+pub fn limit(level: u8) { LEVEL.store(level.clamp(1, 3), SeqCst) }
+pub fn level() -> u8 { LEVEL.load(std::sync::atomic::Ordering::Relaxed) }
+const fn bits(b: &[u32]) -> u32 { let (mut r, mut k) = (0, 0); while k < b.len() { r |= 1 << b[k]; k += 1 } r }
+
+/// An Intel processor: a Haswell, unless `limit` asks for less.
 pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] {
+    let v = level();
+    // SSE3, PCLMULQDQ, SSSE3, SSE4.1, SSE4.2, POPCNT, AES.
+    const V2: u32 = bits(&[0, 1, 9, 19, 20, 23, 25]);
+    // FMA, MOVBE, XSAVE, OSXSAVE, AVX, F16C.
+    const V3: u32 = bits(&[12, 22, 26, 27, 28, 29]);
     match leaf {
-        0 => [7, 0x756e_6547, 0x6c65_746e, 0x4965_6e69], // GenuineIntel
-        1 => [0x0006_0f01, 0x0001_0800, 1 << 13, 0x0780_8111 | 1 << 13 | 1 << 19],
+        0 => [if v > 2 { 13 } else { 7 }, 0x756e_6547, 0x6c65_746e, 0x4965_6e69], // GenuineIntel
+        1 => [[0x0006_0f01, 0x0002_06c2, 0x0003_06c3][v as usize - 1], 0x0001_0800,
+            1 << 13 | if v > 1 { V2 } else { 0 } | if v > 2 { V3 } else { 0 }, 0x0780_8111 | 1 << 13 | 1 << 19],
         2 => [0x0000_ff01, 0, 0, 0],
         // L1d 32K, L1i 32K, L2 1M, L3 4M: 64-byte lines.
         4 => match sub {
@@ -328,12 +340,72 @@ pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] {
             3 => [0x163, 15 << 22 | 63, 4095, 0],
             _ => [0; 4],
         },
+        // BMI1, AVX2, BMI2, fast `rep movsb`.
+        7 if v > 2 && sub == 0 => [0, bits(&[3, 5, 8, 9]), 0, 0],
+        13 if v > 2 => match sub {
+            0 => [7, crate::XSAVE_SIZE as u32, crate::XSAVE_SIZE as u32, 0],
+            1 => [3, crate::XSAVE_SIZE as u32, 0, 0],
+            2 => [256, 576, 0, 0],
+            _ => [0; 4],
+        },
         0x8000_0000 => [0x8000_0008, 0, 0, 0],
-        0x8000_0001 => [0, 0, 1, 1 << 11 | 1 << 20 | 1 << 29],
+        0x8000_0001 => [0, 0, 1 | if v > 2 { 1 << 5 } else { 0 }, 1 << 11 | 1 << 20 | 1 << 29],
         0x8000_0002 => [u32::from_le_bytes(*b"seam"), 0, 0, 0],
         0x8000_0008 => [0x3030, 0, 0, 0],
         _ => [0; 4],
     }
+}
+
+fn deposit(v: u64, mut mask: u64) -> u64 {
+    let (mut r, mut k) = (0, 0);
+    while mask != 0 { if v >> k & 1 != 0 { r |= mask & mask.wrapping_neg() } mask &= mask - 1; k += 1 }
+    r
+}
+fn extract(v: u64, mut mask: u64) -> u64 {
+    let (mut r, mut k) = (0, 0);
+    while mask != 0 { r |= (v >> mask.trailing_zeros() & 1) << k; mask &= mask - 1; k += 1 }
+    r
+}
+/// Those with the VEX encoding for general registers. False for the rest.
+fn bmi(c: &mut Cpu, i: &Instruction, m: Mnemonic, size: usize) -> bool {
+    use Mnemonic::*;
+    let bits = size as u64 * 8;
+    let r = match m {
+        Andn => !get(c, i, 1) & get(c, i, 2),
+        Blsi => { let v = get(c, i, 1); v & v.wrapping_neg() }
+        Blsr => { let v = get(c, i, 1); v & v.wrapping_sub(1) }
+        Blsmsk => { let v = get(c, i, 1); v ^ v.wrapping_sub(1) }
+        Bextr => {
+            let (v, k) = (get(c, i, 1), get(c, i, 2));
+            let (from, n) = (k & 0xff, k >> 8 & 0xff);
+            let v = if from < 64 { v >> from } else { 0 };
+            if n < 64 { v & (1 << n) - 1 } else { v }
+        }
+        Bzhi => { let (v, n) = (get(c, i, 1), get(c, i, 2) & 0xff); if n < bits { v & (1 << n) - 1 } else { v } }
+        Pdep => deposit(get(c, i, 1), get(c, i, 2)),
+        Pext => extract(get(c, i, 1), get(c, i, 2)),
+        Rorx => { let v = get(c, i, 1); let n = i.immediate(2) as u32; if size == 8 { v.rotate_right(n & 63) } else { (v as u32).rotate_right(n & 31) as u64 } }
+        Shlx => get(c, i, 1) << (get(c, i, 2) & (bits - 1)),
+        Shrx => get(c, i, 1) >> (get(c, i, 2) & (bits - 1)),
+        Sarx => (sext(get(c, i, 1), size) >> (get(c, i, 2) & (bits - 1))) as u64,
+        Mulx => {
+            let r = (c.gpr[2] & mask(size)) as u128 * get(c, i, 2) as u128;
+            // The low half first: both may name the same register.
+            put(c, i, 1, r as u64);
+            (r >> bits) as u64
+        }
+        _ => return false,
+    };
+    let from = if m == Andn { 0 } else { get(c, i, 1) };
+    let last = if m == Bzhi { get(c, i, 2) & 0xff } else { 0 };
+    put(c, i, 0, r);
+    if matches!(m, Andn | Blsi | Blsr | Blsmsk | Bextr | Bzhi) {
+        set_result(c, r, size);
+        c.af = 0;
+        c.set_flag(V, false);
+        c.set_flag(C, match m { Blsi => from != 0, Blsr | Blsmsk => from == 0, Bzhi => last >= bits, _ => false });
+    }
+    true
 }
 
 /// Run one instruction. `i` was decoded at `c.rip`.
@@ -342,6 +414,11 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
     let next = i.next_ip();
     let m = i.mnemonic();
     let size = if i.op_count() > 0 { op_size(i, 0) } else { 0 };
+    if crate::simd::is_vex(i) {
+        if !bmi(c, i, m, size) { crate::simd::vex(c, i)? }
+        c.rip = next;
+        return Ok(());
+    }
     match m {
         Nop | Endbr64 | Pause | Rdsspd | Rdsspq | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Prefetchw | Prefetch => {}
         Lfence | Mfence | Sfence => fence(SeqCst),
@@ -522,6 +599,27 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
                 v
             };
             c.set_flag(C, old >> (n & (bits - 1)) & 1 != 0);
+        }
+        Popcnt => {
+            let v = get(c, i, 1);
+            put(c, i, 0, v.count_ones() as u64);
+            c.nzcv = 0;
+            c.set_flag(Z, v == 0);
+            c.pf = 1;
+            c.af = 0;
+        }
+        Movbe => { let v = get(c, i, 1); put(c, i, 0, v.swap_bytes() >> (64 - 8 * size)) }
+        Tzcnt | Lzcnt if level() > 2 => {
+            let (v, bits) = (get(c, i, 1), size as u32 * 8);
+            let r = if m == Tzcnt { v.trailing_zeros().min(bits) } else { v.leading_zeros() - (64 - bits) };
+            put(c, i, 0, r as u64);
+            c.set_flag(C, v == 0);
+            c.set_flag(Z, r == 0);
+        }
+        Xgetbv => {
+            if c.gpr[1] as u32 > 1 { return Err(Trap::Privileged) }
+            c.gpr[0] = 7;
+            c.gpr[2] = 0;
         }
         // Without BMI1 in cpuid, the prefix of `tzcnt` is ignored, as on old processors.
         Bsf | Tzcnt | Bsr | Lzcnt => {

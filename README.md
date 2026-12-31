@@ -17,6 +17,14 @@ On a Galaxy S20 FE, compared with the same program built for arm64:
 | Chocolate Doom, `-timedemo` | 81 % |
 | 7-Zip, one thread / four threads | 67 % / 57 % |
 
+Eight small loops, built for three levels of x86-64 ([details](docs/STATUS.md#compared-with-box64-and-qemu)):
+
+| | seam | box64 | QEMU |
+|---|---|---|---|
+| x86-64-v1 (SSE2) | 52 % | 50 % | 10 % |
+| x86-64-v2 (SSE4.2) | 55 % | 53 % | 10 % |
+| x86-64-v3 (AVX2) | 61 % | 57 % | 11 % |
+
 The idea in one sentence: box86 is fast because it changes from one instruction
 set to the other at a *cheap place* (a library call), and QEMU is flexible
 because it does so at a *general place* (the hardware), so let each machine
@@ -37,13 +45,16 @@ target/release/seam --sysroot DIR DIR/usr/bin/program    # DIR: files of an x86-
 
 - `--sysroot DIR`: look for files there first, such as the x86-64 `libc.so.6`
 - `--native LIST`: the libraries to take from the host, of `gles,egl,gl,vulkan,x11,sdl2,c,m`; `none` for none. All by default
+- `--cpu v1|v2|v3`: the level of x86-64 that programs find; v3 (AVX2) by default
 - `--ordered`: x86 memory ordering from the start, not only once there is a second thread
 - `--interp`: interpret, do not translate. Slow; the reference for tests
 - `SEAM_STATS=1`, `SEAM_TRACE=1`: say more
 
 `seam` is no sandbox: the program has all the rights of the user who starts it.
 
-## The benchmark
+## Benchmarks
+
+`tests/bench/compare.py` compares seam with box64 and QEMU. The one behind the design:
 
 ```sh
 cd experiments/costs

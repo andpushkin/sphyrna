@@ -5,16 +5,16 @@ use crate::{Cpu, C, N, V, Z};
 use iced_x86::{Instruction, Mnemonic, OpKind};
 use std::mem::transmute;
 
-fn load128(c: &Cpu, a: u64) -> u128 {
+pub(crate) fn load128(c: &Cpu, a: u64) -> u128 {
     load(c, a, 8) as u128 | (load(c, a.wrapping_add(8), 8) as u128) << 64
 }
-fn store128(c: &Cpu, a: u64, v: u128) {
+pub(crate) fn store128(c: &Cpu, a: u64, v: u128) {
     store(c, a, 8, v as u64);
     store(c, a.wrapping_add(8), 8, (v >> 64) as u64);
 }
 
 /// The operand as 128 bits. A smaller one in memory is extended with zeros.
-fn get(c: &Cpu, i: &Instruction, n: u32) -> u128 {
+pub(crate) fn get(c: &Cpu, i: &Instruction, n: u32) -> u128 {
     match i.op_kind(n) {
         OpKind::Register => {
             let r = i.op_register(n);
@@ -30,13 +30,13 @@ fn get(c: &Cpu, i: &Instruction, n: u32) -> u128 {
 
 const NAN32: u32 = 0xffc0_0000;
 const NAN64: u64 = 0xfff8_0000_0000_0000;
-fn nan32(a: u32, b: u32, r: f32) -> u32 {
+pub(crate) fn nan32(a: u32, b: u32, r: f32) -> u32 {
     if !r.is_nan() { r.to_bits() }
     else if f32::from_bits(a).is_nan() { a | 1 << 22 }
     else if f32::from_bits(b).is_nan() { b | 1 << 22 }
     else { NAN32 }
 }
-fn nan64(a: u64, b: u64, r: f64) -> u64 {
+pub(crate) fn nan64(a: u64, b: u64, r: f64) -> u64 {
     if !r.is_nan() { r.to_bits() }
     else if f64::from_bits(a).is_nan() { a | 1 << 51 }
     else if f64::from_bits(b).is_nan() { b | 1 << 51 }
@@ -44,8 +44,8 @@ fn nan64(a: u64, b: u64, r: f64) -> u64 {
 }
 
 #[derive(Clone, Copy)]
-enum Fp { Add, Sub, Mul, Div, Min, Max, Sqrt }
-fn fp32(op: Fp, a: u32, b: u32) -> u32 {
+pub(crate) enum Fp { Add, Sub, Mul, Div, Min, Max, Sqrt }
+pub(crate) fn fp32(op: Fp, a: u32, b: u32) -> u32 {
     let (x, y) = (f32::from_bits(a), f32::from_bits(b));
     match op {
         Fp::Add => nan32(a, b, x + y),
@@ -57,7 +57,7 @@ fn fp32(op: Fp, a: u32, b: u32) -> u32 {
         Fp::Sqrt => nan32(b, b, y.sqrt()),
     }
 }
-fn fp64(op: Fp, a: u64, b: u64) -> u64 {
+pub(crate) fn fp64(op: Fp, a: u64, b: u64) -> u64 {
     let (x, y) = (f64::from_bits(a), f64::from_bits(b));
     match op {
         Fp::Add => nan64(a, b, x + y),
@@ -69,7 +69,19 @@ fn fp64(op: Fp, a: u64, b: u64) -> u64 {
         Fp::Sqrt => nan64(b, b, y.sqrt()),
     }
 }
-fn compare(x: f64, y: f64, how: u128) -> bool {
+pub(crate) fn compare(x: f64, y: f64, how: u128) -> bool {
+    // From 8 on for VEX only. From 16 on the same again: only the exceptions differ.
+    match how & 15 {
+        8 => return x == y || x.is_nan() || y.is_nan(),
+        9 => return !(x >= y),
+        10 => return !(x > y),
+        11 => return false,
+        12 => return x < y || x > y,
+        13 => return x >= y,
+        14 => return x > y,
+        15 => return true,
+        _ => {}
+    }
     let r = match how & 3 {
         0 => x == y,
         1 => x < y,
@@ -81,7 +93,7 @@ fn compare(x: f64, y: f64, how: u128) -> bool {
 
 macro_rules! lanes {
     ($name:ident, $t:ty, $n:literal) => {
-        fn $name(a: u128, b: u128, f: impl Fn($t, $t) -> $t) -> u128 {
+        pub(crate) fn $name(a: u128, b: u128, f: impl Fn($t, $t) -> $t) -> u128 {
             let (a, b): ([$t; $n], [$t; $n]) = unsafe { (transmute(a), transmute(b)) };
             let r: [$t; $n] = std::array::from_fn(|k| f(a[k], b[k]));
             unsafe { transmute(r) }
@@ -93,7 +105,7 @@ lanes!(l16, u16, 8);
 lanes!(l32, u32, 4);
 lanes!(l64, u64, 2);
 
-fn round(c: &Cpu, v: f64) -> f64 {
+pub(crate) fn round(c: &Cpu, v: f64) -> f64 {
     match c.mxcsr >> 13 & 3 { 0 => v.round_ties_even(), 1 => v.floor(), 2 => v.ceil(), _ => v.trunc() }
 }
 fn to_i32(v: f64) -> u32 {
@@ -111,14 +123,17 @@ fn narrow(a: u64) -> u32 {
     if x.is_nan() { ((a >> 63) << 31) as u32 | 0x7fc0_0000 | (a >> 29) as u32 & 0x7f_ffff } else { (x as f32).to_bits() }
 }
 
-pub(crate) fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
+pub(crate) fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> { with(c, i, i.mnemonic()) }
+
+/// `m` is the name without the V if this has the VEX encoding.
+pub(crate) fn with(c: &mut Cpu, i: &Instruction, m: Mnemonic) -> Result<(), Trap> {
     use Mnemonic::*;
-    let m = i.mnemonic();
     let to_mem = i.op_count() > 0 && i.op0_kind() == OpKind::Memory;
     // MMX registers are not implemented.
     for n in 0..i.op_count() {
         if i.op_kind(n) == OpKind::Register && i.op_register(n).is_mm() { return Err(Trap::Unsupported) }
     }
+    if let Some(r) = crate::simd::special(c, i, m) { return r }
     const LOW32: u128 = 0xffff_ffff;
     const LOW64: u128 = u64::MAX as u128;
 
@@ -192,11 +207,6 @@ pub(crate) fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
             set_reg(c, i.op0_register(), r as u64);
             return Ok(());
         }
-        Pextrw => {
-            let v = get(c, i, 1) >> (16 * (i.immediate(2) & 7)) & 0xffff;
-            set_reg(c, i.op0_register(), v as u64);
-            return Ok(());
-        }
         Cvttsd2si | Cvtsd2si | Cvttss2si | Cvtss2si => {
             let v = get(c, i, 1);
             let v = if matches!(m, Cvttsd2si | Cvtsd2si) { f64::from_bits(v as u64) } else { f32::from_bits(v as u32) as f64 };
@@ -213,9 +223,20 @@ pub(crate) fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
         return Err(Trap::Unsupported);
     }
     let d = i.op0_register().number();
-    let a = c.xmm[d];
-    let b = get(c, i, 1);
     let imm = if i.op_count() > 2 { i.immediate(2) as u128 & 0xff } else { 0 };
+    // Eight comparisons only.
+    let imm = if matches!(m, Cmpps | Cmppd | Cmpss | Cmpsd) { imm & 7 } else { imm };
+    let b = get(c, i, 1);
+    if m == Movddup || m == Movntdqa || m == Lddqu { c.xmm[d] = if m == Movddup { b << 64 | b & LOW64 } else { b }; return Ok(()) }
+    c.xmm[d] = lane(c, m, op_size(i, 1), c.xmm[d], b, imm).ok_or(Trap::Unsupported)?;
+    Ok(())
+}
+
+/// What most instructions do with 128 bits, or with half of a 256-bit register. `size` is that of `b`.
+pub(crate) fn lane(c: &Cpu, m: Mnemonic, size: usize, a: u128, b: u128, imm: u128) -> Option<u128> {
+    use Mnemonic::*;
+    const LOW32: u128 = 0xffff_ffff;
+    const LOW64: u128 = u64::MAX as u128;
     let ss = |op| a & !LOW32 | fp32(op, a as u32, b as u32) as u128;
     let sd = |op| a & !LOW64 | fp64(op, a as u64, b as u64) as u128;
     let ps = |op| l32(a, b, |x, y| fp32(op, x, y));
@@ -246,11 +267,11 @@ pub(crate) fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
         Pxor | Xorps | Xorpd => a ^ b,
 
         Cvtsi2sd => {
-            let v = if op_size(i, 1) == 8 { b as u64 as i64 as f64 } else { b as u32 as i32 as f64 };
+            let v = if size == 8 { b as u64 as i64 as f64 } else { b as u32 as i32 as f64 };
             a & !LOW64 | v.to_bits() as u128
         }
         Cvtsi2ss => {
-            let v = if op_size(i, 1) == 8 { b as u64 as i64 as f32 } else { b as u32 as i32 as f32 };
+            let v = if size == 8 { b as u64 as i64 as f32 } else { b as u32 as i32 as f32 };
             a & !LOW32 | v.to_bits() as u128
         }
         Cvtss2sd => a & !LOW64 | widen(b as u32) as u128,
@@ -284,10 +305,6 @@ pub(crate) fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
         Pshufd => (0..4).fold(0, |r, k| r | (b >> (32 * (imm >> (2 * k) & 3)) & LOW32) << (32 * k)),
         Pshuflw => (0..4).fold(b & !LOW64, |r, k| r | (b >> (16 * (imm >> (2 * k) & 3)) & 0xffff) << (16 * k)),
         Pshufhw => (0..4).fold(b & LOW64, |r, k| r | (b >> (64 + 16 * (imm >> (2 * k) & 3)) & 0xffff) << (64 + 16 * k)),
-        Pinsrw => {
-            let s = 16 * (imm & 7);
-            a & !(0xffff << s) | (b & 0xffff) << s
-        }
 
         Packsswb => pack16(a, b, |v| v.clamp(-128, 127) as u8),
         Packuswb => pack16(a, b, |v| v.clamp(0, 255) as u8),
@@ -338,10 +355,9 @@ pub(crate) fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
         Psrad => l32(a, 0, |x, _| (x as i32 >> n.min(31)) as u32),
         Pslldq => if n & 0xff < 16 { a << (8 * (n & 0xff)) } else { 0 },
         Psrldq => if n & 0xff < 16 { a >> (8 * (n & 0xff)) } else { 0 },
-        _ => return Err(Trap::Unsupported),
+        _ => return crate::simd::newer(c, m, a, b, imm),
     };
-    c.xmm[d] = r;
-    Ok(())
+    Some(r)
 }
 
 fn interleave(a: u128, b: u128, size: u32) -> u128 {

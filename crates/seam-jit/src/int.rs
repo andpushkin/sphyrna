@@ -15,7 +15,7 @@ fn log2(size: usize) -> u32 { size.trailing_zeros() }
 fn mask(size: usize) -> u64 { if size == 8 { u64::MAX } else { (1 << (size * 8)) - 1 } }
 
 impl Tr {
-    fn add_const(&mut self, d: R, n: R, v: i64) {
+    pub fn add_const(&mut self, d: R, n: R, v: i64) {
         if v == 0 { if d != n { self.a.mov(true, d, n) } }
         else if Asm::fits12(v as u64) { self.a.add_i(true, d, n, v as u64) }
         else if Asm::fits12(v.wrapping_neg() as u64) { self.a.sub_i(true, d, n, v.wrapping_neg() as u64) }
@@ -89,7 +89,7 @@ impl Tr {
     pub fn store(&mut self, size: u32, t: R, i: &Instruction) { let p = self.place(size, i); self.store_at(size, t, p) }
 
     /// A register that holds the operand. Bits above its size can be anything.
-    fn reg(&mut self, r: Register, scratch: R) -> R {
+    pub fn reg(&mut self, r: Register, scratch: R) -> R {
         if high(r) { self.a.ubfx(true, scratch, host(r), 8, 8); scratch } else { host(r) }
     }
     fn extend(&mut self, d: R, s: R, size: usize, signed: bool) {
@@ -307,6 +307,111 @@ impl Tr {
                 self.set(Flags::Saved);
             }
 
+            Popcnt => {
+                if size < 4 { return false }
+                let s = if Self::is_mem(i, 1) { self.load(sz, 1, i); 1 } else { host(i.op1_register()) };
+                let d = host(i.op0_register());
+                // To SIMD, where 32 bits clear the rest.
+                self.a.fgen(wide, wide, 7, 0, s);
+                self.a.v2(0, 0, 0, 5, 0, 0);
+                self.a.addv_b(0, 0);
+                self.a.fgen(false, false, 6, d, 0);
+                if self.need(NZCV_FLAGS) { self.a.ands(false, ZR, d, d, Lsl, 0) }
+                self.set(Flags::Add);
+                if self.need(FP) { self.a.imm(PF, 1) }
+                self.no_adjust();
+            }
+            Crc32 => {
+                let from = Self::op_size(i, 1);
+                let s = if Self::is_mem(i, 1) { self.load(log2(from), 1, i); 1 } else { self.reg(i.op1_register(), 1) };
+                let d = host(i.op0_register());
+                self.a.crc32c(log2(from), d, d, s)
+            }
+            Movbe => {
+                if size < 4 { return false }
+                if Self::is_mem(i, 1) { let d = host(i.op0_register()); self.load(sz, d, i); self.a.rev(wide, d, d) }
+                else { self.a.rev(wide, 1, host(i.op1_register())); self.store(sz, 1, i) }
+            }
+            Andn => {
+                let s = if Self::is_mem(i, 2) { self.load(sz, 1, i); 1 } else { host(i.op2_register()) };
+                let (d, n) = (host(i.op0_register()), host(i.op1_register()));
+                if self.need(FLAGS) { self.a.bics(wide, d, s, n); self.set(Flags::Add); self.parity(d); self.no_adjust() } else { self.a.bic(wide, d, s, n) }
+            }
+            Blsi | Blsr | Blsmsk => {
+                let s = if Self::is_mem(i, 1) { self.load(sz, 1, i); 1 } else { host(i.op1_register()) };
+                let d = host(i.op0_register());
+                if m == Blsi { self.a.sub(wide, 2, ZR, s, Lsl, 0) } else { self.a.sub_i(wide, 2, s, 1) }
+                if !self.need(FLAGS) {
+                    if m == Blsmsk { self.a.eor(wide, d, s, 2, Lsl, 0) } else { self.a.and(wide, d, s, 2, Lsl, 0) }
+                    return true;
+                }
+                // CF tells whether the source was zero.
+                let carry = self.need(FC);
+                if carry { self.a.subs_i(wide, ZR, s, 0); self.a.cset(3, if m == Blsi { cc::NE } else { cc::EQ }) }
+                if m == Blsmsk { self.a.eor(wide, d, s, 2, Lsl, 0) } else { self.a.and(wide, d, s, 2, Lsl, 0) }
+                self.a.ands(wide, ZR, d, d, Lsl, 0);
+                self.set(Flags::Add);
+                if carry { self.a.mrs_nzcv(NZCV); self.a.bfi(true, NZCV, 3, 29, 1); self.set(Flags::Saved) }
+                self.parity(d);
+                self.no_adjust();
+            }
+            Bzhi => {
+                let s = if Self::is_mem(i, 1) { self.load(sz, 1, i); 1 } else { host(i.op1_register()) };
+                let d = host(i.op0_register());
+                self.clobber();
+                self.a.ubfx(false, 2, host(i.op2_register()), 0, 8);
+                self.a.imm(3, u64::MAX);
+                self.a.shift_v(wide, Lsl, 3, 3, 2);
+                self.a.bic(wide, 3, s, 3);
+                self.a.subs_i(false, ZR, 2, size as u64 * 8);
+                self.a.csel(wide, 0, d, s, 3, cc::CS);
+                if self.need(NZCV_FLAGS) {
+                    self.a.cset(3, cc::CS);
+                    self.a.ands(wide, ZR, d, d, Lsl, 0);
+                    self.a.mrs_nzcv(NZCV);
+                    self.a.bfi(true, NZCV, 3, 29, 1);
+                }
+                self.set(Flags::Saved);
+                self.parity(d);
+                self.no_adjust();
+            }
+            Rorx | Shlx | Shrx | Sarx => {
+                let s = if Self::is_mem(i, 1) { self.load(sz, 1, i); 1 } else { host(i.op1_register()) };
+                let d = host(i.op0_register());
+                match m {
+                    Rorx => self.a.extr(wide, d, s, s, i.immediate(2) as u32 & (size as u32 * 8 - 1)),
+                    _ => self.a.shift_v(wide, match m { Shlx => Lsl, Shrx => Lsr, _ => Asr }, d, s, host(i.op2_register())),
+                }
+            }
+            Mulx => {
+                let s = if Self::is_mem(i, 2) { self.load(sz, 1, i); 1 } else { host(i.op2_register()) };
+                let (hi, lo, dx) = (host(i.op0_register()), host(i.op1_register()), gpr(2));
+                if wide {
+                    self.a.umulh(3, dx, s);
+                    self.a.madd(true, lo, dx, s, ZR);
+                    self.a.mov(true, hi, 3);
+                } else {
+                    self.a.umull(3, dx, s);
+                    self.a.mov(false, lo, 3);
+                    self.a.lsr_i(true, hi, 3, 32);
+                }
+            }
+            Tzcnt | Lzcnt if seam_x86::level() > 2 => {
+                if size < 4 { return false }
+                let s = if Self::is_mem(i, 1) { self.load(sz, 1, i); 1 } else { host(i.op1_register()) };
+                let d = host(i.op0_register());
+                let (c, z) = (self.need(FC), self.need(FZ));
+                // CF: nothing was set.
+                if c { self.a.subs_i(wide, ZR, s, 1) }
+                if c && z { self.a.cset(3, cc::CC) }
+                if m == Tzcnt { self.a.rbit(wide, d, s); self.a.clz(wide, d, d) } else { self.a.clz(wide, d, s) }
+                self.set(Flags::Sub);
+                if z {
+                    self.a.ands(wide, ZR, d, d, Lsl, 0);
+                    self.set(Flags::Add);
+                    if c { self.a.mrs_nzcv(NZCV); self.a.bfi(true, NZCV, 3, 29, 1); self.set(Flags::Saved) }
+                }
+            }
             Bsf | Tzcnt | Bsr | Lzcnt => {
                 if size < 4 { return false }
                 let s = if Self::is_mem(i, 1) { self.load(sz, 1, i); 1 } else { host(i.op1_register()) };

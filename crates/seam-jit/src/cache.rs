@@ -277,6 +277,14 @@ impl Cache {
         k.checked_sub(1).map(|k| b.places[k].1)
     }
 
+    /// Upper halves of YMM registers that are only in registers of the host there.
+    pub fn dirt(&self, host: u64) -> &[(u8, u8)] {
+        let at = ((host - self.rx) / 4) as usize;
+        let Some((start, b)) = self.by_place.range(..=at).next_back() else { return &[] };
+        let k = b.dirt.partition_point(|(o, _)| *o as usize <= at - start);
+        if k == 0 { &[] } else { &b.dirt[k - 1].1 }
+    }
+
     pub fn stats(&self) -> String {
         let guest: usize = self.by_place.values().map(|b| b.places.len()).sum();
         let mut left: HashMap<&str, usize> = HashMap::new();
@@ -313,9 +321,10 @@ fn runtime(a: &mut Asm, c: &mut Cache) {
         if load { a.mem_i(true, 3, LUT, CPU, jit(LOOKUP) as i64); }
     };
     let begin = |a: &mut Asm| {
-        a.pair(false, 3, 29, 30, SP, -96);
+        a.pair(false, 3, 29, 30, SP, -160);
         a.mov_sp(29, SP);
         for k in 0..5 { a.pair(false, 2, 19 + 2 * k, 20 + 2 * k, SP, 16 + 16 * k as i32) }
+        for k in 0..4 { a.dpair(false, 8 + 2 * k, 9 + 2 * k, SP, 96 + 16 * k as i32) }
         a.mov(true, CPU, 0);
     };
     // enter(cpu, host)
@@ -333,7 +342,8 @@ fn runtime(a: &mut Asm, c: &mut Cache) {
     let leave = a.here();
     LEAVE.store(c.rx + leave as u64 * 4, Relaxed);
     for k in 0..5 { a.pair(true, 2, 19 + 2 * k, 20 + 2 * k, SP, 16 + 16 * k as i32) }
-    a.pair(true, 1, 29, 30, SP, 96);
+    for k in 0..4 { a.dpair(true, 8 + 2 * k, 9 + 2 * k, SP, 96 + 16 * k as i32) }
+    a.pair(true, 1, 29, 30, SP, 160);
     a.ret(30);
 
     // Interpret the instruction at x0 (a pointer to it decoded), then return to x30.

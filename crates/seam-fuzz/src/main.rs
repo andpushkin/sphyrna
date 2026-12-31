@@ -6,13 +6,17 @@
 //!
 //!     seam-fuzz --cases 3000 --len 1 --seed 1 "qemu-x86_64" "seam --interp" "seam"
 //!
+//! `--level` is that of x86-64-v1 to v3, `--new` leaves out what v1 has.
+//!
 //! The first engine is the reference. Flags that x86 leaves undefined are ignored.
 use iced_x86::*;
 use std::collections::BTreeMap;
 use std::process::{Command, exit};
 
-const CASE: usize = 128 + 16 + 256 + 256;
-const BUF: i64 = 400;
+/// General registers, flags, XMM registers, a buffer for memory operands, upper halves of the YMM registers.
+const CASE: usize = 128 + 16 + 256 + 16 + 256 + 256;
+const BUF: i64 = 416;
+const HIGH: i64 = BUF + 256;
 const CODE_AT: u64 = 0x1000_0000;
 const DATA_AT: u64 = 0x2000_0000;
 
@@ -55,18 +59,29 @@ impl Rng {
 }
 
 /// Instructions that the generator knows how to use.
-fn codes() -> Vec<Code> {
+fn codes(level: u32, new: bool) -> Vec<Code> {
     use Mnemonic::*;
     Code::values().filter(|c| {
         let o = c.op_code();
-        if !o.is_instruction() || !o.mode64() || c.encoding() != EncodingKind::Legacy || o.must_be_cpl0() { return false }
+        if !o.is_instruction() || !o.mode64() || !matches!(c.encoding(), EncodingKind::Legacy | EncodingKind::VEX) || o.must_be_cpl0() { return false }
         if c.op_code().is_fpu_like() { return false }
-        let old = c.cpuid_features().iter().all(|f| matches!(f, CpuidFeature::INTEL8086 | CpuidFeature::INTEL186
-            | CpuidFeature::INTEL386 | CpuidFeature::INTEL486 | CpuidFeature::X64 | CpuidFeature::CMOV
-            | CpuidFeature::SSE | CpuidFeature::SSE2 | CpuidFeature::CX8));
+        let needs = c.cpuid_features().iter().map(|f| match f {
+            CpuidFeature::INTEL8086 | CpuidFeature::INTEL186 | CpuidFeature::INTEL386 | CpuidFeature::INTEL486 | CpuidFeature::X64
+            | CpuidFeature::CMOV | CpuidFeature::SSE | CpuidFeature::SSE2 | CpuidFeature::CX8 => 1,
+            CpuidFeature::SSE3 | CpuidFeature::SSSE3 | CpuidFeature::SSE4_1 | CpuidFeature::SSE4_2 | CpuidFeature::POPCNT
+            | CpuidFeature::AES | CpuidFeature::PCLMULQDQ => 2,
+            CpuidFeature::AVX | CpuidFeature::AVX2 | CpuidFeature::BMI1 | CpuidFeature::BMI2 | CpuidFeature::FMA | CpuidFeature::F16C
+            | CpuidFeature::LZCNT | CpuidFeature::MOVBE => 3,
+            _ => 9,
+        }).max().unwrap_or(1);
+        let old = needs <= level && (!new || needs > 1);
         let skip = matches!(c.mnemonic(), Sti | Cli | Leave | Enter | Pushf | Popf | Popfq | Pushfq | Rdtsc | Cpuid | Hlt | Syscall | Ret | Retf | Iretq | Iret | Iretd
             | Int | Int1 | Int3 | Into | Ud0 | Ud1 | Ud2 | Wait | Xlatb | Sysenter | Sysexit | Std | Maskmovdqu | Rcpps | Rcpss | Rsqrtps
             | Rsqrtss | Movdq2q | Movq2dq | Fxsave | Fxsave64 | Fxrstor | Fxrstor64 | Ldmxcsr | Stmxcsr | Clflush | Mov | Reservednop
+            | Vldmxcsr | Vstmxcsr | Vmaskmovdqu | Vrcpps | Vrcpss
+            // QEMU 10.2 takes their lengths from 32 bits instead of 64.
+            | Pcmpestri64 | Pcmpestrm64 | Vpcmpestri64 | Vpcmpestrm64
+            | Vrsqrtps | Vrsqrtss
             | Loop | Loope | Loopne | Jrcxz | Jecxz | Call | Jmp | Insb | Outsb | Smsw | Lar | Lsl | Verr | Verw | Sldt | Str | Sgdt | Sidt
             | In | Out | Cmpxchg8b | Bound);
         let mov = c.mnemonic() == Mov && !(0..c.op_code().op_count()).any(|k| matches!(c.op_code().op_kind(k),
@@ -89,8 +104,8 @@ fn gpr(r: &mut Rng, base: Register) -> Register {
 }
 
 fn memory(r: &mut Rng, size: usize, push: bool) -> MemoryOperand {
-    let slot = r.below(if push { 64 } else { 200 }) as i64;
-    let mut disp = slot & !15;
+    let slot = r.below(if push { 64 } else if size > 16 { 160 } else { 192 }) as i64;
+    let mut disp = slot & if size > 16 { !31 } else { !15 };
     if size < 16 && r.below(4) != 0 { disp = slot & !(size.max(1) as i64 - 1) } else if size < 16 { disp = slot }
     if r.below(3) == 0 {
         MemoryOperand::with_base_index_scale_displ_size(Register::R15, Register::R13, 1, disp, 8)
@@ -113,11 +128,16 @@ fn random(r: &mut Rng, code: Code) -> Option<Instruction> {
             r16_reg | r16_opcode | r16_rm | r16_reg_mem => (Some(Register::AX), false),
             r32_reg | r32_opcode | r32_rm | r32_reg_mem => (Some(Register::EAX), false),
             r64_reg | r64_opcode | r64_rm | r64_reg_mem => (Some(Register::RAX), false),
+            r32_vvvv => (Some(Register::EAX), false),
+            r64_vvvv => (Some(Register::RAX), false),
+            ymm_reg | ymm_rm | ymm_vvvv | ymm_is4 => (Some(Register::YMM0), false),
+            ymm_or_mem => (Some(Register::YMM0), true),
+            mem_vsib32x | mem_vsib64x | mem_vsib32y | mem_vsib64y => (None, true),
             r8_or_mem => (Some(Register::AL), true),
             r16_or_mem => (Some(Register::AX), true),
             r32_or_mem => (Some(Register::EAX), true),
             r64_or_mem => (Some(Register::RAX), true),
-            xmm_reg | xmm_rm => (Some(Register::XMM0), false),
+            xmm_reg | xmm_rm | xmm_vvvv | xmm_is4 => (Some(Register::XMM0), false),
             xmm_or_mem => (Some(Register::XMM0), true),
             OpCodeOperandKind::mem => (None, true),
             _ => (None, false),
@@ -127,7 +147,7 @@ fn random(r: &mut Rng, code: Code) -> Option<Instruction> {
             has_mem = true;
             i.set_op_kind(k, OpKind::Memory);
             let size = i.memory_size().size();
-            if size > 16 || size == 0 && code.mnemonic() != Mnemonic::Lea { return None }
+            if size > 32 || size == 0 && code.mnemonic() != Mnemonic::Lea { return None }
             // `bt [mem], reg` can point anywhere.
             if matches!(code.mnemonic(), Mnemonic::Bt | Mnemonic::Bts | Mnemonic::Btr | Mnemonic::Btc) && !matches!(o.op_kind(1), imm8) { return None }
             let m = memory(r, size, false);
@@ -136,9 +156,14 @@ fn random(r: &mut Rng, code: Code) -> Option<Instruction> {
             i.set_memory_index_scale(m.scale);
             i.set_memory_displacement64(m.displacement as u64);
             i.set_memory_displ_size(8);
+            if matches!(kind, mem_vsib32x | mem_vsib64x | mem_vsib32y | mem_vsib64y) {
+                i.set_memory_base(Register::R15);
+                i.set_memory_index((if matches!(kind, mem_vsib32x | mem_vsib64x) { Register::XMM0 } else { Register::YMM0 }) + r.below(16) as u32);
+                i.set_memory_index_scale(r.pick(&[1, 2]));
+            }
         } else if let Some(b) = reg {
             i.set_op_kind(k, OpKind::Register);
-            i.set_op_register(k, if b == Register::XMM0 { b + r.below(16) as u32 } else { gpr(r, b) });
+            i.set_op_register(k, if matches!(b, Register::XMM0 | Register::YMM0) { b + r.below(16) as u32 } else { gpr(r, b) });
         } else {
             let v = r.int();
             match kind {
@@ -247,6 +272,15 @@ fn case(r: &mut Rng, all: &BTreeMap<Mnemonic, Vec<Code>>, only: &Option<String>,
             push(&mut c, Instruction::with2(or, d, 1).unwrap());
             push(&mut c, Instruction::with2(shr, a, 1).unwrap());
         }
+        if i.memory_index().is_vector_register() {
+            // Small offsets in all lanes. The three registers must differ.
+            let (d, k, x) = (i.op0_register(), i.op2_register(), i.memory_index());
+            if d.number() == k.number() || d.number() == x.number() || k.number() == x.number() { continue }
+            let long = matches!(code.op_code().op_kind(1), OpCodeOperandKind::mem_vsib64x | OpCodeOperandKind::mem_vsib64y);
+            let shift = match (long, x.is_ymm()) { (true, true) => Code::VEX_Vpsrlq_ymm_ymm_imm8, (true, false) => Code::VEX_Vpsrlq_xmm_xmm_imm8,
+                (false, true) => Code::VEX_Vpsrld_ymm_ymm_imm8, _ => Code::VEX_Vpsrld_xmm_xmm_imm8 };
+            push(&mut c, Instruction::with3(shift, x, x, if long { 58 } else { 26 }).unwrap());
+        }
         if i.is_string_instruction() {
             let lea = |d, off| Instruction::with2(Code::Lea_r64_m, d, MemoryOperand::with_base_displ(Register::R15, off)).unwrap();
             push(&mut c, lea(Register::RSI, r.below(64) as i64));
@@ -267,31 +301,37 @@ fn case(r: &mut Rng, all: &BTreeMap<Mnemonic, Vec<Code>>, only: &Option<String>,
     c
 }
 
-fn build(cases: &[Case], r: &mut Rng) -> (Vec<u8>, Vec<u8>) {
+fn build(cases: &[Case], r: &mut Rng, high: bool) -> (Vec<u8>, Vec<u8>) {
     let mut list = Vec::new();
     let mut data = Vec::new();
     let at = |d: i64| MemoryOperand::with_base_displ(Register::R14, d);
     for (n, c) in cases.iter().enumerate() {
         let base = DATA_AT + (n * CASE) as u64;
         for g in 0..16 {
-            let v = match g { 4 => base + BUF as u64 + 128, 13 => r.below(4) as u64 * 16, 14 => base, 15 => base + BUF as u64, _ => r.int() };
+            let v = match g { 4 => base + BUF as u64 + 128, 13 => r.below(3) as u64 * 32, 14 => base, 15 => base + BUF as u64, _ => r.int() };
             data.extend(v.to_le_bytes());
         }
         data.extend((r.next() & 0x8d5 | 0x202).to_le_bytes());
         data.extend([0; 8]);
         for _ in 0..16 { data.extend(r.vector().to_le_bytes()) }
-        for _ in 0..16 { data.extend(r.vector().to_le_bytes()) }
+        data.extend([0; 16]);
+        for _ in 0..32 { data.extend(r.vector().to_le_bytes()) }
 
         list.push(Instruction::with2(Code::Mov_r32_imm32, Register::R14D, base as u32).unwrap());
         list.push(Instruction::with2(Code::Lea_r64_m, Register::RSP, at(128)).unwrap());
         list.push(Instruction::with(Code::Popfq));
         for x in 0..16u32 { list.push(Instruction::with2(Code::Movups_xmm_xmmm128, Register::XMM0 + x, at(144 + 16 * x as i64)).unwrap()) }
+        if high { for x in 0..16u32 {
+            let y = Register::YMM0 + x;
+            list.push(Instruction::with4(Code::VEX_Vinsertf128_ymm_ymm_xmmm128_imm8, y, y, at(HIGH + 16 * x as i64), 1).unwrap())
+        } }
         for g in 0..16u32 { if g != 14 { list.push(Instruction::with2(Code::Mov_r64_rm64, Register::RAX + g, at(8 * g as i64)).unwrap()) } }
         list.extend(&c.code);
         for g in 0..16u32 { list.push(Instruction::with2(Code::Mov_rm64_r64, at(8 * g as i64), Register::RAX + g).unwrap()) }
         list.push(Instruction::with2(Code::Lea_r64_m, Register::RSP, at(136)).unwrap());
         list.push(Instruction::with(Code::Pushfq));
         for x in 0..16u32 { list.push(Instruction::with2(Code::Movups_xmmm128_xmm, at(144 + 16 * x as i64), Register::XMM0 + x).unwrap()) }
+        if high { for x in 0..16u32 { list.push(Instruction::with3(Code::VEX_Vextractf128_xmmm128_ymm_imm8, at(HIGH + 16 * x as i64), Register::YMM0 + x, 1).unwrap()) } }
     }
     // write(1, data, len) until all is written, then exit(0).
     let mov = |r, v: u32| Instruction::with2(Code::Mov_r32_imm32, r, v).unwrap();
@@ -324,12 +364,15 @@ fn build(cases: &[Case], r: &mut Rng) -> (Vec<u8>, Vec<u8>) {
 
 fn main() {
     let (mut list, mut any_nan, mut x87) = (false, false, false);
+    let (mut level, mut new) = (3, false);
     let (mut seed, mut count, mut len, mut only, mut engines, mut keep) = (1, 2000, 1, None, vec![], None);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut v = || args.next().unwrap_or_else(|| { eprintln!("{a} needs a value"); exit(2) });
         match a.as_str() {
             "--any-nan" => any_nan = true,
+            "--level" => level = v().parse().unwrap(),
+            "--new" => new = true,
             "--x87" => x87 = true,
             "--list" => list = true,
             "--seed" => seed = v().parse().unwrap(),
@@ -341,7 +384,7 @@ fn main() {
         }
     }
     let mut all: BTreeMap<Mnemonic, Vec<Code>> = BTreeMap::new();
-    for c in codes() { all.entry(c.mnemonic()).or_default().push(c) }
+    for c in codes(level, new) { all.entry(c.mnemonic()).or_default().push(c) }
     // Drop what `random` cannot build.
     let mut r = Rng(0);
     all.retain(|_, v| { v.retain(|c| !c.op_code().is_jcc_like() && (0..50).any(|_| random(&mut r, *c).is_some())); !v.is_empty() });
@@ -349,13 +392,14 @@ fn main() {
     if any_nan && len > 1 {
         all.retain(|m, _| {
             let n = format!("{m:?}").to_lowercase();
-            !(["ss", "sd", "ps", "pd"].iter().any(|e| n.ends_with(e)) && ["add", "sub", "mul", "div", "sqrt", "cvt"].iter().any(|b| n.starts_with(b)))
+            let n = n.strip_prefix('v').unwrap_or(&n);
+            !(["ss", "sd", "ps", "pd"].iter().any(|e| n.ends_with(e)) && ["add", "sub", "mul", "div", "sqrt", "cvt", "hadd", "hsub", "dpp", "round", "fm", "fnm"].iter().any(|b| n.starts_with(b)))
         });
     }
     if list { for m in all.keys() { println!("{}", format!("{m:?}").to_lowercase()) } return }
     let mut r = Rng(seed);
     let cases: Vec<_> = (0..count).map(|_| if x87 { x87_case(&mut r) } else { case(&mut r, &all, &only, len) }).collect();
-    let (elf, input) = build(&cases, &mut r);
+    let (elf, input) = build(&cases, &mut r, level > 2);
     let path = keep.clone().map(Into::into).unwrap_or(std::env::temp_dir().join(format!("seam-fuzz-{}", std::process::id())));
     std::fs::write(&path, elf).unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -394,7 +438,7 @@ fn main() {
             println!("\n{}: case {n}", engines[k]);
             for i in &c.code { println!("    {i}") }
             for w in diff.iter().take(4) {
-                let name = match w { 0..=15 => format!("{:?}", Register::RAX + *w as u32), 16 => "flags".into(), 18..=49 => format!("xmm{}.{}", (w - 18) / 2, w % 2), _ => format!("buf+{}", w * 8 - 400) };
+                let name = match w { 0..=15 => format!("{:?}", Register::RAX + *w as u32), 16 => "flags".into(), 18..=49 => format!("xmm{}.{}", (w - 18) / 2, w % 2), 84.. => format!("ymm{}.{}", (w - 84) / 2, 2 + w % 2), _ => format!("buf+{}", *w as i64 * 8 - BUF) };
                 println!("    {name}: before {:016x}, expected {:016x}, got {:016x}", word(inp, *w), word(a, *w), word(b, *w));
             }
         }
