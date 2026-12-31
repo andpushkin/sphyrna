@@ -1,0 +1,9 @@
+//! Machines that run with the help of KVM.
+#[cfg(target_arch = "x86_64")]
+pub mod x86;
+
+fn ioctl(fd: i32, what: u64, arg: u64) -> std::io::Result<i32> {
+    // SAFETY: every caller passes what this request wants.
+    let r = unsafe { libc::ioctl(fd, what as _, arg) };
+    if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(r) }
+}
