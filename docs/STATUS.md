@@ -91,6 +91,18 @@ Whole programs, also on cpu 7:
 | OpenSSL ChaCha20-Poly1305 (MB/s) | 800 | 390 (49 %) | aborts | 64 (8 %) |
 | OpenSSL SHA-256 (MB/s) | 1681 | 270 (16 %) | aborts | 150 (9 %) |
 
+The same on all eight processors with eight threads, which single programs can use, unlike a translated machine:
+
+- **Measured with:** the same, sphyrna 0.4.0; the middle one of three runs, QEMU's 7-Zip once
+- **Again:** `tests/bench/programs_host_arm64.py NATIVE SYSROOT`, which does both tables
+
+| | native | sphyrna | box64 | QEMU |
+|---|---|---|---|---|
+| 7-Zip `b 1 -mmt8 -md20` (MIPS) | 28364 | 15002 (53 %) | 18462 (65 %) | 2223 (8 %) |
+| OpenSSL AES-256-GCM (MB/s) | 11987 | 3835 (32 %) | aborts | 644 (5 %) |
+| OpenSSL ChaCha20-Poly1305 (MB/s) | 4031 | 1650 (41 %) | aborts | 249 (6 %) |
+| OpenSSL SHA-256 (MB/s) | 9324 | 1134 (12 %) | aborts | 567 (6 %) |
+
 So on 7-Zip box64 is a little faster, mostly in decompression. OpenSSL stops with a signal in this box64; it was
 not looked into, and can be the setup here. For SHA-256 the native program uses instructions for it, and sphyrna does not offer those of x86.
 
@@ -123,6 +135,35 @@ Ubuntu's small CD (`resolute-mini-iso-amd64.iso`) shows its menu of versions, wh
 (3.25.1) gets to its login in 130 s interpreted (`--interp`), since this phone has no KVM. `tests/machine/image.py` does both.
 In CI, on a runner for x86-64 with KVM, the small CD gets to its menu in 10 s, has Ubuntu Server 22.04.5 (2 GB) from the network after 25 s, and its
 installer after 62 s. That installer was not reached on the phone, where the 3.8 GB that it was allowed were not enough for both copies of the CD.
+
+Alpine's CD (3.25.1, `virt`), the same for x86-64 and for arm64, from power on to the login, and then a few jobs in its shell. The arm64 machine
+has jobs of a tenth of the size. One run each, in seconds:
+
+- **Measured with:** the phone, Linux 7.3.10, the version of sphyrna after 0.4.0, QEMU 10.2.1 (TCG) with OVMF and AAVMF 2025.11; cpu 7, or all eight where it says so
+- **Again:** `tests/bench/cd.py LIMIT -- MACHINE...`; its head has the commands
+
+| x86-64, translated | sphyrna | QEMU | | QEMU, 8 processors |
+|---|---|---|---|---|
+| power on, to the boot loader | 1.3 | 5.4 | 4.3× | 5.5 |
+| to the login | 9.3 | 75.4 | 8.1× | 542 |
+| shell, 200,000 rounds of a loop | 2.6 | 15.8 | 6.0× | not in time |
+| `sha256sum` of 60 MB | 4.5 | 32.2 | 7.2× | |
+| `gzip` of 12 MB | 2.4 | 11.3 | 4.8× | |
+| BusyBox 300 times | 0.42 | 4.0 | 9.6× | |
+| eight times `sha256sum` of 60 MB at once | 29.7 | 223.6 | 7.5× | |
+
+| arm64, without KVM | sphyrna `--interp` | QEMU | | QEMU, 8 processors |
+|---|---|---|---|---|
+| power on, to the boot loader | 1.2 | 7.3 | 6.3× | 7.8 |
+| to the login | 126.7 | 37.7 | 0.30× | 254 |
+| shell, 20,000 rounds of a loop | 10.5 | 1.1 | 0.10× | 1.4 |
+| `sha256sum` of 6 MB | 14.7 | 2.3 | 0.15× | 1.8 |
+| `gzip` of 1.2 MB | 8.3 | 0.60 | 0.07× | 1.1 |
+| BusyBox 30 times | 0.76 | 0.25 | 0.33× | 5.3 |
+| eight times `sha256sum` of 6 MB at once | 118.4 | 12.7 | 0.11× | 7.2 |
+
+**An arm64 machine on an arm64 computer without KVM is 3 to 14 times slower than QEMU**: there sphyrna only interprets, and QEMU translates.
+Why the CDs start so much slower with eight processors of QEMU was not looked into. One run each says little about that.
 
 Then the same machine with nothing but a shell, so that no other program disturbs. One run each:
 
@@ -208,10 +249,14 @@ All is timed by the clock of the phone, on its fastest processor; QEMU with four
 | `sphyrna` | a machine of sphyrna | 1 | 49.0, 48.4, 48.8 s | 17.7, 17.3, 17.5 s |
 | `qemu-system` | the same disk in a machine of QEMU | 1 | 177.9 s | 58.4 s |
 | `qemu-system-smp` | the same | 4 | 96.9 s | 35.8 s |
+| | the same, with the four slow processors too | 8 | 141.5 s | 34.4 s |
 | `cross` | no emulator: an arm64 container with a cross compiler for x86-64 | 1 | 6.5, 6.5, 6.5 s | 5.0 s |
+| `cross-smp` | the same | 8 | 4.2 s | 3.4 s |
 | `native` | no emulator: the same container with its own compiler, for an arm64 kernel | 1 | 6.6, 6.5 s | 5.1, 5.0 s |
+| `native-smp` | the same | 8 | 4.1 s | 3.5 s |
 
 - With one processor each, sphyrna builds 3.6 times as fast as QEMU and packs 3.3 times as fast. It is also twice as fast as QEMU with four.
+- 0.4.0 is as fast as 0.3.1, which the table is from: 49.8 and 49.3 s against 48.3 and 49.4 s, one after the other on the same day.
 - All compilers for x86-64 made the same objects, to the last bit (`14b6252f3c340157`).
 - It needs 7.5 times as long as the cross compiler. That is much more than in the small loops above, and than the 2.5 times of arm64 on x86-64.
   Two things make that up. One file (`kernel/sched/fair.c`) compiled by GCC alone took 1.38 s natively, 4.35 s by sphyrna without a machine (`app`),

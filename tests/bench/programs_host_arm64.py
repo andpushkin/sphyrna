@@ -35,7 +35,7 @@ def measure(job, engine, threads):
     if threads == 1: command = ["taskset", "-c", fastest, *command]
     got = []
     for _ in range(a.runs):
-        try: got.append(read(subprocess.run(command, capture_output=True, text=True, env=env, timeout=120).stdout))
+        try: got.append(read(subprocess.run(command, capture_output=True, text=True, env=env, timeout=600).stdout))
         except (TypeError, subprocess.TimeoutExpired): return None
     return statistics.median(got)
 
