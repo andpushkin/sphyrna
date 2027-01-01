@@ -102,6 +102,7 @@ fn run(ram: &Ram, f: &File, sectors: u64, keep: bool, mut j: Job) -> Done {
 
 impl Device for Block {
     fn kind(&self) -> u32 { 2 }
+    fn disk(&self) -> Option<crate::uefi::Disk> { Some(crate::uefi::Disk { file: self.file.clone(), sectors: self.sectors, read_only: self.read_only }) }
     fn features(&self) -> u64 {
         // Segments, block size, flush; then read only, or discard and write zeros.
         1 << 2 | 1 << 6 | 1 << 9 | if self.read_only { 1 << 5 } else { 1 << 13 | 1 << 14 }

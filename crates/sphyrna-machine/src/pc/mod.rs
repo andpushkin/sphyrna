@@ -4,7 +4,7 @@ mod apic;
 pub mod boot;
 
 use crate::kick::{Alarm, Kick};
-use crate::{serial, virtio};
+use crate::{serial, uefi, virtio};
 use sphyrna_mem::{Bus, End, PcBus, Ram};
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,6 +26,8 @@ pub struct Machine {
     clock: u8,
     over: Option<End>,
     windows: Vec<virtio::Window>,
+    disks: Vec<uefi::Disk>,
+    firmware: Option<Box<uefi::Firmware>>,
     processors: usize,
     /// Whoever brings interrupts to the processors, if that is not done here: it gets the pin of the I/O APIC.
     other: Option<Box<dyn FnMut(u32) + Send>>,
@@ -41,7 +43,7 @@ impl Machine {
         let ram = Arc::new(Ram::new(memory)?);
         let kick = Arc::new(Kick::default());
         Ok(Machine { ram, alarm: Alarm::new(kick.clone(), sphyrna_mem::clock::until), local: apic::Local::new(), board: apic::Board::new(), serial: serial::Serial::new(kick.clone()),
-            kick, clock: 0, over: None, windows: vec![], processors, other })
+            kick, clock: 0, over: None, windows: vec![], disks: vec![], firmware: None, processors, other })
     }
     /// Describe the machine to the guest. After all devices are there.
     pub fn describe(&self) {
@@ -50,7 +52,14 @@ impl Machine {
     }
     pub fn add(&mut self, d: Box<dyn virtio::Device>) {
         assert!(PINS + self.windows.len() < apic::PINS, "too many devices");
+        self.disks.extend(d.disk());
         self.windows.push(virtio::Window::new(d))
+    }
+    /// Start what the disks have a boot loader for. Linux gets these words in addition to its command line.
+    pub fn image(&mut self, more: &str) -> std::io::Result<boot::Start> {
+        let (f, b) = uefi::Firmware::new(self.ram.clone(), std::mem::take(&mut self.disks), boot::ACPI, more)?;
+        self.firmware = Some(Box::new(f));
+        Ok(boot::Start { rip: b.rip, rsi: 0, cr3: b.cr3, gdt: b.gdt, gdt_limit: 0x1f })
     }
 
     fn raise(&mut self, pin: usize) { match &mut self.other { None => self.board.raise(pin, &mut self.local), Some(f) => f(pin as u32) } }
@@ -112,6 +121,7 @@ impl PcBus for Machine {
             COM1..=0x3ff => if self.serial.write(port - COM1, v as u8) { self.raise(4) },
             0x70 => self.clock = v as u8 & 0x7f,
             acpi::SLEEP if v == (acpi::OFF as u32) << 2 | 1 << 5 => self.over = Some(End::Off),
+            uefi::PORT => if let Some(f) = &mut self.firmware { if let Some(how) = f.ask(&mut self.serial) { self.over = Some(how) } },
             acpi::RESET => self.over = Some(End::Reset),
             _ => {}
         }
@@ -129,7 +139,7 @@ impl PcBus for Machine {
 }
 
 /// The battery-backed clock, in UTC, as binary-coded decimals. `t`: seconds since 1970.
-fn calendar(n: u8, t: u64) -> u8 {
+pub(crate) fn calendar(n: u8, t: u64) -> u8 {
     // Days since 0000-03-01, so that leap days come last in a year.
     let d = t / 86400 + 719_468;
     let (era, of_era) = (d / 146_097, d % 146_097);

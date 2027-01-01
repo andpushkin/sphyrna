@@ -10,6 +10,7 @@ mod numbers;
 pub mod pc;
 mod serial;
 pub mod terminal;
+pub mod uefi;
 pub mod virtio;
 
 pub use kick::Kick;

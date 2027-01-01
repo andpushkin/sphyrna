@@ -1,0 +1,922 @@
+//! As much of UEFI as boot loaders need: they start from a disk image as on a real computer, and Linux after them.
+//!
+//! All services are here, outside of the guest. In the guest there are only tables with the addresses of a few instructions each,
+//! which write their arguments down and tell this by a write to a port. So it is the same for every engine.
+//!
+//! There is no display, no secure boot, and nothing is left when the kernel runs: it is told that there are no runtime services.
+mod volume;
+
+use crate::serial::Serial;
+use sphyrna_mem::{End, Ram};
+use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::io::{Error, Read, Result as Io};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use volume::{Entry, Fat, SECTOR};
+
+/// The port that the instructions in the guest write to.
+pub const PORT: u16 = 0x5e0;
+
+#[derive(Clone)]
+pub struct Disk { pub file: Arc<File>, pub sectors: u64, pub read_only: bool }
+
+type Guid = [u8; 16];
+const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> Guid {
+    let (a, b, c) = (a.to_le_bytes(), b.to_le_bytes(), c.to_le_bytes());
+    [a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]
+}
+const LOADED_IMAGE: Guid = guid(0x5b1b31a1, 0x9562, 0x11d2, [0x8e, 0x3f, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+const DEVICE_PATH: Guid = guid(0x09576e91, 0x6d3f, 0x11d2, [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+const LOADED_IMAGE_PATH: Guid = guid(0xbc62157e, 0x3e33, 0x4fec, [0x99, 0x20, 0x2d, 0x3b, 0x36, 0xd7, 0x50, 0xdf]);
+const BLOCK_IO: Guid = guid(0x964e5b21, 0x6459, 0x11d2, [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+const FILE_SYSTEM: Guid = guid(0x964e5b22, 0x6459, 0x11d2, [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+const TEXT_OUT: Guid = guid(0x387477c2, 0x69c7, 0x11d2, [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+const TEXT_IN: Guid = guid(0x387477c1, 0x69c7, 0x11d2, [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+const RANDOM: Guid = guid(0x3152bca5, 0xeade, 0x433d, [0x86, 0x2e, 0xc0, 0x1c, 0xdc, 0x29, 0x1f, 0x44]);
+const FILE_INFO: Guid = guid(0x09576e92, 0x6d3f, 0x11d2, [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+const VOLUME_INFO: Guid = guid(0x09576e93, 0x6d3f, 0x11d2, [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+const ACPI: Guid = guid(0x8868e871, 0xe4f1, 0x11d3, [0xbc, 0x22, 0, 0x80, 0xc7, 0x3c, 0x88, 0x81]);
+const PROPERTIES: Guid = guid(0xeb66918a, 0x7eef, 0x402a, [0x84, 0x2e, 0x93, 0x1d, 0x21, 0xc3, 0x8a, 0xe9]);
+
+const ERROR: u64 = 1 << 63;
+const LOAD_ERROR: u64 = ERROR | 1;
+const INVALID: u64 = ERROR | 2;
+const UNSUPPORTED: u64 = ERROR | 3;
+const TOO_SMALL: u64 = ERROR | 5;
+const NOT_READY: u64 = ERROR | 6;
+const DEVICE_ERROR: u64 = ERROR | 7;
+const PROTECTED: u64 = ERROR | 8;
+const NO_MEMORY: u64 = ERROR | 9;
+const NOT_FOUND: u64 = ERROR | 14;
+type Answer = std::result::Result<(), u64>;
+
+/// Kinds of memory.
+const RESERVED: u32 = 0;
+const LOADER_CODE: u32 = 1;
+const DATA: u32 = 4;
+const FREE: u32 = 7;
+const TABLES: u32 = 9;
+
+/// What is where in the firmware's own memory, the last MiB.
+const SIZE: u64 = 1 << 20;
+const GDT: u64 = 0x6000;
+const ARGUMENTS: u64 = 0x7000;
+const CODE: u64 = 0x8000;
+const CONFIGURATION: u64 = 0x9000;
+const OBJECTS: u64 = 0xa000;
+const STACK: u64 = 0x4_0000;
+const STACK_END: u64 = 0x8_0000;
+
+/// The instructions. `common` writes the arguments down, asks, and goes where the answer says. `call` calls a program, `after` is
+/// where a program comes back to, and `back` returns. tests/uefi/stubs.s is their source.
+const STUBS: [u8; 102] = [
+    0x41, 0xba, 0, 0, 0, 0, 0x49, 0x89, 0x02, 0x49, 0x89, 0x4a, 0x08, 0x49, 0x89, 0x52, 0x10, 0x4d, 0x89, 0x42, 0x18, 0x4d, 0x89, 0x4a, 0x20, 0x49, 0x89, 0x62, 0x28,
+    0xba, PORT as u8, (PORT >> 8) as u8, 0, 0, 0xef, 0x49, 0x8b, 0x42, 0x30, 0x49, 0x8b, 0x4a, 0x08, 0x49, 0x8b, 0x52, 0x10, 0x49, 0x8b, 0x62, 0x28, 0x41, 0xff, 0x62, 0x38,
+    0x53, 0x55, 0x57, 0x56, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x28, 0x41, 0xff, 0x52, 0x40,
+    0x48, 0x83, 0xc4, 0x28, 0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5e, 0x5f, 0x5d, 0x5b, 0x48, 0x89, 0xc1, 0xb8, RETURNED as u8, 0, 0, 0, 0xeb, 0x9b,
+    0xc3,
+];
+const CALL: u64 = CODE + 0x37;
+const AFTER: u64 = CODE + 0x4b;
+const BACK: u64 = CODE + 0x65;
+/// What `call` has put on the stack of its caller.
+const SAVED: u64 = 8 * 8 + 0x28;
+
+// Services by number: those of the boot table, of the runtime table, then the functions of the protocols.
+const RUNTIME: u32 = 64;
+const OUT: u32 = 80;
+const IN: u32 = 90;
+const BLOCK: u32 = 94;
+const VOLUME: u32 = 99;
+const FILE: u32 = 100;
+const RNG: u32 = 112;
+const START: u32 = 150;
+const RETURNED: u32 = 151;
+
+struct Region { at: u64, pages: u64, kind: u32 }
+struct Opened { volume: usize, path: Vec<Entry>, at: u64 }
+#[derive(Default)]
+struct Event { due: Option<Instant>, every: Option<Duration>, signaled: bool, key: bool, open: bool }
+struct Running { handle: u64, stack: u64, exit: [u64; 2] }
+/// A place on a disk: the disk, its first sector, and how many.
+struct Blocks { disk: usize, start: u64, sectors: u64 }
+
+pub struct Firmware {
+    ram: Arc<Ram>,
+    disks: Vec<Disk>,
+    base: u64,
+    /// Where the next object goes, and the system table.
+    next: u64,
+    system: u64,
+    memory: Vec<Region>,
+    /// Changes with the map of memory.
+    key: u64,
+    handles: Vec<Vec<(Guid, u64)>>,
+    tables: Vec<(Guid, u64)>,
+    blocks: HashMap<u64, Blocks>,
+    volumes: Vec<(u64, Fat)>,
+    by_address: HashMap<u64, usize>,
+    files: HashMap<u64, Opened>,
+    /// What the object of an open file begins with.
+    file_functions: Vec<u8>,
+    events: Vec<Event>,
+    variables: BTreeMap<(Vec<u16>, Guid), (u32, Vec<u8>)>,
+    running: Vec<Running>,
+    /// Where programs begin, by handle.
+    entries: HashMap<u64, u64>,
+    /// Allocations and their pages.
+    pools: HashMap<u64, u64>,
+    over: Option<End>,
+    /// Boot loaders to try, the next one first: a volume and a path.
+    choices: std::vec::IntoIter<(usize, String)>,
+    /// What Linux gets told in addition to what its boot loader says.
+    more: String,
+    /// The interface of the kernel's image, once that is done.
+    told: Vec<u64>,
+    mode: u64,
+    keys: std::collections::VecDeque<u8>,
+    trace: bool,
+}
+
+/// The memory address of `cr3`, of the descriptors, and of the first instruction.
+pub struct Begin { pub rip: u64, pub cr3: u64, pub gdt: u64 }
+
+impl Firmware {
+    /// `acpi` is where the tables are that describe the machine, in 64 KiB that are theirs.
+    pub fn new(ram: Arc<Ram>, disks: Vec<Disk>, acpi: u64, more: &str) -> Io<(Firmware, Begin)> {
+        let base = ram.size().checked_sub(SIZE).filter(|b| *b >= 64 << 20).ok_or_else(|| Error::other("a whole image needs more memory"))?;
+        let pages = |from: u64, to: u64, kind| Region { at: from, pages: (to - from) >> 12, kind };
+        let memory = vec![pages(0, 0x1000, RESERVED), pages(0x1000, 0xa_0000, FREE), pages(acpi, acpi + 0x1_0000, TABLES), pages(0x10_0000, base, FREE), pages(base, base + SIZE, RESERVED)];
+        let mut f = Firmware {
+            ram, disks, base, next: base + OBJECTS, system: 0, memory, key: 1, handles: vec![], tables: vec![], blocks: HashMap::new(), volumes: vec![], by_address: HashMap::new(),
+            files: HashMap::new(), file_functions: vec![], events: vec![], variables: BTreeMap::new(), running: vec![], entries: HashMap::new(), pools: HashMap::new(), over: None, choices: vec![].into_iter(), more: more.to_string(), told: vec![], mode: 0,
+            keys: Default::default(), trace: std::env::var_os("SPHYRNA_TRACE").is_some(),
+        };
+        f.ram.write_bytes(base + CODE, &STUBS);
+        f.ram.write_bytes(base + CODE + 2, &((base + ARGUMENTS) as u32).to_le_bytes());
+        for (k, d) in [0u64, 0, 0x00af_9b00_0000_ffff, 0x00cf_9300_0000_ffff].into_iter().enumerate() { f.ram.write(base + GDT + 8 * k as u64, d) }
+        f.ram.write(base, base + 0x1003);
+        for g in 0..4 {
+            f.ram.write(base + 0x1000 + 8 * g, base + 0x2003 + 0x1000 * g);
+            for k in 0..512 { f.ram.write(base + 0x2000 + 0x1000 * g + 8 * k, g << 30 | k << 21 | 0x83) }
+        }
+        f.describe(acpi);
+        let mut choices = vec![];
+        for d in 0..f.disks.len() { choices.extend(f.attach(d)) }
+        if choices.is_empty() { return Err(Error::other("no disk has a boot loader for x86-64 in an EFI system partition")) }
+        f.choices = choices.into_iter();
+        // The first step: a stack, and the question what to start.
+        let first = f.object(&[&[0xbc][..], &((base + STACK_END - 8) as u32).to_le_bytes(), &[0xb8], &START.to_le_bytes(), &[0xe9, 0, 0, 0, 0]].concat());
+        f.ram.write_bytes(first + 11, &((base + CODE) as u32).wrapping_sub(first as u32 + 15).to_le_bytes());
+        Ok((f, Begin { rip: first, cr3: base, gdt: base + GDT }))
+    }
+
+    // Memory of the guest, at any address.
+    fn bytes(&self, at: u64, n: u64) -> Vec<u8> { (0..n.min(self.ram.size())).map(|k| self.ram.read(at.wrapping_add(k))).collect() }
+    fn long(&self, at: u64) -> u64 { u64::from_le_bytes(self.bytes(at, 8).try_into().unwrap()) }
+    fn word(&self, at: u64) -> u32 { u32::from_le_bytes(self.bytes(at, 4).try_into().unwrap()) }
+    fn half(&self, at: u64) -> u16 { u16::from_le_bytes(self.bytes(at, 2).try_into().unwrap()) }
+    fn guid(&self, at: u64) -> Guid { self.bytes(at, 16).try_into().unwrap() }
+    fn put(&self, at: u64, b: &[u8]) { if at != 0 { self.ram.write_bytes(at, b) } }
+    fn put64(&self, at: u64, v: u64) { self.put(at, &v.to_le_bytes()) }
+    /// Text in UTF-16, up to its end.
+    fn text(&self, at: u64) -> Vec<u16> { (0..1 << 16).map(|k| self.half(at + 2 * k)).take_while(|c| *c != 0).collect() }
+    fn argument(&self, n: u64) -> u64 { let a = self.base + ARGUMENTS; if n < 4 { self.ram.read(a + 8 + 8 * n) } else { self.long(self.ram.read::<u64>(a + 40).wrapping_add(8 + 8 * n)) } }
+
+    /// Puts something into the firmware's memory for good, and says where.
+    fn object(&mut self, b: &[u8]) -> u64 {
+        let at = self.next;
+        self.next = (at + b.len() as u64).next_multiple_of(16);
+        assert!(self.next <= self.base + STACK, "the firmware's memory is full");
+        self.ram.write_bytes(at, b);
+        at
+    }
+    /// The addresses of `n` functions with these numbers.
+    fn functions(&mut self, first: u32, n: u32) -> Vec<u8> {
+        let common = (self.base + CODE) as u32;
+        (first..first + n).flat_map(|k| {
+            // mov eax, k; jmp common
+            let at = self.object(&[&[0xb8][..], &k.to_le_bytes(), &[0xe9, 0, 0, 0, 0]].concat());
+            self.ram.write_bytes(at + 6, &common.wrapping_sub(at as u32 + 10).to_le_bytes());
+            at.to_le_bytes()
+        }).collect()
+    }
+    fn handle(&mut self, protocols: Vec<(Guid, u64)>) -> u64 { self.handles.push(protocols); self.handles.len() as u64 * 16 }
+    fn of(&mut self, handle: u64) -> std::result::Result<&mut Vec<(Guid, u64)>, u64> {
+        if handle % 16 != 0 { return Err(INVALID) }
+        (handle / 16).checked_sub(1).and_then(|k| self.handles.get_mut(k as usize)).filter(|h| !h.is_empty()).ok_or(INVALID)
+    }
+    fn interface(&mut self, handle: u64, g: &Guid) -> Option<u64> { self.of(handle).ok()?.iter().find(|p| p.0 == *g).map(|p| p.1) }
+
+    /// The tables that every program gets.
+    fn describe(&mut self, acpi: u64) {
+        let head = |sign: &[u8; 8], len: u32| [&sign[..], &0x2_0046u32.to_le_bytes(), &len.to_le_bytes(), &[0; 8]].concat();
+        let sum = |mut t: Vec<u8>| { let c = crc32(&t); t[16..20].copy_from_slice(&c.to_le_bytes()); t };
+        let f = self.functions(0, 44);
+        let boot = self.object(&sum([head(b"BOOTSERV", 24 + 44 * 8), f].concat()));
+        let f = self.functions(RUNTIME, 14);
+        let runtime = self.object(&sum([head(b"RUNTSERV", 24 + 14 * 8), f].concat()));
+        // One mode, 80 x 24: the mode, attributes, the cursor's column and row, and whether it is shown.
+        self.mode = self.object(&[1, 0, 7, 0, 0, 1].into_iter().flat_map(i32::to_le_bytes).collect::<Vec<_>>());
+        let f = self.functions(OUT, 9);
+        let out = self.object(&[f, self.mode.to_le_bytes().to_vec()].concat());
+        self.events.push(Event { key: true, open: true, ..Event::default() });
+        let f = self.functions(IN, 2);
+        let keys = self.object(&[f, 1u64.to_le_bytes().to_vec()].concat());
+        let f = self.functions(RNG, 2);
+        let random = self.object(&f);
+        self.handle(vec![(RANDOM, random)]);
+        let path = self.object(&[vendor(0xffff), END.to_vec()].concat());
+        let console = self.handle(vec![(TEXT_IN, keys), (TEXT_OUT, out), (DEVICE_PATH, path)]);
+        let name = self.object(&wide("sphyrna"));
+        // That it has no runtime services.
+        let properties = self.object(&[1, 0, 8, 0, 0, 0, 0, 0]);
+        let fields = [name, 1, console, keys, console, out, console, out, runtime, boot, 0, self.base + CONFIGURATION];
+        self.system = self.object(&sum([head(b"IBI SYST", 120), fields.into_iter().flat_map(u64::to_le_bytes).collect()].concat()));
+        self.tables = vec![(ACPI, acpi), (PROPERTIES, properties)];
+        self.configure();
+    }
+    fn configure(&self) {
+        for (k, (g, t)) in self.tables.iter().enumerate() { let at = self.base + CONFIGURATION + 24 * k as u64; self.put(at, g); self.put64(at + 16, *t) }
+        self.put64(self.system + 104, self.tables.len() as u64)
+    }
+
+    /// Makes a disk and its EFI system partitions known. Says what could be started from there.
+    fn attach(&mut self, n: usize) -> Vec<(usize, String)> {
+        let d = self.disks[n].clone();
+        let add = |f: &mut Firmware, start: u64, sectors: u64, path: Vec<u8>, more: Vec<(Guid, u64)>, part: bool| {
+            let media = f.object(&[&1u32.to_le_bytes()[..], &[0, 1, part as u8, d.read_only as u8, 0, 0, 0, 0], &(SECTOR as u32).to_le_bytes(), &[0; 8], &(sectors - 1).to_le_bytes()].concat());
+            let functions = f.functions(BLOCK, 4);
+            let io = f.object(&[&0x1_0000u64.to_le_bytes()[..], &media.to_le_bytes(), &functions].concat());
+            f.blocks.insert(io, Blocks { disk: n, start, sectors });
+            let path = f.object(&path);
+            f.handle([vec![(DEVICE_PATH, path), (BLOCK_IO, io)], more].concat())
+        };
+        if d.sectors == 0 { return vec![] }
+        add(self, 0, d.sectors, [vendor(n as u16), END.to_vec()].concat(), vec![], false);
+        let mut choices = vec![];
+        for p in volume::parts(&d.file, d.sectors) {
+            let Ok(fat) = Fat::open(d.file.clone(), &p) else { continue };
+            let drive = [&[4u8, 1, 42, 0][..], &p.number.to_le_bytes(), &p.start.to_le_bytes(), &p.sectors.to_le_bytes(), &p.id, &[1 + p.gpt as u8, 1 + p.gpt as u8]].concat();
+            let open = self.functions(VOLUME, 1);
+            let system = self.object(&[&0x1_0000u64.to_le_bytes()[..], &open].concat());
+            let h = add(self, p.start, p.sectors, [vendor(n as u16), drive, END.to_vec()].concat(), vec![(FILE_SYSTEM, system)], true);
+            let v = self.volumes.len();
+            self.by_address.insert(system, v);
+            // That of an installed system first: the other one only looks for it, and starts the computer again.
+            let usual = "\\EFI\\BOOT\\BOOTX64.EFI".to_string();
+            choices.extend(fat.installed().into_iter().chain(fat.find(&[], &usual).map(|_| usual)).map(|c| (v, c)));
+            self.volumes.push((h, fat));
+        }
+        choices
+    }
+
+    // Memory.
+    /// Changes the kind of some pages that are all of a kind that `from` accepts.
+    fn claim(&mut self, at: u64, pages: u64, kind: u32, from: impl Fn(u32) -> bool) -> Answer {
+        let k = self.memory.iter().position(|r| r.at <= at && at < r.at + (r.pages << 12)).ok_or(NOT_FOUND)?;
+        let r = &self.memory[k];
+        let (start, all, was) = (r.at, r.pages, r.kind);
+        let before = (at - start) >> 12;
+        if at & 0xfff != 0 || pages == 0 || !from(was) || all - before < pages { return Err(NOT_FOUND) }
+        let parts = [(start, before, was), (at, pages, kind), (at + (pages << 12), all - before - pages, was)];
+        self.memory.splice(k..=k, parts.into_iter().filter(|p| p.1 > 0).map(|(at, pages, kind)| Region { at, pages, kind }));
+        self.memory.dedup_by(|b, a| { let one = a.kind == b.kind && a.at + (a.pages << 12) == b.at; if one { a.pages += b.pages } one });
+        self.key += 1;
+        Ok(())
+    }
+    /// The highest free pages that end at or before `limit`.
+    fn pages(&mut self, pages: u64, kind: u32, limit: u64) -> std::result::Result<u64, u64> {
+        let size = pages.checked_mul(4096).filter(|s| *s > 0 && *s <= self.ram.size()).ok_or(NO_MEMORY)?;
+        let at = self.memory.iter().rev().filter(|r| r.kind == FREE).find_map(|r| {
+            let end = (r.at + (r.pages << 12)).min(limit & !0xfff);
+            end.checked_sub(size).filter(|a| *a >= r.at)
+        }).ok_or(NO_MEMORY)?;
+        self.claim(at, pages, kind, |k| k == FREE)?;
+        Ok(at)
+    }
+
+    // Programs.
+    /// Puts a program (PE32+ for x86-64) into memory and makes the handle of its image.
+    fn load(&mut self, b: &[u8], parent: u64, device: u64, path: u64) -> std::result::Result<u64, u64> {
+        let get = |at: usize, n: usize| b.get(at..at.checked_add(n)?).map(|b| b.iter().rev().fold(0u64, |v, x| v << 8 | *x as u64));
+        let image = || -> Option<_> {
+            let pe = get(0x3c, 4)? as usize;
+            let (sections, optional) = (get(pe + 6, 2)? as usize, get(pe + 20, 2)? as usize);
+            let good = b.get(..2)? == b"MZ" && b.get(pe..pe + 4)? == b"PE\0\0" && get(pe + 4, 2)? == 0x8664 && get(pe + 24, 2)? == 0x20b;
+            let field = |at, n| get(pe + 24 + at, n);
+            let relocations = if field(108, 4)? > 5 { (field(152, 4)?, field(156, 4)?) } else { (0, 0) };
+            let table = (0..sections).map(|k| { let s = pe + 24 + optional + 40 * k; Some([get(s + 8, 4)?, get(s + 12, 4)?, get(s + 16, 4)?, get(s + 20, 4)?]) }).collect::<Option<Vec<_>>>()?;
+            good.then_some((field(16, 4)?, field(24, 8)?, field(56, 4)?, field(60, 4)?, relocations, table))
+        };
+        let (entry, wanted, size, headers, relocations, sections) = image().ok_or(UNSUPPORTED)?;
+        let size = size.next_multiple_of(4096);
+        let at = self.pages(size >> 12, LOADER_CODE, u64::MAX)?;
+        self.ram.fill(at, size, 0, 1);
+        self.ram.write_bytes(at, &b[..b.len().min(headers.min(size) as usize)]);
+        for [virt, to, raw, from] in sections {
+            let n = raw.min(if virt == 0 { raw } else { virt });
+            let Some(s) = b.get(from as usize..(from + n) as usize).filter(|_| to + n <= size) else { return Err(LOAD_ERROR) };
+            self.ram.write_bytes(at + to, s);
+        }
+        let (mut r, end) = (relocations.0, relocations.0 + relocations.1);
+        while r + 8 <= end.min(size) {
+            let (page, len) = (self.word(at + r) as u64, self.word(at + r + 4) as u64);
+            if len < 8 { break }
+            for k in 0..(len - 8) / 2 {
+                let e = self.half(at + r + 8 + 2 * k) as u64;
+                let to = page + (e & 0xfff);
+                if e >> 12 == 10 && to + 8 <= size { self.put64(at + to, self.long(at + to).wrapping_add(at.wrapping_sub(wanted))) }
+            }
+            r += len
+        }
+        let info = [0x1000, parent, self.system, device, path, 0, 0, 0, at, size, LOADER_CODE as u64 | 2 << 32, 0];
+        let interface = self.pool(96)?;
+        for (k, v) in info.into_iter().enumerate() { self.put64(interface + 8 * k as u64, v) }
+        let h = self.handle(vec![(LOADED_IMAGE, interface)]);
+        if path != 0 { self.of(h)?.push((LOADED_IMAGE_PATH, path)) }
+        self.entries.insert(h, at + entry);
+        Ok(h)
+    }
+    fn pool(&mut self, n: u64) -> std::result::Result<u64, u64> {
+        let pages = n.max(1).div_ceil(4096);
+        let at = self.pages(pages, DATA, u64::MAX)?;
+        self.pools.insert(at, pages);
+        Ok(at)
+    }
+
+    /// A program asked for something: does it, and says whether the machine is to stop.
+    pub fn ask(&mut self, serial: &mut Serial) -> Option<End> {
+        let a = self.base + ARGUMENTS;
+        let n = self.ram.read::<u64>(a) as u32;
+        self.ram.write(a + 56, self.base + BACK);
+        let r = self.serve(n, serial);
+        if self.trace { eprintln!("uefi {n} {:x?} = {r:x?}\r", [0, 1, 2, 3].map(|k| self.argument(k))) }
+        // What a program comes back with is in place already.
+        self.ram.write(a + 48, r.err().unwrap_or(0));
+        self.over
+    }
+
+    fn serve(&mut self, n: u32, serial: &mut Serial) -> Answer {
+        let a = [0, 1, 2, 3].map(|k| self.argument(k));
+        match n {
+            // RaiseTPL gives the old level, that of applications. Nothing ever interrupts a program.
+            0 => Err(4),
+            1 => Ok(()),
+            2 => {
+                let wanted = self.long(a[3]);
+                let at = match a[0] as u32 {
+                    0 => self.pages(a[2], a[1] as u32, u64::MAX)?,
+                    1 => self.pages(a[2], a[1] as u32, wanted.saturating_add(1))?,
+                    2 => { self.claim(wanted, a[2], a[1] as u32, |k| k == FREE)?; wanted }
+                    _ => return Err(INVALID),
+                };
+                self.put64(a[3], at);
+                Ok(())
+            }
+            3 => self.claim(a[0], a[1], FREE, |k| k != FREE && k != RESERVED && k != TABLES),
+            4 => self.map(a),
+            5 => {
+                let pages = a[1].max(1).div_ceil(4096);
+                let at = self.pages(pages, a[0] as u32, u64::MAX)?;
+                self.pools.insert(at, pages);
+                self.put64(a[2], at);
+                Ok(())
+            }
+            6 => { let n = self.pools.remove(&a[0]).ok_or(INVALID)?; self.claim(a[0], n, FREE, |k| k != FREE) }
+            7 | 43 => {
+                self.events.push(Event { open: true, ..Event::default() });
+                self.put64(self.argument(if n == 7 { 4 } else { 5 }), self.events.len() as u64);
+                Ok(())
+            }
+            8 => {
+                let t = Duration::from_nanos(a[2].saturating_mul(100));
+                let e = self.event(a[0])?;
+                (e.due, e.every, e.signaled) = match a[1] as u32 {
+                    0 => (None, None, e.signaled),
+                    k => (Instant::now().checked_add(t), (k == 1).then_some(t.max(Duration::from_millis(1))), false),
+                };
+                Ok(())
+            }
+            9 => {
+                let all: Vec<u64> = (0..a[0].min(64)).map(|k| self.long(a[1] + 8 * k)).collect();
+                if all.is_empty() { return Err(INVALID) }
+                serial.flush();
+                loop {
+                    for (k, e) in all.iter().enumerate() { if self.check(*e, serial)? { self.put64(a[2], k as u64); return Ok(()) } }
+                    std::thread::sleep(Duration::from_millis(2))
+                }
+            }
+            10 => { self.event(a[0])?.signaled = true; Ok(()) }
+            11 => { *self.event(a[0])? = Event::default(); Ok(()) }
+            12 => if self.check(a[0], serial)? { Ok(()) } else { Err(NOT_READY) },
+            13 => { let g = self.guid(a[1]); self.install(a[0], vec![(g, a[3])]) }
+            14 => { let g = self.guid(a[1]); self.of(a[0])?.iter_mut().find(|p| **p == (g, a[2])).ok_or(NOT_FOUND)?.1 = a[3]; Ok(()) }
+            15 => { let g = self.guid(a[1]); self.uninstall(a[0], &[(g, a[2])]) }
+            16 | 32 => {
+                let g = self.guid(a[1]);
+                self.of(a[0])?;
+                // Only asked whether it is there, and there is no place for the answer.
+                let test = n == 32 && self.argument(5) as u32 == 4;
+                let i = self.interface(a[0], &g);
+                if !test { self.put64(a[2], i.unwrap_or(0)) }
+                let i = i.ok_or(UNSUPPORTED)?;
+                if g == LOADED_IMAGE { self.tell(i) }
+                Ok(())
+            }
+            19 => {
+                let all = self.search(a[0] as u32, a[1])?;
+                let (room, n) = (self.long(a[3]), 8 * all.len() as u64);
+                self.put64(a[3], n);
+                if room < n { return Err(TOO_SMALL) }
+                let to = self.argument(4);
+                for (k, h) in all.into_iter().enumerate() { self.put64(to + 8 * k as u64, h) }
+                Ok(())
+            }
+            20 => {
+                let g = self.guid(a[0]);
+                let (h, rest) = self.locate(&g, self.long(a[1])).ok_or(NOT_FOUND)?;
+                self.put64(a[1], rest);
+                self.put64(a[2], h);
+                Ok(())
+            }
+            21 => {
+                let g = self.guid(a[0]);
+                let known = self.tables.iter().position(|t| t.0 == g);
+                match (known, a[1]) {
+                    (None, 0) => return Err(NOT_FOUND),
+                    (Some(k), 0) => { self.tables.remove(k); }
+                    (Some(k), t) => self.tables[k].1 = t,
+                    (None, _) if self.tables.len() >= 100 => return Err(NO_MEMORY),
+                    (None, t) => self.tables.push((g, t)),
+                }
+                self.configure();
+                Ok(())
+            }
+            22 => {
+                let (path, from, size) = (a[2], a[3], self.argument(4));
+                let found = (path != 0).then(|| self.locate(&FILE_SYSTEM, path)).flatten();
+                let b = if from != 0 { self.bytes(from, size) } else {
+                    let (h, rest) = found.ok_or(NOT_FOUND)?;
+                    let v = self.volumes.iter().position(|v| v.0 == h).ok_or(NOT_FOUND)?;
+                    self.whole(v, &self.names(rest))?
+                };
+                let (device, rest) = found.unwrap_or((0, path));
+                // The program may outlive the path.
+                let rest = if rest == 0 { 0 } else { let p = self.path(rest); let at = self.pool(p.len() as u64)?; self.put(at, &p); at };
+                let h = self.load(&b, a[1], device, rest)?;
+                self.put64(self.argument(5), h);
+                Ok(())
+            }
+            23 => self.run(a[0], [a[1], a[2]]),
+            24 => {
+                let r = self.running.last().filter(|r| r.handle == a[0]).ok_or(INVALID)?;
+                let (stack, exit) = (r.stack, r.exit);
+                for (to, v) in exit.into_iter().zip([a[2], a[3]]) { self.put64(to, v) }
+                let s = self.base + ARGUMENTS;
+                self.ram.write(s + 40, stack - SAVED);
+                self.ram.write(s + 56, self.base + AFTER);
+                if a[1] == 0 { Ok(()) } else { Err(a[1]) }
+            }
+            25 => { self.entries.remove(&a[0]).ok_or(INVALID)?; self.of(a[0])?.clear(); Ok(()) }
+            26 => {
+                if a[1] != self.key { return Err(INVALID) }
+                serial.flush();
+                Ok(())
+            }
+            27 => { self.key += 1; self.put64(a[0], self.key); Ok(()) }
+            28 => { serial.flush(); std::thread::sleep(Duration::from_micros(a[0].min(60_000_000))); Ok(()) }
+            // No watchdog, no drivers to connect, and no account of who uses what.
+            29..=31 | 33 => Ok(()),
+            35 => {
+                let all: Vec<Guid> = self.of(a[0])?.iter().map(|p| p.0).collect();
+                let list = self.pool(24 * all.len() as u64)?;
+                for (k, g) in all.iter().enumerate() {
+                    let at = list + 8 * all.len() as u64 + 16 * k as u64;
+                    self.put(at, g);
+                    self.put64(list + 8 * k as u64, at)
+                }
+                self.put64(a[1], list);
+                self.put64(a[2], all.len() as u64);
+                Ok(())
+            }
+            36 => {
+                let all = self.search(a[0] as u32, a[1])?;
+                let list = self.pool(8 * all.len() as u64)?;
+                for (k, h) in all.iter().enumerate() { self.put64(list + 8 * k as u64, *h) }
+                self.put64(a[3], all.len() as u64);
+                self.put64(self.argument(4), list);
+                Ok(())
+            }
+            37 => {
+                let g = self.guid(a[0]);
+                let i = self.handles.iter().flatten().find(|p| p.0 == g).map(|p| p.1);
+                self.put64(a[2], i.unwrap_or(0));
+                i.map(|_| ()).ok_or(NOT_FOUND)
+            }
+            38 | 39 => {
+                // Pairs up to a zero.
+                let pairs = (0..64).map(|k| (self.argument(1 + 2 * k), 2 + 2 * k)).take_while(|p| p.0 != 0).map(|(g, i)| (self.guid(g), self.argument(i))).collect::<Vec<_>>();
+                if n == 38 { self.install(a[0], pairs) } else { self.uninstall(a[0], &pairs) }
+            }
+            40 => { let c = crc32(&self.bytes(a[0], a[1])); self.put(a[2], &c.to_le_bytes()); Ok(()) }
+            41 => { if !self.ram.copy(a[1], a[0], a[2], 1) { let b = self.bytes(a[1], a[2]); self.put(a[0], &b) } Ok(()) }
+            42 => { self.ram.fill(a[0], a[1], a[2], 1); Ok(()) }
+            RUNTIME => {
+                let t = crate::seconds();
+                let get = |n| { let b = crate::pc::calendar(n, t); (b >> 4) * 10 + (b & 15) };
+                let year = get(0x32) as u16 * 100 + get(9) as u16;
+                // No time zone is known.
+                self.put(a[0], &[&year.to_le_bytes()[..], &[get(8), get(7), get(4), get(2), get(0), 0, 0, 0, 0, 0, 0xff, 7, 0, 0]].concat());
+                Ok(())
+            }
+            // RUNTIME + 6 to + 8: variables, which last as long as the machine.
+            70 => {
+                let (attributes, b) = self.variables.get(&(self.text(a[0]), self.guid(a[1]))).ok_or(NOT_FOUND)?;
+                let room = self.long(a[3]);
+                self.put(a[2], &attributes.to_le_bytes());
+                self.put64(a[3], b.len() as u64);
+                if room < b.len() as u64 { return Err(TOO_SMALL) }
+                self.put(self.argument(4), b);
+                Ok(())
+            }
+            71 => {
+                let last = (self.text(a[1]), self.guid(a[2]));
+                use std::ops::Bound::{Excluded, Included, Unbounded};
+                let from = if last.0.is_empty() { Included((vec![], [0; 16])) } else { Excluded(last) };
+                let ((name, g), _) = self.variables.range((from, Unbounded)).next().ok_or(NOT_FOUND)?;
+                let (room, n) = (self.long(a[0]), 2 * name.len() as u64 + 2);
+                self.put64(a[0], n);
+                if room < n { return Err(TOO_SMALL) }
+                self.put(a[1], &name.iter().chain(&[0]).flat_map(|c| c.to_le_bytes()).collect::<Vec<_>>());
+                self.put(a[2], g);
+                Ok(())
+            }
+            72 => {
+                let k = (self.text(a[0]), self.guid(a[1]));
+                let b = self.bytes(self.argument(4), a[3].min(1 << 20));
+                if k.0.is_empty() { return Err(INVALID) }
+                // The bit for "add to what is there".
+                let add = a[2] & 0x40 != 0;
+                if b.is_empty() && !add { return self.variables.remove(&k).map(|_| ()).ok_or(NOT_FOUND) }
+                let v = self.variables.entry(k).or_default();
+                v.0 = a[2] as u32 & !0x40;
+                if !add { v.1.clear() }
+                v.1.extend(b);
+                Ok(())
+            }
+            74 => { serial.flush(); self.over = Some(if a[0] as u32 == 2 { End::Off } else { End::Reset }); Ok(()) }
+            // How much room for variables there is: always the same.
+            77 => { for (k, v) in [1u64 << 20, 1 << 20, 1 << 16].into_iter().enumerate() { self.put64(a[k + 1], v) } Ok(()) }
+            OUT..BLOCK => self.terminal(n, a, serial),
+            // A block device's Reset, ReadBlocks, WriteBlocks and FlushBlocks.
+            BLOCK..VOLUME => {
+                let b = self.blocks.get(&a[0]).ok_or(INVALID)?;
+                let (at, len, to) = (a[2], a[3], self.argument(4));
+                let (disk, write) = (&self.disks[b.disk], n == BLOCK + 2);
+                if n == BLOCK || n == BLOCK + 3 { return Ok(()) }
+                if write && disk.read_only { return Err(PROTECTED) }
+                if len % SECTOR != 0 { return Err(ERROR | 4) }
+                if at.checked_add(len / SECTOR).is_none_or(|e| e > b.sectors) { return Err(INVALID) }
+                transfer(&self.ram, &disk.file, &[((b.start + at) * SECTOR, len)], to, write).map(|_| ())
+            }
+            VOLUME => {
+                let v = *self.by_address.get(&a[0]).ok_or(INVALID)?;
+                let root = vec![self.volumes[v].1.root()];
+                let at = self.opened(Opened { volume: v, path: root, at: 0 })?;
+                self.put64(a[1], at);
+                Ok(())
+            }
+            FILE..RNG => self.file(n - FILE, a),
+            RNG => {
+                let room = self.long(a[1]);
+                self.put64(a[1], 16);
+                if room < 16 { return Err(TOO_SMALL) }
+                self.put(a[2], &guid(0xe431_76d7, 0xb6e8, 0x4827, [0xb7, 0x84, 0x7f, 0xfd, 0xc4, 0xb6, 0x85, 0x61]));
+                Ok(())
+            }
+            113 => {
+                let mut b = vec![0; a[2].min(1 << 20) as usize];
+                File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).map_err(|_| DEVICE_ERROR)?;
+                self.put(a[3], &b);
+                Ok(())
+            }
+            START => self.start(serial),
+            RETURNED => {
+                let r = self.running.pop().ok_or(INVALID)?;
+                let _ = r.handle;
+                if self.running.is_empty() {
+                    serial.print(format!("The boot loader ended with {:#x}.\r\n", a[0]).as_bytes());
+                    return self.start(serial)
+                }
+                if a[0] == 0 { Ok(()) } else { Err(a[0]) }
+            }
+            _ => Err(UNSUPPORTED),
+        }
+    }
+
+    /// Starts the next boot loader.
+    fn start(&mut self, serial: &mut Serial) -> Answer {
+        // The stack as the first step had it, wherever this was called from.
+        self.ram.write(self.base + ARGUMENTS + 40, self.base + STACK_END - 8);
+        while let Some((v, name)) = self.choices.next() {
+            let h = self.whole(v, &name).and_then(|b| {
+                let text = wide(&name);
+                let node = [&[4, 4][..], &(text.len() as u16 + 4).to_le_bytes(), &text, &END].concat();
+                let path = self.object(&node);
+                self.load(&b, 0, self.volumes[v].0, path)
+            });
+            match h {
+                Ok(h) => return self.run(h, [0; 2]),
+                Err(e) => serial.print(format!("{name} cannot be started ({e:#x}).\r\n").as_bytes()),
+            }
+        }
+        serial.print(b"No boot loader is left to start.\r\n");
+        self.over = Some(End::Off);
+        Ok(())
+    }
+    /// Makes the instructions call a program.
+    fn run(&mut self, h: u64, exit: [u64; 2]) -> Answer {
+        let entry = *self.entries.get(&h).ok_or(INVALID)?;
+        let a = self.base + ARGUMENTS;
+        self.running.push(Running { handle: h, stack: self.ram.read(a + 40), exit });
+        for (k, v) in [(8, h), (16, self.system), (56, self.base + CALL), (64, entry)] { self.ram.write(a + k, v) }
+        Ok(())
+    }
+    /// Linux asks for its image when it starts: that is the time to add to its command line.
+    fn tell(&mut self, i: u64) {
+        let (len, from, image) = (self.word(i + 48) as u64, self.long(i + 56), self.long(i + 64));
+        if self.more.is_empty() || from == 0 || self.told.contains(&i) || &self.bytes(image + 0x202, 4) != b"HdrS" { return }
+        self.told.push(i);
+        let old: Vec<u16> = (0..len / 2).map(|k| self.half(from + 2 * k)).take_while(|c| *c != 0).collect();
+        let new = wide(&add_words(&String::from_utf16_lossy(&old), &self.more));
+        let Ok(at) = self.pool(new.len() as u64) else { return };
+        self.put(at, &new);
+        self.put(i + 48, &(new.len() as u32).to_le_bytes());
+        self.put64(i + 56, at)
+    }
+
+    fn map(&mut self, a: [u64; 4]) -> Answer {
+        let (room, n) = (self.long(a[0]), 48 * self.memory.len() as u64);
+        self.put64(a[0], n);
+        self.put64(a[3], 48);
+        self.put(self.argument(4), &1u32.to_le_bytes());
+        if room < n { return Err(TOO_SMALL) }
+        for (k, r) in self.memory.iter().enumerate() {
+            let at = a[1] + 48 * k as u64;
+            for (o, v) in [r.kind as u64, r.at, 0, r.pages, 0xf, 0].into_iter().enumerate() { self.put64(at + 8 * o as u64, v) }
+        }
+        self.put64(a[2], self.key);
+        Ok(())
+    }
+
+    fn event(&mut self, n: u64) -> std::result::Result<&mut Event, u64> { n.checked_sub(1).and_then(|k| self.events.get_mut(k as usize)).filter(|e| e.open).ok_or(INVALID) }
+    fn check(&mut self, n: u64, serial: &mut Serial) -> std::result::Result<bool, u64> {
+        self.keys.extend(serial.take());
+        let typed = !self.keys.is_empty();
+        let e = self.event(n)?;
+        if e.key { return Ok(typed) }
+        let now = Instant::now();
+        if e.due.is_some_and(|d| d <= now) { e.signaled = true; e.due = e.every.map(|t| now + t) }
+        Ok(std::mem::take(&mut e.signaled))
+    }
+
+    fn install(&mut self, at: u64, new: Vec<(Guid, u64)>) -> Answer {
+        match self.long(at) {
+            0 => { let h = self.handle(new); self.put64(at, h) }
+            h => {
+                let have = self.of(h)?;
+                if new.iter().any(|n| have.iter().any(|p| p.0 == n.0)) { return Err(INVALID) }
+                have.extend(new)
+            }
+        }
+        Ok(())
+    }
+    fn uninstall(&mut self, h: u64, which: &[(Guid, u64)]) -> Answer {
+        let have = self.of(h)?;
+        if !which.iter().all(|w| have.contains(w)) { return Err(NOT_FOUND) }
+        have.retain(|p| !which.contains(p));
+        Ok(())
+    }
+    /// Handles: all, or those with a protocol.
+    fn search(&mut self, kind: u32, g: u64) -> std::result::Result<Vec<u64>, u64> {
+        let g = match kind { 0 => None, 2 => Some(self.guid(g)), _ => return Err(NOT_FOUND) };
+        let all: Vec<u64> = (1..).zip(&self.handles).filter(|(_, h)| match &g { None => !h.is_empty(), Some(g) => h.iter().any(|p| p.0 == *g) }).map(|(k, _)| 16 * k).collect();
+        if all.is_empty() { Err(NOT_FOUND) } else { Ok(all) }
+    }
+
+    /// A device path up to its end, which is part of it.
+    fn path(&self, at: u64) -> Vec<u8> {
+        let mut n = 0;
+        while n < 0x1_0000 {
+            let (kind, len) = (self.ram.read::<u8>(at + n), self.half(at + n + 2) as u64);
+            n += len.max(4);
+            if kind == 0x7f || kind == 0xff { break }
+        }
+        self.bytes(at, n)
+    }
+    /// The device with this protocol whose path is the longest beginning of this one, and where the rest is.
+    fn locate(&mut self, g: &Guid, path: u64) -> Option<(u64, u64)> {
+        let whole = self.path(path);
+        let mut best: Option<(u64, u64)> = None;
+        for h in 1..=self.handles.len() as u64 {
+            if self.interface(16 * h, g).is_none() { continue }
+            let Some(p) = self.interface(16 * h, &DEVICE_PATH) else { continue };
+            let p = self.path(p);
+            let n = p.len() - 4;
+            if whole.starts_with(&p[..n]) && best.is_none_or(|b| path + n as u64 > b.1) { best = Some((16 * h, path + n as u64)) }
+        }
+        best
+    }
+    /// The name of a file in a path, which may be in pieces.
+    fn names(&self, at: u64) -> String {
+        let (p, mut n, mut name) = (self.path(at), 0, String::new());
+        while n + 4 <= p.len() && p[n] != 0x7f {
+            let len = (u16::from_le_bytes([p[n + 2], p[n + 3]]) as usize).clamp(4, p.len() - n);
+            if p[n..n + 2] == [4, 4] {
+                name.push('\\');
+                name += &String::from_utf16_lossy(&p[n + 4..n + len].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect::<Vec<_>>())
+            }
+            n += len
+        }
+        name
+    }
+    fn whole(&self, volume: usize, name: &str) -> std::result::Result<Vec<u8>, u64> {
+        use std::os::unix::fs::FileExt;
+        let fat = &self.volumes[volume].1;
+        let e = fat.find(&[], name).and_then(|mut p| p.pop()).filter(|e| !e.directory).ok_or(NOT_FOUND)?;
+        let mut b = vec![];
+        for (at, n) in fat.places(&e, 0, e.size) { let k = b.len(); b.resize(k + n as usize, 0); fat.file().read_exact_at(&mut b[k..], at).map_err(|_| DEVICE_ERROR)? }
+        Ok(b)
+    }
+
+    fn opened(&mut self, f: Opened) -> std::result::Result<u64, u64> {
+        if self.file_functions.is_empty() { self.file_functions = [0x1_0000u64.to_le_bytes().to_vec(), self.functions(FILE, 10)].concat() }
+        let at = self.pool(self.file_functions.len() as u64)?;
+        self.put(at, &self.file_functions);
+        self.files.insert(at, f);
+        Ok(at)
+    }
+    /// Open, Close, Delete, Read, Write, GetPosition, SetPosition, GetInfo, SetInfo and Flush.
+    fn file(&mut self, n: u32, a: [u64; 4]) -> Answer {
+        let f = self.files.get(&a[0]).ok_or(INVALID)?;
+        let (volume, at, e) = (f.volume, f.at, f.path.last().unwrap().clone());
+        let fat = &self.volumes[volume].1;
+        match n {
+            0 => {
+                // To write is not possible.
+                if a[3] & 2 != 0 { return Err(PROTECTED) }
+                let path = fat.find(&f.path, &String::from_utf16_lossy(&self.text(a[2]))).ok_or(NOT_FOUND)?;
+                let new = self.opened(Opened { volume, path, at: 0 })?;
+                self.put64(a[1], new);
+                Ok(())
+            }
+            1 | 2 => {
+                self.files.remove(&a[0]);
+                let pages = self.pools.remove(&a[0]).unwrap_or(0);
+                self.claim(a[0], pages, FREE, |k| k == DATA)?;
+                // A warning: the file was closed and not deleted.
+                if n == 2 { Err(2) } else { Ok(()) }
+            }
+            3 if e.directory => {
+                let all = fat.list(&e).map_err(|_| DEVICE_ERROR)?;
+                let Some(e) = all.get(at as usize) else { self.put64(a[1], 0); return Ok(()) };
+                self.answer(a[1], a[2], &file_info(e))?;
+                self.files.get_mut(&a[0]).unwrap().at += 1;
+                Ok(())
+            }
+            3 => {
+                let done = transfer(&self.ram, fat.file(), &fat.places(&e, at, self.long(a[1])), a[2], false)?;
+                self.put64(a[1], done);
+                self.files.get_mut(&a[0]).unwrap().at += done;
+                Ok(())
+            }
+            5 => { self.put64(a[1], at); Ok(()) }
+            6 => { self.files.get_mut(&a[0]).unwrap().at = if a[1] == u64::MAX { e.size } else { a[1] }; Ok(()) }
+            7 => match self.guid(a[1]) {
+                FILE_INFO => self.answer(a[2], a[3], &file_info(&e)),
+                VOLUME_INFO => self.answer(a[2], a[3], &[&38u64.to_le_bytes()[..], &[1, 0, 0, 0, 0, 0, 0, 0], &[0; 16], &512u32.to_le_bytes(), &[0, 0]].concat()),
+                _ => Err(UNSUPPORTED),
+            },
+            9 => Ok(()),
+            _ => Err(PROTECTED),
+        }
+    }
+    /// Gives something whose size the caller may not have known.
+    fn answer(&self, size: u64, to: u64, b: &[u8]) -> Answer {
+        let room = self.long(size);
+        self.put64(size, b.len() as u64);
+        if room < b.len() as u64 { return Err(TOO_SMALL) }
+        self.put(to, b);
+        Ok(())
+    }
+
+    /// The screen and the keys, which are a terminal.
+    fn terminal(&mut self, n: u32, a: [u64; 4], serial: &mut Serial) -> Answer {
+        let set = |f: &Firmware, k: u64, v: i32| f.put(f.mode + 4 * k, &v.to_le_bytes());
+        match n - OUT {
+            0 | 6 => { serial.print(b"\x1b[2J\x1b[H"); set(self, 3, 0); set(self, 4, 0) }
+            1 => {
+                let s = self.text(a[1]);
+                let (mut column, mut row) = (self.word(self.mode + 12) as i32, self.word(self.mode + 16) as i32);
+                for c in &s { match c { 8 => column = (column - 1).max(0), 10 => row = (row + 1).min(ROWS - 1), 13 => column = 0, _ => { column += 1; if column == COLUMNS { column = 0; row = (row + 1).min(ROWS - 1) } } } }
+                set(self, 3, column);
+                set(self, 4, row);
+                serial.print(String::from_utf16_lossy(&s).as_bytes())
+            }
+            3 => {
+                if a[1] != 0 { return Err(UNSUPPORTED) }
+                self.put64(a[2], COLUMNS as u64);
+                self.put64(a[3], ROWS as u64)
+            }
+            4 => { if a[1] != 0 { return Err(UNSUPPORTED) } serial.print(b"\x1b[0m\x1b[2J\x1b[H"); set(self, 3, 0); set(self, 4, 0) }
+            5 => {
+                set(self, 2, a[1] as i32);
+                // Blue is 1 here and 4 on a terminal.
+                let colour = |c: u64| (c & 1) << 2 | c & 2 | (c & 4) >> 2;
+                let (front, back) = (colour(a[1]), colour(a[1] >> 4));
+                // Plain grey on black is whatever the terminal has.
+                let s = if a[1] == 7 { "\x1b[0m".to_string() } else { format!("\x1b[0;{};{}m", front + if a[1] & 8 != 0 { 90 } else { 30 }, back + 40) };
+                serial.print(s.as_bytes())
+            }
+            7 => {
+                if a[1] >= COLUMNS as u64 || a[2] >= ROWS as u64 { return Err(UNSUPPORTED) }
+                serial.print(format!("\x1b[{};{}H", a[2] + 1, a[1] + 1).as_bytes());
+                set(self, 3, a[1] as i32);
+                set(self, 4, a[2] as i32)
+            }
+            8 => { serial.print(if a[1] & 0xff != 0 { b"\x1b[?25h" } else { b"\x1b[?25l" }); set(self, 5, (a[1] & 0xff != 0) as i32) }
+            10 => { serial.take().for_each(drop); self.keys.clear() }
+            11 => {
+                serial.flush();
+                self.keys.extend(serial.take());
+                let (scan, c) = key(&mut self.keys).ok_or(NOT_READY)?;
+                self.put(a[1], &[scan.to_le_bytes(), c.to_le_bytes()].concat())
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+const COLUMNS: i32 = 80;
+const ROWS: i32 = 24;
+/// The end of a device path.
+const END: [u8; 4] = [0x7f, 0xff, 4, 0];
+/// A device of our own kind, by number.
+fn vendor(n: u16) -> Vec<u8> { [&[1, 4, 20, 0][..], &guid(0x7370_6879, 0x726e, 0x6100, [0, 0, 0, 0, 0, 0, (n >> 8) as u8, n as u8])].concat() }
+/// Text in UTF-16 with its end.
+fn wide(s: &str) -> Vec<u8> { s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect() }
+
+/// A kernel's command line with some more words, those that it does not have yet.
+pub fn add_words(line: &str, more: &str) -> String {
+    let have: Vec<&str> = line.split_whitespace().collect();
+    let new: Vec<&str> = more.split_whitespace().filter(|w| !have.contains(w) && !(w.starts_with("reboot=") && have.iter().any(|h| h.starts_with("reboot=")))).collect();
+    let line = line.trim_end();
+    if new.is_empty() { return line.to_string() }
+    // What comes after "--" is for the first program.
+    let at = line.find(" -- ").unwrap_or(line.len());
+    format!("{} {}{}", &line[..at], new.join(" "), &line[at..]).trim_start().to_string()
+}
+
+fn file_info(e: &Entry) -> Vec<u8> {
+    let name = wide(&e.name);
+    let attribute = 1 | if e.directory { 16u64 } else { 32 };
+    [&(80 + name.len() as u64).to_le_bytes()[..], &e.size.to_le_bytes(), &e.size.to_le_bytes(), &[0; 48], &attribute.to_le_bytes(), &name].concat()
+}
+
+/// Moves these pieces of a file to or from memory, and says how much that was.
+fn transfer(ram: &Ram, f: &File, pieces: &[(u64, u64)], mut to: u64, into_file: bool) -> std::result::Result<u64, u64> {
+    let mut done = 0;
+    for &(mut at, mut left) in pieces {
+        while left > 0 {
+            match ram.transfer(f, Some(at), &[(to, left.min(1 << 30) as u32)], into_file) {
+                Ok(0) | Err(_) => return Err(DEVICE_ERROR),
+                Ok(n) => { let n = n as u64; at += n; to += n; left -= n; done += n }
+            }
+        }
+    }
+    Ok(done)
+}
+
+/// What was typed: a scan code for the keys that are no characters, and the character.
+fn key(k: &mut std::collections::VecDeque<u8>) -> Option<(u16, u16)> {
+    let c = k.pop_front()?;
+    if c == 0x7f { return Some((0, 8)) }
+    if c == b'\n' { return Some((0, 13)) }
+    if c != 0x1b { return Some((0, c as u16)) }
+    let (n, scan) = match (k.front(), k.get(1), k.get(2)) {
+        (Some(b'[' | b'O'), Some(c @ (b'A'..=b'D' | b'H' | b'F')), _) => (2, match c { b'A' => 1, b'B' => 2, b'C' => 3, b'D' => 4, b'H' => 5, _ => 6 }),
+        (Some(b'O'), Some(c @ b'P'..=b'S'), _) => (2, 11 + (c - b'P') as u16),
+        (Some(b'['), Some(c @ b'1'..=b'6'), Some(b'~')) => (3, [5, 7, 8, 6, 9, 10][(c - b'1') as usize]),
+        (Some(b'['), Some(b'1'), Some(c @ b'5'..=b'9')) if *c != b'6' => (4, if *c == b'5' { 15 } else { 9 + (c - b'0') as u16 }),
+        (Some(b'['), Some(b'2'), Some(c @ (b'0' | b'1' | b'3' | b'4'))) => (4, match c { b'0' => 19, b'1' => 20, b'3' => 21, _ => 22 }),
+        _ => (0, 23),
+    };
+    k.drain(..n.min(k.len()));
+    Some((scan, 0))
+}
+
+/// As in zip files.
+fn crc32(b: &[u8]) -> u32 { !b.iter().fold(!0, |c, x| (0..8).fold(c ^ *x as u32, |c, _| c >> 1 ^ (0xedb8_8320 & (c & 1).wrapping_neg()))) }

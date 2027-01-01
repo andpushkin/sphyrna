@@ -55,12 +55,16 @@ impl Serial {
         self.told |= new;
         new
     }
-    fn flush(&mut self) {
+    pub(crate) fn flush(&mut self) {
         if self.out.is_empty() { return }
         let mut o = std::io::stdout().lock();
         let _ = o.write_all(&self.out).and_then(|_| o.flush());
         self.out.clear();
     }
+
+    /// For the firmware, which has the terminal to itself: what was typed, and text to show.
+    pub(crate) fn take(&mut self) -> impl Iterator<Item = u8> { std::mem::take(&mut *self.typed.lock().unwrap()).into_iter() }
+    pub(crate) fn print(&mut self, b: &[u8]) { self.out.extend(b); if self.out.len() > 200 { self.flush() } }
 
     pub fn read(&mut self, n: u16) -> u8 {
         match n {

@@ -1,4 +1,4 @@
-//! `sphyrna boot`: a whole machine that runs a kernel.
+//! `sphyrna boot`: a whole machine that runs a disk image, or a kernel.
 use crate::fail;
 use sphyrna_machine::net::{Door, Nat};
 use sphyrna_machine::virtio::{Access, Block, Entropy, Net, Share};
@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::sync::Arc;
 
-const USAGE: &str = "usage: sphyrna boot --kernel FILE [--initrd FILE] [--append TEXT] [--memory MIB] [--cpus N] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]... [--publish DOCKERSOCKET]\n                 [--share NAME=DIRECTORY]...\nCtrl-A x stops the machine.";
+const USAGE: &str = "usage: sphyrna boot IMAGE[,ro|,temporary] [OPTION]...                      a disk or a CD with a boot loader for UEFI on x86-64\n       sphyrna boot --kernel FILE [--initrd FILE] [OPTION]...\noptions: [--append TEXT] [--memory MIB] [--cpus N] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]... [--publish DOCKERSOCKET]\n                 [--share NAME=DIRECTORY]...\nCtrl-A x stops the machine.";
 
 pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
     let mut o = Options { interpret: false, processors: 1, memory: 2048 << 20, append: "console=ttyS0".into(), initrd: None };
@@ -41,15 +41,16 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
             "--interp" => o.interpret = true,
             #[cfg(target_arch = "aarch64")]
             "--cpu" => sphyrna_x86::limit(crate::app::cpu_level(value().to_str())),
+            _ if !a.starts_with('-') => disks.insert(0, a),
             _ => { eprintln!("{USAGE}"); std::process::exit(if a == "--help" || a == "-h" { 0 } else { 127 }) }
         }
     }
-    let kernel = kernel.unwrap_or_else(|| fail(USAGE));
+    if kernel.is_none() && (disks.is_empty() || o.initrd.is_some()) { fail(USAGE) }
     // What is around the processor is the same for all.
     let devices = move |ram: &Arc<Ram>, kick: &Arc<Kick>| {
         let mut all: Vec<Box<dyn Device>> = vec![];
         for d in disks {
-            let (path, access) = match d.rsplit_once(',') { Some((p, "ro")) => (p, Access::Read), Some((p, "temporary")) => (p, Access::Temporary), _ => (&d[..], Access::Write) };
+            let (path, access) = match d.rsplit_once(',') { Some((p, "ro")) => (p, Access::Read), Some((p, "temporary")) => (p, Access::Temporary), _ => (&d[..], if is_cd(&d) { Access::Read } else { Access::Write }) };
             all.push(Box::new(Block::new(path.as_ref(), access, ram.clone(), kick.clone()).unwrap_or_else(|e| fail(&format!("{path}: {e}")))));
         }
         all.push(Box::new(Entropy::new().unwrap_or_else(|e| fail(&format!("/dev/urandom: {e}")))));
@@ -64,23 +65,41 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
         }
         all
     };
-    let end = if arm::boot::is_kernel(&kernel) { arm64(&kernel, o, devices) } else { x86(&kernel, o, devices) };
+    let end = match kernel { Some(k) if arm::boot::is_kernel(&k) => arm64(&k, o, devices), k => x86(k.as_ref(), o, devices) };
     sphyrna_machine::terminal::restore();
     std::process::exit(match end { End::Off => 0, End::Reset => 3 })
 }
 
 struct Options { interpret: bool, processors: usize, memory: u64, append: String, initrd: Option<File> }
 
-/// A kernel for x86-64, translated or interpreted.
-fn emulated(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
-    use sphyrna_machine::pc::{boot, Machine};
+/// Whether this is the image of a CD, which nobody writes to.
+fn is_cd(path: &str) -> bool {
+    use std::os::unix::fs::FileExt;
+    let mut b = [0; 5];
+    File::open(path).is_ok_and(|f| f.read_exact_at(&mut b, 0x8001).is_ok()) && &b == b"CD001"
+}
+
+/// Puts the kernel into memory, or the firmware that looks for one on the disks.
+fn load(m: &mut sphyrna_machine::pc::Machine, kernel: Option<&File>, o: Options) -> sphyrna_machine::pc::boot::Start {
+    let line = with_reboot(o.append);
+    match kernel {
+        Some(k) => sphyrna_machine::pc::boot::linux(&m.ram, k, o.initrd.as_ref(), &line).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}"))),
+        // No services of the firmware are left for a kernel.
+        None => m.image(&format!("{line} efi=noruntime")).unwrap_or_else(|e| fail(&format!("cannot start: {e}"))),
+    }
+}
+
+/// A machine for x86-64, translated or interpreted.
+fn emulated(kernel: Option<&File>, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
+    use sphyrna_machine::pc::Machine;
     use sphyrna_x86::sys::{Sys, Table};
     use sphyrna_x86::Cpu;
     if o.processors > 1 { fail("an x86-64 machine has one processor only") }
     let mut m = Machine::new(o.memory).unwrap_or_else(|e| fail(&format!("cannot make the machine: {e}")));
     for d in devices(&m.ram, &m.kick) { m.add(d) }
     m.describe();
-    let start = boot::linux(&m.ram, kernel, o.initrd.as_ref(), &with_reboot(o.append)).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
+    let interpret = o.interpret;
+    let start = load(&mut m, kernel, o);
     let (ram, kick) = (m.ram.clone(), m.kick.clone());
 
     let mut s = Sys::new(ram, Box::new(m), start.cr3);
@@ -91,24 +110,24 @@ fn emulated(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick
     let (c, pending) = sphyrna_x86::sys::run::flag(Box::leak(Box::new(c)));
     kick.attach(pending);
     #[cfg(target_arch = "aarch64")]
-    let end = sphyrna_jit::full::run(c, pending, o.interpret);
+    let end = sphyrna_jit::full::run(c, pending, interpret);
     #[cfg(target_arch = "x86_64")]
     let end = sphyrna_x86::sys::run::interpret(c, pending);
     end
 }
 #[cfg(target_arch = "aarch64")]
 use emulated as x86;
-/// A kernel for x86-64, by KVM, or interpreted.
+/// A machine for x86-64, by KVM, or interpreted.
 #[cfg(target_arch = "x86_64")]
-fn x86(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
+fn x86(kernel: Option<&File>, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
     if o.interpret { return emulated(kernel, o, devices) }
     let run = move || -> std::io::Result<End> {
-        use sphyrna_machine::pc::{boot, Machine};
+        use sphyrna_machine::pc::Machine;
         let vm = sphyrna_kvm::pc::Vm::new(o.processors)?;
         let mut m = Machine::native(o.memory, o.processors, vm.raise()?)?;
         for d in devices(&m.ram, &m.kick) { m.add(d) }
         m.describe();
-        let start = boot::linux(&m.ram, kernel, o.initrd.as_ref(), &with_reboot(o.append)).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
+        let start = load(&mut m, kernel, o);
         vm.run(m, start)
     };
     run().unwrap_or_else(|e| fail(&format!("KVM: {e} (--interp does without it, slowly)")))

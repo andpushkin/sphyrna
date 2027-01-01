@@ -107,6 +107,8 @@ pub trait Device: Send {
     fn features(&self) -> u64 { 0 }
     fn queues(&self) -> usize { 1 }
     fn config(&self, _at: u64) -> u8 { 0 }
+    /// What the firmware can start from.
+    fn disk(&self) -> Option<crate::uefi::Disk> { None }
     /// The driver is ready, and agreed on these features.
     fn start(&mut self, _features: u64) {}
     /// Do what waits in the queues, and give back what other threads have finished.
