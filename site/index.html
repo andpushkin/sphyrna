@@ -95,7 +95,7 @@ sphyrna boot ubuntu-26.04.1-live-server-amd64.iso --memory 3072 --net
 
 <i># on arm64: a single x86-64 program</i>
 sphyrna ./x86-64-program</code></pre>
-  <p class="after">Containers run x86-64 images. Ports with <code>-p</code> and directories with <code>-v</code> work as usual. For an arm64 machine, give <code>boot</code> an arm64 kernel with <code>--kernel</code>: sphyrna sees which kind it is.</p>
+  <p class="after">Containers run x86-64 images. Ports with <code>-p</code> and directories with <code>-v</code> work as usual. <code>boot</code> takes images for x86-64 and for arm64, and sees which kind it is. An x86-64 machine has its text screen and keyboard in your terminal.</p>
 </section>
 
 <section class="band" id="where">

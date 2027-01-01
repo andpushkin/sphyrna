@@ -119,6 +119,8 @@ One run each:
 
 QEMU's guest lost 129 s of that in a timeout of `udevadm settle`, so its login says little about speed.
 Ubuntu Server's live CD (26.04.1) gets to the first screen of its installer in 227 s by sphyrna; QEMU was not tried.
+Ubuntu's small CD (`resolute-mini-iso-amd64.iso`) shows its menu of versions, which it gets from the network, after 19 s. Alpine's CD for arm64
+(3.25.1) gets to its login in 130 s interpreted (`--interp`), since this phone has no KVM. `tests/machine/image.py` does both.
 
 Then the same machine with nothing but a shell, so that no other program disturbs. One run each:
 
@@ -321,6 +323,9 @@ machine, what the disk's file has afterwards, and the power off. CI does this fo
 x86-64, and for arm64 machines on x86-64, before anything is released, next to `sphyrna docker` with two containers on both kinds of
 computers and the packages in four distributions.
 
+`tests/machine/image.py` boots images as they are, through a terminal: Ubuntu's small CD for x86-64 up to its menu, and on x86-64 computers also the
+whole CD that this gets and starts, and Alpine's CD for arm64 up to a page from the network.
+
 ## Packages
 
 `packaging/build.sh` builds all five for the computer's own architecture: `.deb`, `.rpm` and Arch Linux with a program for glibc 2.28 and later,
@@ -345,18 +350,18 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 
 ## Unit tests
 
-`cargo test --workspace` runs 163 tests on arm64 and x86-64 together. No computer runs all of them:
+`cargo test --workspace` runs 170 tests on arm64 and x86-64 together. No computer runs all of them:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
 | `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
-| `sphyrna-machine` | 55 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
+| `sphyrna-machine` | 61 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
 | `sphyrna-kvm` | 14 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
 | `sphyrna-x86` | 32 | the manual, FIPS 197, small programs | everywhere |
 | `sphyrna-jit` | 7 | a real x86-64 processor, kernels of a few instructions | arm64 |
 | `sphyrna-thunk`, `sphyrna-linux` | 6, 5 | the tables and structures of x86-64 | arm64 |
 | `sphyrna-a64` | 3 | an assembler, the definition of logical immediates | everywhere; the assembler on arm64 only |
-| `sphyrna-mem`, `sphyrna` | 3, 3 | | everywhere; one of `sphyrna` on arm64 |
+| `sphyrna-mem`, `sphyrna` | 4, 3 | | everywhere; one of `sphyrna` on arm64 |
 
 QEMU's user mode runs the tests for arm64 on x86-64, but not those of `sphyrna-jit`: they need `process_vm_readv`, which it does
 not have. Ubuntu for arm64 under `sphyrna boot` runs those as well.
@@ -454,11 +459,11 @@ moves, `pdep`, `pext`, `bextr`, the string comparisons of SSE4.2, `mpsadbw`, `ph
 
 In `full` mode, and for x86-64 machines with KVM:
 
-- One processor when translated or interpreted, at most 3 GiB of memory. No PCI, no graphics: a serial port, disks, a network card, a shared directory and random numbers.
-- The firmware is a small UEFI of sphyrna's own. It starts boot loaders for x86-64 from an EFI system partition, and Linux after them. It has no BIOS
+- One processor when translated or interpreted, at most 63 GiB of memory. No graphics, no devices on PCI: a text screen, a keyboard, a serial port, disks, a network card, a shared directory and random numbers.
+- The firmware is a small UEFI of sphyrna's own. It starts boot loaders from an EFI system partition, and Linux after them. It has no BIOS
   for old images, no Secure Boot and no services for a running system (`efi=noruntime`), and forgets its variables. Windows does not start.
-  Arm64 machines still need `--kernel`.
-- There is no screen. A program that insists on one does not run: the menu of Ubuntu's `mini-iso` ends in a shell, because it loads a font first.
+- Only machines that start from an image have the screen and the keyboard, in a terminal, and only in text mode with 80 columns. The keyboard is a US one.
+- A machine with a lot of memory needs as much on this computer once it has used it. Ubuntu's small CD fills 5 GiB with the CD of a server, twice 2 GB.
 - x86-64 machines have no 8259 interrupt controller. A kernel whose ACPI does not work, such as a very small one without PCI, gets no interrupts of
   the serial port: its own messages appear, those of programs do not.
 - The network is IPv4 only, with TCP, UDP and ping to the router. The guest can reach other computers as this user can, but
@@ -468,7 +473,7 @@ In `full` mode, and for x86-64 machines with KVM:
 
 Arm64 machines:
 
-- One processor when translated, at most 3 GiB of memory. `hybrid` and snapshots do not exist.
+- One processor when translated, at most 63 GiB of memory, and no screen: a serial port only. `hybrid` and snapshots do not exist.
 - The first 2 MiB of the guest's memory are not told to it, and 512 GiB of a program's addresses from 0x5500_0000_0000 do not work as they should
   on x86-64: see above.
 - The processor is an ARMv8.0 with LSE, CRC32, AES, PMULL, SHA-1, SHA-256, PAN and LDAPR. No SVE, half precision, or pointer authentication.

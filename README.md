@@ -20,14 +20,14 @@ other architecture. The aim is the flexibility of QEMU/KVM with, where the workl
 ```sh
 sphyrna docker run -it --rm ubuntu bash    # an x86-64 container, with the ordinary, unchanged Docker
 sphyrna ./x86-64-program                   # one program, like box64
-sphyrna boot ubuntu.iso --net              # a whole x86-64 machine, from a CD or a disk as it is
+sphyrna boot ubuntu.iso --net              # a whole machine, x86-64 or arm64, from a CD or a disk as it is
 sphyrna boot --kernel vmlinuz --disk ubuntu.raw --append "console=ttyS0 root=/dev/vda1"    # the same with a kernel of your own
 sphyrna boot --kernel arm64-Image --disk arm64.raw,temporary --append "console=ttyS0 root=/dev/vda1"  # one for arm64
 ```
 
 **Status:** a young program with [known gaps](docs/STATUS.md#known-gaps). These work: `app` for single programs,
-`full` for a whole x86-64 machine, which boots images of Ubuntu 26.04 as they are and carries `sphyrna docker`, `full` for a whole arm64 machine
-on an x86-64 computer, and `native` for machines that KVM runs on a computer of their own kind. The mode `hybrid`, and KVM for x86-64
+`full` for a whole x86-64 machine, which boots images of Ubuntu as they are and carries `sphyrna docker`, `full` for a whole arm64 machine
+on an x86-64 computer, which does the same with Alpine's CD, and `native` for machines that KVM runs on a computer of their own kind. The mode `hybrid`, and KVM for x86-64
 machines on arm64, are only a [design](docs/DESIGN.md).
 
 *Sphyrna* is the genus of the hammerhead sharks.
@@ -170,15 +170,22 @@ takes about three minutes. It needs the `docker` command and `curl` on this comp
 - `-v` works for paths below your home directory. `SPHYRNA_SHARE=/other/dir` shares another one instead, and an empty value none
 - `SPHYRNA_MEMORY=3072`: memory of the machine in MiB. These three count when the machine starts
 
-A whole x86-64 machine, from the image of a CD or of a disk. Its own boot loader starts, as on a real computer with UEFI:
+A whole machine, from the image of a CD or of a disk. Its own boot loader starts, as on a real computer with UEFI, and says whether the machine is
+one for x86-64 or for arm64:
 
 ```sh
 sphyrna boot ubuntu-26.04.1-live-server-amd64.iso --memory 3072 --net
+sphyrna boot resolute-mini-iso-amd64.iso --memory 5120 --net    # Ubuntu's small CD, which gets the version you choose from the network
+sphyrna boot alpine-virt-3.25.1-aarch64.iso --net               # arm64
 sphyrna boot ubuntu.raw,temporary --net
 ```
 
-The image needs a boot loader for UEFI, which those for today's computers have. There is no screen: all of it is in your terminal, by the
-serial port. Linux is told so with `console=ttyS0`, or with the words after `--append`. Nothing is written to a CD.
+The image needs a boot loader for UEFI, which those for today's computers have. All of it is in your terminal: an x86-64
+machine has a text screen and a keyboard there, and Ctrl-A s changes between them and the serial port. An image that wants the serial port
+(`console=ttyS0`) gets it at once, as do arm64 machines, which have no screen, and a pipe instead of a terminal. `--append` adds words to the
+command line of Linux. Nothing is written to a CD.
+
+Ubuntu's small CD keeps the whole CD that it gets in memory, so it needs 3 GiB and the size of that: 5120 for a server, more for a desktop.
 
 Or with a kernel (bzImage) of your own, and without a boot loader:
 
@@ -189,11 +196,11 @@ sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubu
 - `--disk FILE`, `FILE,ro` or `FILE,temporary`: the last keeps no changes. More than one is possible
 - `--net`: a network card with a way out, without root. `--forward 2222=22` leads a port here to one of the guest
 - `--share NAME=DIRECTORY`: for `mount -t virtiofs NAME /somewhere` in the guest
-- `--initrd FILE`, `--memory MIB` (up to 3072), `--interp`, and on arm64 `--cpu`
+- `--initrd FILE`, `--memory MIB` (2048 without it, at most 64512), `--interp`, and on arm64 `--cpu`
 - `--cpus N`: for machines that KVM runs on a computer of their own kind. All others have one processor
 - Ctrl-A x stops the machine. The exit code is 0 after a power off and 3 after a reset
 
-With `--kernel` the kernel decides what kind of machine it is: a bzImage makes one for x86-64, an arm64 `Image` (also packed with gzip or zstd, as Ubuntu does) one for
+With `--kernel` it is the kernel that decides about the kind of the machine: a bzImage makes one for x86-64, an arm64 `Image` (also packed with gzip or zstd, as Ubuntu does) one for
 arm64. Only x86-64 machines on arm64 do without `/dev/kvm`. All others need it, or `--interp`, which is slow. Arm64 machines with KVM on x86-64
 also need a processor with AVX2, BMI2, FMA, F16C and AES.
 
@@ -225,7 +232,7 @@ cargo run --release -- 7    # the number of the CPU to measure; arm64 Linux with
 cargo test --release --workspace
 cargo build --release && tests/programs.sh    # on arm64; needs gcc-x86-64-linux-gnu
 tests/machine/run.py arm64                    # boots Ubuntu and tests the whole machine; or x86-64
-tests/machine/image.py                        # boots the image of a CD with its own boot loader
+tests/machine/image.py arm64                  # boots the image of a CD with its own boot loader; or x86-64
 tests/docker.sh cargo test --release --workspace    # the first two in a container that has all they need, as in CI
 proofs/verify.sh                              # on x86-64; needs Anneal, which takes 4 GB
 ```
