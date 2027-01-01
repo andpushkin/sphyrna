@@ -2,7 +2,7 @@
 
 How a machine that is translated or interpreted gets more than one processor. With KVM it has them already: there the host's kernel does all of this.
 
-**State:** x86-64 machines have it, and arm64 machines on arm64. What is still to do says [the last section](#steps).
+**State:** x86-64 machines have it, and arm64 machines on arm64. What is left says [the last section](#steps).
 
 ## One program for each core, or one thread?
 
@@ -108,6 +108,9 @@ One for all, behind a lock, which is only taken when the tables of a processor d
 - Links between blocks are single instructions of 4 bytes, written in one step. Both the old and the new one are right, so another processor may see either.
 - The kernel's code is known by its virtual address. All processors have the same kernel there.
 
+The lock is held for a few microseconds, but it is wanted often: 900,000 times somebody had to wait for it while Docker's machine started with four processors. A thread that sleeps
+for so short a time loses more by waking up, so it tries again for a moment first. That start took 28 to 52 s before, and takes 16 s now; with one processor it is 18 s.
+
 A store for each processor was the other choice. It needs no lock, but a kernel with four processors would be translated four times, and a boot is mostly code that runs for the first time.
 
 **For arm64 on arm64 it is that other choice.** There most instructions are copied, so translating is cheap, and code needs no watched pages, because the guest says when it has
@@ -121,7 +124,8 @@ All processors read the same clock of the host, so their counters agree without 
 ## What can go wrong
 
 - **Few cores are equal.** On a phone some cores are three times as slow as others, and the host moves threads between them. A guest's scheduler does not know.
-- **A lock's owner is not running**, as the host gave its core to somebody else. `pause` in a long wait gives the core away.
+- **A lock's owner is not running**, as the host gave its core to somebody else. Then the others wait in vain, as `pause` does not give their core away. It matters only
+  with more processors than the computer has, or when the computer is busy with other work.
 - **Waking a thread is slow.** A program that starts others one after another moves from processor to processor, and each time a thread of the host has to wake up. On a phone that was
   ten times as slow as with one processor, mostly because the cores became slow between two calls. So a processor that has nothing to do watches for one millisecond before its thread sleeps, as
   KVM does it too. All of them together may watch in vain for three times as long as the machine has worked, which keeps an idle machine idle: four processors need 2 % of one core.
@@ -146,6 +150,6 @@ All processors read the same clock of the host, so their counters agree without 
 | 3 | x86-64 machines, interpreted: several threads, seats, who has a page for writing, counts of changes | done |
 | 4 | x86-64 machines, translated: one store, ordering after the lookup of an address | done |
 | 5 | arm64 machines on arm64, translated: PSCI, GICv3 for several, `tlbi …is` and `ic ivau` at the next `dsb` | done |
-| 6 | Speed, and what `sphyrna docker` uses by default | |
+| 6 | Speed, and what `sphyrna docker` uses by default | done: all processors that are at least half as fast as the best; [numbers](STATUS.md) |
 
 arm64 machines on x86-64 keep one processor for now: there the translated code runs in a KVM machine with tables of its own, and needs a design of its own.

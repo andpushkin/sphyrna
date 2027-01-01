@@ -86,7 +86,7 @@ kernel boots ([details](docs/STATUS.md#a-kernel-built-in-an-arm64-container-on-x
 | QEMU for single programs (binfmt), the computer's Docker | 8 | 486 s | 210 s | cannot |
 | no emulator: an x86-64 cross compiler | 1 | 209 s | 20 s | |
 
-With eight processors, QEMU for single programs builds a little faster than sphyrna with its one.
+With eight processors, QEMU for single programs builds a little faster than sphyrna with its one: arm64 machines on x86-64 have only one so far.
 
 - **Measured with:** Core Ultra 7 155H, Linux 7.0.0-56-generic on the host, QEMU 8.2.2, Linux 6.18.71 built by GCC 13.3.0, minimal configuration
 - **Again:** `tests/bench/kernel_build_host_x86-64.sh`
@@ -97,6 +97,7 @@ The other way round, on a phone without KVM: an x86-64 GCC in an x86-64 Ubuntu b
 | | processors | build | 7-Zip |
 |---|---|---|---|
 | **sphyrna**, a whole machine | 1 | **49 s** | **17 s** |
+| **sphyrna**, a whole machine | 4 | **28 s** | **9 s** |
 | QEMU, the same machine | 1 | 178 s | 58 s |
 | QEMU, the same machine | 4 | 97 s | 36 s |
 | no emulator: an arm64 cross compiler for x86-64 | 1 | 6.5 s | 5.0 s |
@@ -167,12 +168,12 @@ sphyrna docker exec -it web sh
 
 The first use makes the machine: it downloads Ubuntu's minimal image and installs Ubuntu's own Docker in it, which
 takes about three minutes. It needs the `docker` command and `curl` on this computer, but no Docker daemon and no root. On x86-64 it needs
-`/dev/kvm` too, and the machine has as many processors as the computer.
+`/dev/kvm` too. The machine has as many processors as the computer, without those that are less than half as fast as the best.
 `sphyrna machine start|stop|status|remove` is for the machine itself; it keeps running until it is stopped.
 
 - `-p` opens the port on 127.0.0.1. `SPHYRNA_PUBLISH=0.0.0.0` lets other computers in
 - `-v` works for paths below your home directory. `SPHYRNA_SHARE=/other/dir` shares another one instead, and an empty value none
-- `SPHYRNA_MEMORY=3072`: memory of the machine in MiB. These three count when the machine starts
+- `SPHYRNA_MEMORY=3072`: memory of the machine in MiB. `SPHYRNA_CPUS=2`: its processors. These four count when the machine starts
 
 A whole machine, from the image of a CD or of a disk. Its own boot loader starts, as on a real computer with UEFI, and says whether the machine is
 one for x86-64 or for arm64:

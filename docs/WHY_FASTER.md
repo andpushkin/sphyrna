@@ -59,7 +59,7 @@ makes for it ([how](STATUS.md#how-arm64-machines-work-on-x86-64)), and QEMU look
 
 ## What this does not say
 
-- **QEMU can do more.** It has more architectures, many more devices, and several processors when it translates. sphyrna has one there.
+- **QEMU can do more.** It has more architectures, and many more devices.
 - **The processor that QEMU plays matters.** As its `max` for arm64 (without pointer authentication), a system call takes 5,556 ns instead of 16,804, and 64 KiB are
   copied in 2,623 ns, which is **four times as fast as sphyrna**: that processor has instructions for copying. Most other rows stay as they are. Alpine's
   CD took the same time with a `neoverse-v1` as with a `cortex-a76`.

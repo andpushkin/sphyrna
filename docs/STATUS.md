@@ -202,10 +202,43 @@ Alpine's CD (3.25.1, `virt`), the same for x86-64 and for arm64, from power on t
 | BusyBox 300 times | 0.21 | 2.3 | 11× | 46.8 |
 | eight times `sha256sum` of 60 MB at once | 22.4 | 123.2 | 5.5× | 63.9 |
 
-That is sphyrna after 0.4.1: up to that version such a machine was interpreted, and 3 to 14 times slower than QEMU. A machine of sphyrna that is translated has
-one processor, and is faster with it than QEMU is with eight.
+That is sphyrna after 0.4.1: up to that version such a machine was interpreted, and 3 to 14 times slower than QEMU. All of sphyrna here is with one processor, and
+faster with it than QEMU is with eight.
 [WHY_FASTER.md](WHY_FASTER.md) says where the difference to QEMU comes from, with times for single kinds of work.
 Why the CDs start so much slower with eight processors of QEMU was not looked into. One run each says little about that.
+
+Several processors, in Ubuntu 26.04 with Python as its first program. Each job alone, and then eight of it at the same time, in seconds. One run each:
+
+- **Measured with:** the phone, Linux 7.3.10, sphyrna after 0.4.1, QEMU 10.2.1 (TCG, `thread=multi` for more than one). The phone has one fast processor, three that are a little
+  slower, and four slow ones. Which of them are used was left to Linux
+- **Again:** `tests/bench/jobs.py x86-64|arm64 CPUS [qemu]`
+
+| x86-64, eight at once | sphyrna, 1 processor | 4 | 8 | QEMU, 1 processor | 4 | 8 |
+|---|---|---|---|---|---|---|
+| a loop in Python | 3.45 | 1.13 | 1.04 | 21.2 | 7.50 | 4.91 |
+| `sha256sum` of 30 MB | 3.86 | 1.17 | 1.17 | 21.8 | 6.56 | 5.06 |
+| 60 processes, one after another | 0.97 | 0.40 | 0.47 | 6.71 | 2.61 | 2.14 |
+| 30 MB through two pipes | 0.35 | 0.13 | 0.17 | 2.81 | 1.17 | 0.87 |
+| the start of Python, twice | 1.60 | 0.54 | 0.58 | 7.43 | 2.16 | 1.72 |
+| **one alone:** a loop in Python | 0.41 | 0.46 | 0.53 | 1.93 | 9.35 | 3.46 |
+| 60 processes, one after another | 0.11 | 0.17 | 0.24 | 0.86 | 6.36 | 8.30 |
+| all of it, from start to off | 18.0 | 12.5 | 13.3 | 95.0 | 86.2 | 77.6 |
+
+| arm64, eight at once | sphyrna, 1 processor | 4 | QEMU, 1 processor | 4 |
+|---|---|---|---|---|
+| a loop in Python | 2.85 | 0.97 | 16.1 | 7.31 |
+| `sha256sum` of 30 MB | 0.32 | 0.17 | 6.56 | 3.47 |
+| 60 processes, one after another | 0.60 | 0.41 | 9.29 | 5.63 |
+| 30 MB through two pipes | 0.23 | 0.12 | 3.76 | 3.09 |
+| the start of Python, twice | 1.22 | 0.49 | 9.68 | 4.67 |
+| **one alone:** a loop in Python | 0.33 | 0.51 | 1.55 | 2.86 |
+| 60 processes, one after another | 0.07 | 0.15 | 1.14 | 15.9 |
+| all of it, from start to off | 10.5 | 8.9 | 67.0 | 102.7 |
+
+- With four processors eight jobs are done 1.5 to 3.3 times as fast as with one. The phone's four slow processors add nothing.
+- One job alone is slower with several processors: it does not always get the fastest one, and the order of memory accesses costs something.
+- QEMU's arm64 machine needs longer for all of it with four processors than with one, and sphyrna's does not.
+- [MULTICORE.md](MULTICORE.md) says how it is done.
 
 Then the same machine with nothing but a shell, so that no other program disturbs. One run each:
 
@@ -258,7 +291,7 @@ Alpine 3.25 for x86 (i386) with Linux 5.15 of Ubuntu 22.04, without KVM, on the 
 | 1000 programs, one after another | 1.95 s | 7.38 s (3.8×) | 22.8 s (11.7×) |
 | four times `gzip -9` at once | 7.63 s | 14.6 s (1.9×) | 4.18 s (0.5×) |
 
-QEMU is faster only where four programs run at once: without KVM, a machine of sphyrna has one processor.
+QEMU is faster only where four programs run at once. This was measured before machines of sphyrna without KVM could have more than one processor.
 
 The same programs with a 32-bit kernel too, that of Alpine (Linux 7.3), one processor each:
 
@@ -320,7 +353,7 @@ fast cores only. The boot is the middle one of five.
 
 - With one processor each, sphyrna builds 5.5 times as fast as QEMU's machine and 4.1 times as fast as QEMU for single programs. It needs 2.5 times as long as
   the cross compiler, which is another program and so only a hint at what translation costs.
-- A machine of sphyrna on x86-64 has only one processor. With eight, QEMU for single programs is 6 % faster than that, and QEMU's machine still slower.
+- An arm64 machine on x86-64 has only one processor. With eight, QEMU for single programs is 6 % faster than that, and QEMU's machine still slower.
 - All arm64 compilers made the same kernel, to the last bit (`ba9b321416a16349`). That of the cross compiler differs.
 - The clock is the average of the fastest processor in each second of the build. QEMU for single programs is the one that the
   computer's `binfmt_misc` has, here also 8.2.2.
@@ -329,7 +362,7 @@ fast cores only. The boot is the middle one of five.
 
 The opposite of the last table, and without KVM: `sphyrna boot` translates a whole x86-64 machine. In it GCC builds `kernel/sched/` of Linux for x86-64,
 five large files, and 7-Zip packs 12 MB of sources with one thread for each processor. Sources are on a disk, and what is built goes to memory.
-All is timed by the clock of the phone, on its fastest processor; QEMU with four processors has the four fastest.
+All is timed by the clock of the phone, on its fastest processor; a machine with four processors has the four fastest.
 
 - **Measured with:** the phone, Linux 7.3.10, QEMU 10.2.1 (TCG, `-cpu Haswell`); Linux 7.0 and GCC 15.2.0 of Ubuntu 26.04 in the machine and in the containers
 - **Again:** `tests/bench/kernel_build_host_arm64.sh`, or with the names of some cases. `PART=all` builds the whole kernel
@@ -337,6 +370,8 @@ All is timed by the clock of the phone, on its fastest processor; QEMU with four
 | case | what runs | processors | build | 7-Zip |
 |---|---|---|---|---|
 | `sphyrna` | a machine of sphyrna | 1 | 49.0, 48.4, 48.8 s | 17.7, 17.3, 17.5 s |
+| `sphyrna-smp` | the same | 4 | 28.4, 27.6 s | 9.3, 9.1 s |
+| | the same, with the four slow processors too, before the last change for several processors | 8 | 41.8 s | 9.3 s |
 | `qemu-system` | the same disk in a machine of QEMU | 1 | 177.9 s | 58.4 s |
 | `qemu-system-smp` | the same | 4 | 96.9 s | 35.8 s |
 | | the same, with the four slow processors too | 8 | 141.5 s | 34.4 s |
@@ -345,7 +380,11 @@ All is timed by the clock of the phone, on its fastest processor; QEMU with four
 | `native` | no emulator: the same container with its own compiler, for an arm64 kernel | 1 | 6.6, 6.5 s | 5.1, 5.0 s |
 | `native-smp` | the same | 8 | 4.1 s | 3.5 s |
 
-- With one processor each, sphyrna builds 3.6 times as fast as QEMU and packs 3.3 times as fast. It is also twice as fast as QEMU with four.
+- With one processor each, sphyrna builds 3.6 times as fast as QEMU and packs 3.3 times as fast. With four it builds 3.5 times as fast, and packs 3.9 times as fast.
+  On the day of the runs with four, one processor of sphyrna needed 50.6 and 49.7 s, and 17.7 and 18.8 s for 7-Zip.
+- Five files, one of them larger than the others, do not get more out of four processors: the cross compiler becomes 1.55 times as fast with eight, sphyrna 1.8 times with four.
+- `make prepare` before that, which is not in the table, starts thousands of small programs one after another. Before that change it took 149 s with one processor, 141 s with four, and 218 s with eight, as the slow ones get
+  their part of them. So `sphyrna docker` leaves those out.
 - 0.4.0 is as fast as 0.3.1, which the table is from: 49.8 and 49.3 s against 48.3 and 49.4 s, one after the other on the same day.
 - All compilers for x86-64 made the same objects, to the last bit (`14b6252f3c340157`).
 - It needs 7.5 times as long as the cross compiler. That is much more than in the small loops above, and than the 2.5 times of arm64 on x86-64.
@@ -418,6 +457,18 @@ The machine that `sphyrna docker` makes, the same disk in both, on cpu 7:
 | `docker exec box true` | 0.25–0.33 s | 1.2–1.3 s | 4× |
 | `docker run` of a Python loop | 4.7 s | 23.3 s | 5.0× |
 
+The same with more processors, which Linux chose among all of the phone's. The default there is four. One start each, or two:
+
+- **Measured with:** the phone, sphyrna after 0.4.1. The build is `docker build` with four jobs at the same time, each `sha256sum` of 60 MB and a loop of the shell
+- **Again:** `SPHYRNA_CPUS=4 sphyrna machine start` and so on. There is no script for this table
+
+| processors | 1 | 2 | 4 |
+|---|---|---|---|
+| start until Docker answers | 17.9 s | 16.3 s | 15.9, 15.7 s |
+| `docker run --rm alpine true`, first and later | 3.3, 2.0 s | 3.3, 1.8 s | 3.0, 1.6–2.0 s |
+| eight of them at once | 12.8 s | 9.2 s | 6.8–8.1 s |
+| a build with four jobs | 25.0 s | 16.8 s | 12.9, 12.6 s |
+
 An idle machine takes 1 to 2 % of one processor, and about 1 GB of memory after some use.
 
 ## Tests
@@ -443,8 +494,10 @@ An idle machine takes 1 to 2 % of one processor, and about 1 GB of memory after 
   levels, gates, paging, task switches, code for the 8086, and arithmetic. All of its 44,926 lines of results are as expected.
 - **32-bit programs**, `tests/x86/narrow.c`, with musl and with glibc: segments of a program's own with limits, far calls to 32- and 16-bit code, both forms of a
   signal's frame, threads. QEMU fails three of its checks: it does not look at limits, and gives other numbers for two faults.
+- **Several processors**, `tests/processors.c`: threads count in the same place with all kinds of atomic instructions, run code that another thread changes, and lose pages
+  that another thread takes away. As a program in all modes, and in machines for x86-64 and arm64 with four processors.
 - **Memory ordering**, `tests/litmus.c`: ten tests, 27 to 47 million rounds each, and no
-  outcome that x86 forbids. The same source built for arm64 shows 8 of the 10 forbidden outcomes on this
+  outcome that x86 forbids. In CI also in machines with four processors, for x86-64 and for arm64, where the accesses ask for their order. The same source built for arm64 shows 8 of the 10 forbidden outcomes on this
   phone, so the test can find them. It never shows LB and IRIW, so for these two the test says little.
 - **Signals, faults, self-modifying code**, `tests/x86/signals.c`: 20 checks, in all modes.
 - **AVX state**, `tests/x86/avx.c`: upper halves of registers across faults, signals, system calls and threads,
@@ -509,18 +562,18 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 
 ## Unit tests
 
-`cargo test --workspace` runs 192 tests on arm64 and x86-64 together. No computer runs all of them:
+`cargo test --workspace` runs 204 tests on arm64 and x86-64 together. No computer runs all of them:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
 | `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
-| `sphyrna-machine` | 63 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
+| `sphyrna-machine` | 70 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
 | `sphyrna-kvm` | 14 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
-| `sphyrna-x86` | 40 | the manual, FIPS 197, small programs | everywhere |
+| `sphyrna-x86` | 41 | the manual, FIPS 197, small programs | everywhere |
 | `sphyrna-jit` | 12 | a real x86-64 processor, the interpreter for arm64, kernels of a few instructions | arm64 |
 | `sphyrna-thunk`, `sphyrna-linux` | 6, 8 | the tables and structures of x86-64 | arm64 |
 | `sphyrna-a64` | 3 | an assembler, the definition of logical immediates | everywhere; the assembler on arm64 only |
-| `sphyrna-mem`, `sphyrna` | 6, 5 | | everywhere; one of `sphyrna` on arm64 |
+| `sphyrna-mem`, `sphyrna` | 9, 6 | | everywhere; one of `sphyrna` on arm64 |
 
 QEMU's user mode runs the tests for arm64 on x86-64, but not those of `sphyrna-jit`: they need `process_vm_readv`, which it does
 not have. Ubuntu for arm64 under `sphyrna boot` runs those as well.
@@ -648,7 +701,7 @@ In `full` mode, and for x86-64 machines with KVM:
 
 Arm64 machines:
 
-- One processor when translated, at most 63 GiB of memory, and no screen: a serial port only. `hybrid` and snapshots do not exist.
+- One processor when translated on x86-64, at most 63 GiB of memory, and no screen: a serial port only. `hybrid` and snapshots do not exist.
 - The first 2 MiB of the guest's memory are not told to it, and 512 GiB of a program's addresses from 0x5500_0000_0000 do not work as they should
   on x86-64: see above.
 - The processor is an ARMv8.0 with LSE, CRC32, AES, PMULL, SHA-1, SHA-256, PAN and LDAPR. No SVE, half precision, or pointer authentication.
