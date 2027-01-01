@@ -121,6 +121,8 @@ QEMU's guest lost 129 s of that in a timeout of `udevadm settle`, so its login s
 Ubuntu Server's live CD (26.04.1) gets to the first screen of its installer in 227 s by sphyrna; QEMU was not tried.
 Ubuntu's small CD (`resolute-mini-iso-amd64.iso`) shows its menu of versions, which it gets from the network, after 19 s. Alpine's CD for arm64
 (3.25.1) gets to its login in 130 s interpreted (`--interp`), since this phone has no KVM. `tests/machine/image.py` does both.
+In CI, on a runner for x86-64 with KVM, the small CD gets to its menu in 10 s, has Ubuntu Server 22.04.5 (2 GB) from the network after 25 s, and its
+installer after 62 s. That installer was not reached on the phone, where the 3.8 GB that it was allowed were not enough for both copies of the CD.
 
 Then the same machine with nothing but a shell, so that no other program disturbs. One run each:
 
