@@ -130,10 +130,7 @@ pub(crate) fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> { with(c, i
 pub(crate) fn with(c: &mut Cpu, i: &Instruction, m: Mnemonic) -> Result<(), Trap> {
     use Mnemonic::*;
     let to_mem = i.op_count() > 0 && i.op0_kind() == OpKind::Memory;
-    // MMX registers are not implemented.
-    for n in 0..i.op_count() {
-        if i.op_kind(n) == OpKind::Register && i.op_register(n).is_mm() { return Err(Trap::Unsupported) }
-    }
+    if crate::mmx::is_mmx(i) || matches!(m, Cvtpi2ps | Cvtpi2pd | Maskmovdqu) { return crate::mmx::step(c, i) }
     if let Some(r) = crate::simd::special(c, i, m) { return r }
     const LOW32: u128 = 0xffff_ffff;
     const LOW64: u128 = u64::MAX as u128;

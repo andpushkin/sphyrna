@@ -88,7 +88,7 @@ fn run(ram: &Ram, f: &File, sectors: u64, keep: bool, mut j: Job) -> Done {
         }
         FLUSH => !keep || f.sync_data().is_ok(),
         DISCARD | ZERO => j.data.iter().all(|&(at, len)| (0..len as u64 / 16).all(|k| {
-            let (from, n) = (ram.read::<u64>(at + 16 * k), ram.read::<u32>(at + 16 * k + 8) as u64);
+            let (from, n) = (ram.read_long(at + 16 * k), ram.read::<u32>(at + 16 * k + 8) as u64);
             from.checked_add(n).is_some_and(|e| e <= sectors) && {
                 // SAFETY: a plain system call. It leaves a hole, which reads as zeros.
                 let r = unsafe { libc::fallocate(f.as_raw_fd(), libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, from as i64 * 512, n as i64 * 512) };
@@ -124,7 +124,7 @@ impl Device for Block {
             last.1 -= 1;
             let status = last.0 + last.1 as u64;
             if last.1 == 0 { r.output.pop(); }
-            let (kind, sector) = (ram.read::<u32>(head), ram.read::<u64>(head + 8));
+            let (kind, sector) = (ram.read::<u32>(head), ram.read_long(head + 8));
             if kind == NAME {
                 for (k, b) in b"sphyrna".iter().chain([&0; 16]).take(20).enumerate() { if let Some(d) = r.output.first() { ram.write(d.0 + k as u64, *b) } }
                 ram.write(status, 0u8);
@@ -158,17 +158,18 @@ mod tests {
         }
         /// The result, and how many bytes were written.
         fn ask(&mut self, kind: u32, sector: u64, data: &[Piece]) -> (u8, u32) {
-            self.ram.write(0x5000, kind);
-            self.ram.write(0x5008, sector);
-            self.ram.write(0x5010, 0xffu8);
-            let (mut input, mut output) = (vec![(0x5000, 16)], vec![]);
+            // A 32-bit kernel has the sector at a multiple of 4.
+            self.ram.write(0x5004, kind);
+            for k in 0..2 { self.ram.write(0x500c + 4 * k, (sector >> (32 * k)) as u32) }
+            self.ram.write(0x5014, 0xffu8);
+            let (mut input, mut output) = (vec![(0x5004, 16)], vec![]);
             if matches!(kind, READ | NAME) { output.extend(data) } else { input.extend(data) }
-            output.push((0x5010, 1));
+            output.push((0x5014, 1));
             self.driver.ask(&self.ram, &input, &output);
             let t = Instant::now();
             loop {
                 self.block.work(&mut self.queue, &self.ram);
-                if let Some((_, n)) = self.driver.taken(&self.ram) { return (self.ram.read(0x5010), n) }
+                if let Some((_, n)) = self.driver.taken(&self.ram) { return (self.ram.read(0x5014), n) }
                 assert!(t.elapsed() < Duration::from_secs(30), "no answer");
                 self.kick.sleep(Duration::from_millis(100))
             }

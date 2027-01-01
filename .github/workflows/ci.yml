@@ -136,6 +136,11 @@ jobs:
         run: tests/machine/image.py alpine
         env:
           SPHYRNA: sphyrna
+      - name: Boot a 32-bit system
+        if: matrix.guest == 'x86-64'
+        run: tests/machine/image.py i386
+        env:
+          SPHYRNA: sphyrna
       - name: Boot a CD with its own boot loader
         run: tests/machine/image.py ${{ matrix.guest }}
         env:

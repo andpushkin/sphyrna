@@ -14,15 +14,19 @@
 //!
 //! `--tiny` is the same, but what is tested is in segments of 16-bit code, which the program makes with `modify_ldt`.
 //!
+//! `--mmx` takes instructions with MMX registers, and those only.
+//!
 //! The first engine is the reference. Flags that x86 leaves undefined are ignored.
 use iced_x86::*;
 use std::collections::BTreeMap;
 use std::process::{Command, exit};
 
 /// General registers, flags, XMM registers, a buffer for memory operands, upper halves of the YMM registers.
-const CASE: usize = 128 + 16 + 256 + 16 + 256 + 256;
+const CASE: usize = 128 + 16 + 256 + 16 + 256 + 256 + 64;
 const BUF: i64 = 416;
 const HIGH: i64 = BUF + 256;
+/// The MMX registers, if they are tested.
+const MM: i64 = HIGH + 256;
 const CODE_AT: u64 = 0x1000_0000;
 const DATA_AT: u64 = 0x2000_0000;
 /// The 16-bit code, in segments of this size.
@@ -32,6 +36,12 @@ const TINY_SIZE: usize = 0x1_0000;
 /// Whether the program is one of 32 bits.
 static NARROW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 fn narrow() -> bool { *NARROW.get().unwrap() }
+static MMX: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn mmx() -> bool { *MMX.get().unwrap() }
+fn is_mmx(c: Code) -> bool {
+    let o = c.op_code();
+    c.mnemonic() == Mnemonic::Emms || (0..o.op_count()).any(|k| matches!(o.op_kind(k), OpCodeOperandKind::mm_reg | OpCodeOperandKind::mm_rm | OpCodeOperandKind::mm_or_mem))
+}
 /// Whether what is tested is 16-bit code.
 static TINY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 fn tiny() -> bool { *TINY.get().unwrap() }
@@ -82,10 +92,10 @@ fn codes(level: u32, new: bool) -> Vec<Code> {
     Code::values().filter(|c| {
         let o = c.op_code();
         if !o.is_instruction() || !(if narrow() { o.mode32() } else { o.mode64() }) || !matches!(c.encoding(), EncodingKind::Legacy | EncodingKind::VEX) || o.must_be_cpl0() { return false }
-        if c.op_code().is_fpu_like() { return false }
+        if c.op_code().is_fpu_like() || mmx() != is_mmx(*c) { return false }
         let needs = c.cpuid_features().iter().map(|f| match f {
             CpuidFeature::INTEL8086 | CpuidFeature::INTEL186 | CpuidFeature::INTEL386 | CpuidFeature::INTEL486 | CpuidFeature::X64
-            | CpuidFeature::CMOV | CpuidFeature::SSE | CpuidFeature::SSE2 | CpuidFeature::CX8 => 1,
+            | CpuidFeature::CMOV | CpuidFeature::SSE | CpuidFeature::SSE2 | CpuidFeature::CX8 | CpuidFeature::MMX => 1,
             CpuidFeature::SSE3 | CpuidFeature::SSSE3 | CpuidFeature::SSE4_1 | CpuidFeature::SSE4_2 | CpuidFeature::POPCNT
             | CpuidFeature::AES | CpuidFeature::PCLMULQDQ => 2,
             CpuidFeature::AVX | CpuidFeature::AVX2 | CpuidFeature::BMI1 | CpuidFeature::BMI2 | CpuidFeature::FMA | CpuidFeature::F16C
@@ -95,7 +105,7 @@ fn codes(level: u32, new: bool) -> Vec<Code> {
         let old = needs <= level && (!new || needs > 1);
         let skip = matches!(c.mnemonic(), Sti | Cli | Leave | Enter | Pushf | Popf | Popfq | Pushfq | Rdtsc | Cpuid | Hlt | Syscall | Ret | Retf | Iretq | Iret | Iretd
             | Int | Int1 | Int3 | Into | Ud0 | Ud1 | Ud2 | Wait | Xlatb | Sysenter | Sysexit | Std | Maskmovdqu | Rcpps | Rcpss | Rsqrtps
-            | Rsqrtss | Movdq2q | Movq2dq | Fxsave | Fxsave64 | Fxrstor | Fxrstor64 | Ldmxcsr | Stmxcsr | Clflush | Mov | Reservednop
+            | Rsqrtss | Fxsave | Fxsave64 | Fxrstor | Fxrstor64 | Ldmxcsr | Stmxcsr | Clflush | Mov | Reservednop
             | Vldmxcsr | Vstmxcsr | Vmaskmovdqu | Vrcpps | Vrcpss
             // QEMU 10.2 takes their lengths from 32 bits instead of 64.
             | Pcmpestri64 | Pcmpestrm64 | Vpcmpestri64 | Vpcmpestrm64
@@ -177,6 +187,8 @@ fn random(r: &mut Rng, code: Code) -> Option<Instruction> {
             r16_or_mem => (Some(Register::AX), true),
             r32_or_mem => (Some(Register::EAX), true),
             r64_or_mem => (Some(Register::RAX), true),
+            mm_reg | mm_rm => (Some(Register::MM0), false),
+            mm_or_mem => (Some(Register::MM0), true),
             xmm_reg | xmm_rm | xmm_vvvv | xmm_is4 => (Some(Register::XMM0), false),
             xmm_or_mem => (Some(Register::XMM0), true),
             OpCodeOperandKind::mem | mem_offs => (None, true),
@@ -207,7 +219,7 @@ fn random(r: &mut Rng, code: Code) -> Option<Instruction> {
             }
         } else if let Some(b) = reg {
             i.set_op_kind(k, OpKind::Register);
-            i.set_op_register(k, if matches!(b, Register::XMM0 | Register::YMM0) { b + r.below(vectors()) as u32 } else { gpr(r, b) });
+            i.set_op_register(k, if b == Register::MM0 { b + r.below(8) as u32 } else if matches!(b, Register::XMM0 | Register::YMM0) { b + r.below(vectors()) as u32 } else { gpr(r, b) });
         } else {
             let v = r.int();
             match kind {
@@ -387,6 +399,7 @@ fn build(cases: &[Case], r: &mut Rng, high: bool) -> (Vec<u8>, Vec<u8>) {
         for _ in 0..16 { data.extend(r.vector().to_le_bytes()) }
         data.extend([0; 16]);
         for _ in 0..32 { data.extend(r.vector().to_le_bytes()) }
+        for _ in 0..4 { data.extend(r.vector().to_le_bytes()) }
 
         if !narrow() { list.push(Instruction::with2(Code::Mov_r32_imm32, Register::R14D, base as u32).unwrap()) }
         list.push(Instruction::with2(lea, sp, at(128)).unwrap());
@@ -396,6 +409,7 @@ fn build(cases: &[Case], r: &mut Rng, high: bool) -> (Vec<u8>, Vec<u8>) {
             let y = Register::YMM0 + x;
             list.push(Instruction::with4(Code::VEX_Vinsertf128_ymm_ymm_xmmm128_imm8, y, y, at(HIGH + 16 * x as i64), 1).unwrap())
         } }
+        if mmx() { for x in 0..8 { list.push(Instruction::with2(Code::Movq_mm_mmm64, Register::MM0 + x, at(MM + 8 * x as i64)).unwrap()) } }
         for g in 0..count { if g != 14 { list.push(Instruction::with2(load, regs + g, at(8 * g as i64)).unwrap()) } }
         let inner = c.code.iter().map(|i| {
             let mut i = *i;
@@ -409,6 +423,7 @@ fn build(cases: &[Case], r: &mut Rng, high: bool) -> (Vec<u8>, Vec<u8>) {
         for g in 0..count { list.push(Instruction::with2(store, at(8 * g as i64), regs + g).unwrap()) }
         list.push(Instruction::with2(lea, sp, at(128 + word)).unwrap());
         list.push(Instruction::with(push));
+        if mmx() { for x in 0..8 { list.push(Instruction::with2(Code::Movq_mmm64_mm, at(MM + 8 * x as i64), Register::MM0 + x).unwrap()) } }
         for x in 0..vectors() as u32 { list.push(Instruction::with2(Code::Movups_xmmm128_xmm, at(144 + 16 * x as i64), Register::XMM0 + x).unwrap()) }
         if high { for x in 0..vectors() as u32 { list.push(Instruction::with3(Code::VEX_Vextractf128_xmmm128_ymm_imm8, at(HIGH + 16 * x as i64), Register::YMM0 + x, 1).unwrap()) } }
     }
@@ -487,7 +502,7 @@ fn build(cases: &[Case], r: &mut Rng, high: bool) -> (Vec<u8>, Vec<u8>) {
 
 fn main() {
     let (mut list, mut any_nan, mut x87, mut small, mut smaller) = (false, false, false, false, false);
-    let (mut level, mut new) = (3, false);
+    let (mut level, mut new, mut only_mmx) = (3, false, false);
     let (mut seed, mut count, mut len, mut only, mut engines, mut keep) = (1, 2000, 1, None, vec![], None);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -497,6 +512,7 @@ fn main() {
             "--level" => level = v().parse().unwrap(),
             "--new" => new = true,
             "--x87" => x87 = true,
+            "--mmx" => only_mmx = true,
             "--list" => list = true,
             "--narrow" => small = true,
             "--tiny" => (small, smaller) = (true, true),
@@ -510,6 +526,7 @@ fn main() {
     }
     NARROW.set(small).unwrap();
     TINY.set(smaller).unwrap();
+    MMX.set(only_mmx).unwrap();
     let mut all: BTreeMap<Mnemonic, Vec<Code>> = BTreeMap::new();
     for c in codes(level, new) { all.entry(c.mnemonic()).or_default().push(c) }
     // Drop what `random` cannot build.

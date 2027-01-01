@@ -21,14 +21,15 @@ const ABSENT: u64 = 2;
 const FAULT: u64 = 3;
 /// `Cpu::jit`: what `HERE` was.
 const PLACE: usize = 7;
-/// Part of a place in physical memory if the code there is run as 32-bit code.
-const NARROW: u64 = 1 << 63;
+/// Part of a place in physical memory, or of an address in the kernel, if the code there is run as 32-bit code. No address has only this bit
+/// of the upper ones.
+const NARROW: u64 = 1 << 62;
 
 /// Translated code of a machine.
 ///
 /// Code of programs is found by its place in physical memory and works at any virtual address, so that
 /// processes share the translations of a library. Code of the kernel is found by virtual address and
-/// contains it. Code for 32 bits is always that of a program, and has a mark in the place. That holds as long as the kernel's pages stay where they are, which `check_kernel` finds out.
+/// contains it. Code for 32 bits has a mark in both. That holds as long as the kernel's pages stay where they are, which `check_kernel` finds out.
 struct Cache {
     code: Memory,
     /// By physical address, and the page after it if the first instruction goes on there.
@@ -94,13 +95,14 @@ impl Cache {
     fn find(&mut self, c: &mut Cpu, d: &mut Decoded) -> Result<(u64, bool), Fault> {
         let rip = c.rip;
         let user = c.machine().cpl == 3;
-        if !user { if let Some(at) = self.kernel.get(&rip) { return Ok((self.code.addr(*at), true)) } }
+        let mark = if c.bits != 64 { NARROW } else { 0 };
+        if !user { if let Some(at) = self.kernel.get(&(rip | mark)) { return Ok((self.code.addr(*at), true)) } }
         let real = d.place(c)?;
-        let place = real | if c.bits != 64 { NARROW } else { 0 };
+        let place = real | mark;
         if user { if let Some(at) = self.shared.get(&(place, 0)) { return Ok((self.code.addr(*at), true)) } }
         let i = decode(c, real)?;
         let last = rip + i.len() as u64 - 1;
-        let key = if !user { Key::Kernel(rip) } else if last >> 12 == rip >> 12 { Key::Shared(place, 0) } else {
+        let key = if !user { Key::Kernel(rip | mark) } else if last >> 12 == rip >> 12 { Key::Shared(place, 0) } else {
             let next = c.machine().fetch(last)? & !4095;
             if let Some(at) = self.shared.get(&(place, next)) { return Ok((self.code.addr(*at), false)) }
             Key::Shared(place, next)
@@ -121,7 +123,7 @@ impl Cache {
         }
         match key { Key::Shared(p, n) => self.shared.insert((p, n), at), Key::Kernel(a) => self.kernel.insert(a, at) };
         for (site, cond, to) in std::mem::take(&mut b.exits) {
-            let known = if user { self.shared.get(&(place & !4095 | to & 4095, 0)) } else { self.kernel.get(&to) };
+            let known = if user { self.shared.get(&(place & !4095 | to & 4095, 0)) } else { self.kernel.get(&(to | mark)) };
             if let Some(t) = known { let t = self.code.addr(*t); self.code.link(self.code.addr(at + site), cond.map_or(0, |c| self.code.addr(at + c)), t) }
         }
         self.by_place.insert(at, (b, key));
@@ -352,6 +354,7 @@ pub fn run(c: &mut Cpu, pending: &AtomicU64, interpret: bool) -> End {
     c.jit[SHADOW] = returns.top();
     c.jit[STEP] = step as *const () as u64;
     let enter = k.code.enter();
+    let mut size = 64;
     let (mut n, start) = (0u64, std::time::Instant::now());
     loop {
         if (pending.swap(0, Acquire) != 0) | c.machine().touched.take() {
@@ -378,8 +381,14 @@ pub fn run(c: &mut Cpu, pending: &AtomicU64, interpret: bool) -> End {
         n += 1;
         if trace && n & 0xf_ffff == 0 { eprintln!("sphyrna: {n} rounds in {:?}, at {:#x}, {}", start.elapsed(), c.rip, k.stats()) }
         let mut r = Ok(());
-        // A kernel has too little 32-bit code to translate it.
-        if c.jit[WHY] == 1 || c.bits != 64 && (!c.flat || c.bits == 16 || c.machine().cpl != 3) {
+        // The shortcuts to a kernel's code do not say what size it has. It changes hardly ever.
+        if c.machine().cpl != 3 && c.bits != size {
+            size = c.bits;
+            c.jit[WHY] = 0;
+            c.machine().forget_code();
+            continue;
+        }
+        if c.jit[WHY] == 1 || c.bits != 64 && (!c.flat || c.bits == 16) {
             c.jit[WHY] = 0;
             r = d.place(c).and_then(|p| d.at(c, p)).and_then(|i| sys::step(c, &i));
         } else {

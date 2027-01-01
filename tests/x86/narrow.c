@@ -96,6 +96,14 @@ int main(void) {
     CHECK("into", CAUSES(SIGSEGV, __asm__ volatile("mov $0x7f, %%al; inc %%al; into" ::: "eax", "cc")));
     CHECK("an interrupt that is not there", CAUSES(SIGSEGV, __asm__ volatile("int $0x21")) && seen_trap == 13);
 
+    unsigned long long mm[3] = { 0x1122334455667788, 0x80ff7f0001808000, 0 };
+    unsigned char part[8] = "........";
+    di = (uintptr_t)part;
+    __asm__ volatile("movq %1, %%mm1; movq %2, %%mm2; maskmovq %%mm2, %%mm1; paddw %%mm1, %%mm1; movq %%mm1, %3; emms"
+        : "+D"(di), "+m"(mm[0]), "+m"(mm[1]), "=m"(mm[2]) :: "memory", "st", "st(1)", "st(2)", "st(3)", "st(4)", "st(5)", "st(6)", "st(7)");
+    // The mask has the highest bits of bytes 1, 2, 6 and 7.
+    CHECK("MMX", !memcmp(part, (char[]){ '.', 0x77, 0x66, '.', '.', '.', 0x22, 0x11 }, 8) && mm[2] == 0x22446688aaccef10);
+
     struct sigaction o = { .sa_handler = (void (*)(int))old_form };
     sigaction(SIGUSR1, &o, 0);
     unsigned ax = SYS_kill, eflags;

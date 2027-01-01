@@ -117,7 +117,9 @@ fn emulated(kernel: Option<&File>, o: Options, devices: impl FnOnce(&Arc<Ram>, &
 
     let mut s = Sys::new(ram, Box::new(m), start.cr3);
     s.gdt = Table { base: start.gdt, limit: start.gdt_limit };
-    let mut c = Cpu { rip: start.rip, iflag: 0, sys: Some(Box::new(s)), ..Cpu::kernel(0x10, 0x18, 64) };
+    // Protection, but no paging.
+    if start.bits == 32 { (s.cr0, s.cr4, s.efer) = (0x33, 0, 0) }
+    let mut c = Cpu { rip: start.rip, iflag: 0, sys: Some(Box::new(s)), ..Cpu::kernel(0x10, 0x18, start.bits) };
     c.gpr[6] = start.rsi;
     let (c, pending) = sphyrna_x86::sys::run::flag(Box::leak(Box::new(c)));
     kick.attach(pending);

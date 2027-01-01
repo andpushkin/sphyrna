@@ -71,6 +71,8 @@ impl Ram {
         let n = std::mem::size_of::<T>() as u64;
         match self.host(at, n) { Some(p) if at % n == 0 => T::get(p), _ => !T::default() }
     }
+    /// A number of 64 bits at a multiple of 4, which is enough for 32-bit programs.
+    pub fn read_long(&self, at: u64) -> u64 { self.read::<u32>(at) as u64 | (self.read::<u32>(at.wrapping_add(4)) as u64) << 32 }
     pub fn write<T: Plain>(&self, at: u64, v: T) {
         let n = std::mem::size_of::<T>() as u64;
         if let Some(p) = self.host(at, n) { if at % n == 0 { v.put(p); self.wrote(at, n) } }

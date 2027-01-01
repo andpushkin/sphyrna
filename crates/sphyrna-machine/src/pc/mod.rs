@@ -73,7 +73,7 @@ impl Machine {
         self.describe();
         let (f, b) = uefi::Firmware::new(self.ram.clone(), std::mem::take(&mut self.disks), uefi::Platform::Pc { acpi: boot::ACPI }, more, (!serial).then_some((front, lines)))?;
         self.firmware = Some(Box::new(f));
-        Ok(boot::Start { rip: b.rip, rsi: 0, cr3: b.cr3, gdt: b.gdt, gdt_limit: 0x1f })
+        Ok(boot::Start { bits: 64, rip: b.rip, rsi: 0, cr3: b.cr3, gdt: b.gdt, gdt_limit: 0x1f })
     }
 
     fn raise(&mut self, pin: usize) { match &mut self.other { None => self.board.raise(pin, &mut self.local), Some(f) => f(pin as u32) } }

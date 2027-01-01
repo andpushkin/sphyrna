@@ -146,7 +146,7 @@ impl Processor {
         if ioctl(fd, SET_MSRS, m.as_ptr() as u64)? != 2 { return Err(Error::other("the kind of memory and the processor's features cannot be set")) }
         Ok(Processor { file, shared: p as *mut u8 })
     }
-    /// Begin as the 64-bit boot protocol wants it.
+    /// Begin as the boot protocol wants it.
     fn start(&self, s: &Start) -> Result<()> {
         let fd = self.file.as_raw_fd();
         let mut r = Sregs::default();
@@ -157,6 +157,10 @@ impl Processor {
         r.gdt = Table { base: s.gdt, limit: s.gdt_limit as u16, ..Table::default() };
         // Protection and paging, 64-bit page tables, long mode.
         (r.cr0, r.cr3, r.cr4, r.efer) = (0x8000_0033, s.cr3, 1 << 5, 1 << 8 | 1 << 10);
+        if s.bits == 32 {
+            (r.cs.db, r.cs.l) = (1, 0);
+            (r.cr0, r.cr4, r.efer) = (0x33, 0, 0);
+        }
         ioctl(fd, SET_SREGS, &r as *const _ as u64)?;
         let r = Regs { rip: s.rip, rsi: s.rsi, rflags: 2, ..Regs::default() };
         ioctl(fd, SET_REGS, &r as *const _ as u64).map(|_| ())
@@ -290,7 +294,7 @@ mod tests {
         for k in 0..2048 { ram.write(0x3000 + 8 * k, k << 21 | 0x83) }
         // Segments: 64-bit code and data.
         for (k, v) in [0u64, 0, 0x00af_9b00_0000_ffff, 0x00cf_9300_0000_ffff].into_iter().enumerate() { ram.write(0x8000 + 8 * k as u64, v) }
-        let end = vm.run(m, Start { rip: 0x10_0000, rsi: 0, cr3: 0x1000, gdt: 0x8000, gdt_limit: 31 }).unwrap();
+        let end = vm.run(m, Start { bits: 64, rip: 0x10_0000, rsi: 0, cr3: 0x1000, gdt: 0x8000, gdt_limit: 31 }).unwrap();
         assert_eq!(end, End::Off);
         let said = |k: u64| ram.read::<u32>(0x2_0000 + 4 * k);
         assert_eq!((said(0) >> 16, said(1) >> 31), (2, 1));

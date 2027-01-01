@@ -3,6 +3,7 @@
 //! instructions it has no template for. `sys` adds what only a whole machine needs.
 mod f80;
 mod interp;
+pub mod mmx;
 mod numbers;
 pub mod segments;
 mod simd;

@@ -1,11 +1,12 @@
 //! Puts a Linux kernel into memory as a boot loader would, and says how the processor must start:
-//! Documentation/arch/x86/boot.rst, the 64-bit protocol.
+//! Documentation/arch/x86/boot.rst, the 64-bit protocol, and the 32-bit one for kernels that have no other.
 use sphyrna_mem::Ram;
 use std::fs::File;
 use std::io::{Error, Read, Result};
 
-/// How the processor begins. Paging maps the first 4 GiB as they are.
-pub struct Start { pub rip: u64, pub rsi: u64, pub cr3: u64, pub gdt: u64, pub gdt_limit: u32 }
+/// How the processor begins. In 64-bit code paging maps the first 4 GiB as they are; in 32-bit code there is no paging, and `cr3` is 0.
+/// The selectors are 0x10 for code and 0x18 for data.
+pub struct Start { pub bits: u8, pub rip: u64, pub rsi: u64, pub cr3: u64, pub gdt: u64, pub gdt_limit: u32 }
 
 const GDT: u64 = 0x6000;
 const PARAMS: u64 = 0x7000;
@@ -21,8 +22,9 @@ pub fn linux(ram: &Ram, kernel: &File, initrd: Option<&File>, command: &str) -> 
     (&mut &*kernel).read_exact(&mut head)?;
     let half = |at: usize| u16::from_le_bytes([head[at], head[at + 1]]);
     let word = |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap());
-    if &head[0x202..0x206] != b"HdrS" || half(0x206) < 0x20c { return Err(bad("this is not a Linux kernel for x86 (bzImage) that is new enough")) }
-    if half(0x236) & 1 == 0 { return Err(bad("this kernel has no 64-bit entry")) }
+    // Since 2.6.31 it says how much memory it needs.
+    if &head[0x202..0x206] != b"HdrS" || half(0x206) < 0x20a { return Err(bad("this is not a Linux kernel for x86 (bzImage) that is new enough")) }
+    let wide = half(0x206) >= 0x20c && half(0x236) & 1 != 0;
     if command.len() >= word(0x238) as usize { return Err(bad("the kernel's command line is too long")) }
     let setup = (if head[0x1f1] == 0 { 4 } else { head[0x1f1] as u64 } + 1) * 512;
     let size = kernel.metadata()?.len() - setup;
@@ -47,7 +49,7 @@ pub fn linux(ram: &Ram, kernel: &File, initrd: Option<&File>, command: &str) -> 
     ram.write(PARAMS + 0x250, SEED);
     if let Some(f) = initrd {
         let size = f.metadata()?.len();
-        let at = ram.low().checked_sub(size).map(|a| a & !0xfff).filter(|a| *a > end).ok_or_else(|| bad("not enough memory for the initrd"))?;
+        let at = ram.low().min(word(0x22c) as u64 + 1).checked_sub(size).map(|a| a & !0xfff).filter(|a| *a > end).ok_or_else(|| bad("not enough memory for the initrd"))?;
         load(ram, f, 0, at, size)?;
         ram.write(PARAMS + 0x218, at as u32);
         ram.write(PARAMS + 0x21c, size as u32);
@@ -60,13 +62,14 @@ pub fn linux(ram: &Ram, kernel: &File, initrd: Option<&File>, command: &str) -> 
         let e = PARAMS + 0x2d0 + 20 * k as u64;
         for (o, v) in [at as u32, (at >> 32) as u32, len as u32, (len as u64 >> 32) as u32, kind].into_iter().enumerate() { ram.write(e + 4 * o as u64, v) }
     }
-    for (k, d) in [0u64, 0, 0x00af_9b00_0000_ffff, 0x00cf_9300_0000_ffff].into_iter().enumerate() { ram.write(GDT + 8 * k as u64, d) }
+    for (k, d) in [0u64, 0, if wide { 0x00af_9b00_0000_ffff } else { 0x00cf_9b00_0000_ffff }, 0x00cf_9300_0000_ffff].into_iter().enumerate() { ram.write(GDT + 8 * k as u64, d) }
+    if !wide { return Ok(Start { bits: 32, rip: at, rsi: PARAMS, cr3: 0, gdt: GDT, gdt_limit: 0x1f }) }
     ram.write(TABLES, TABLES + 0x1003);
     for g in 0..4 {
         ram.write(TABLES + 0x1000 + 8 * g, TABLES + 0x2003 + 0x1000 * g);
         for k in 0..512 { ram.write(TABLES + 0x2000 + 0x1000 * g + 8 * k, g << 30 | k << 21 | 0x83) }
     }
-    Ok(Start { rip: at + 0x200, rsi: PARAMS, cr3: TABLES, gdt: GDT, gdt_limit: 0x1f })
+    Ok(Start { bits: 64, rip: at + 0x200, rsi: PARAMS, cr3: TABLES, gdt: GDT, gdt_limit: 0x1f })
 }
 
 fn load(ram: &Ram, f: &File, mut from: u64, mut to: u64, mut size: u64) -> Result<()> {

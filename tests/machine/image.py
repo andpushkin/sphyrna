@@ -4,6 +4,7 @@
    image.py x86-64  Ubuntu's small installer CD: its menu of versions, which it gets from the network
    image.py alpine  Alpine's CD for x86-64: a login, and the network
    image.py arm64   the same for arm64
+   image.py i386    the same for 32-bit x86. Its boot loader needs a BIOS or a 32-bit UEFI, so its kernel is started without it
 
    SPHYRNA    the program to test, by default target/release/sphyrna
    OPTIONS    more options for it
@@ -41,6 +42,8 @@ GUESTS = {
                ["--memory", "5120" if INSTALLER else "1536"], UBUNTU + CHOSEN * INSTALLER, False),
     "alpine": ("https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64", "alpine-virt-3.25.1-x86_64.iso", "alpine-virt-3.25.1-x86_64.iso.sha256",
                [], ALPINE, True),
+    "i386": ("https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86", "alpine-virt-3.25.1-x86.iso", "alpine-virt-3.25.1-x86.iso.sha256",
+             [], ALPINE[1:], True),
     "arm64": ("https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64", "alpine-virt-3.25.1-aarch64.iso", "alpine-virt-3.25.1-aarch64.iso.sha256",
               [], ALPINE, True),
 }
@@ -57,6 +60,27 @@ def fetch(base, name, sums):
     os.rename(to + ".part", to)
     return to
 
+def from_cd(image, path):
+    """Copies a file of a CD (ISO 9660) to a file next to the image."""
+    with open(image, "rb") as f:
+        def read(record):
+            f.seek(2048 * struct.unpack_from("<I", record, 2)[0])
+            return f.read(struct.unpack_from("<I", record, 10)[0])
+        f.seek(0x8000 + 156)
+        here = f.read(34)
+        for part in path.upper().split("/"):
+            # Records never cross the end of a block. Names may have been made shorter, without what is not allowed in them.
+            d, at, found = read(here), 0, None
+            while at < len(d):
+                if d[at] == 0: at = (at // 2048 + 1) * 2048; continue
+                name = d[at + 33:at + 33 + d[at + 32]].decode("latin-1").split(";")[0].rstrip(".")
+                if name == re.sub(r"[^A-Z0-9_.]", "_", part): found = d[at:at + d[at]]
+                at += d[at]
+            here = found or sys.exit(f"{image} has no {path}")
+        to = f"{image}.{path.split('/')[-1]}"
+        with open(to, "wb") as o: o.write(read(here))
+    return to
+
 def plain(t):
     """The text without colors. A move to the beginning of a line is a new line."""
     t = re.sub(r"\x1b\[\d*(;1)?H", "\n", t)
@@ -66,7 +90,11 @@ def main():
     guest = sys.argv[1] if sys.argv[1:] else "x86-64"
     *source, options, steps, ends = GUESTS[guest]
     image = fetch(*source)
-    command = [SPHYRNA, "boot", image, "--net", *options, *os.environ.get("OPTIONS", "").split()]
+    what = [image]
+    if guest == "i386":
+        what = ["--kernel", from_cd(image, "boot/vmlinuz-virt"), "--initrd", from_cd(image, "boot/initramfs-virt"), "--disk", image + ",ro",
+                "--append", "modules=loop,squashfs,sd-mod,usb-storage console=ttyS0 quiet"]
+    command = [SPHYRNA, "boot", *what, "--net", *options, *os.environ.get("OPTIONS", "").split()]
     start = time.monotonic()
     pid, fd = pty.fork()
     if pid == 0:

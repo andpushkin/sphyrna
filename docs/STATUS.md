@@ -361,6 +361,7 @@ An idle machine takes 1 to 2 % of one processor, and about 1 GB of memory after 
   wrong: `aam` with a number above 127, and the `rcl` and `rcr` above.
 - **16-bit instruction sequences**, `sphyrna-fuzz --tiny`: 707 kinds in segments that the program makes for them. Here `movbe` and `crc32` are left
   out as well: QEMU takes their size from the prefix alone.
+- **MMX**, `sphyrna-fuzz --mmx`: 87 kinds, in 32- and 64-bit programs, all like QEMU.
 - **The processor before 64 bits**, `tests/test386.sh`: a test suite for the 80386 that starts in real mode, like a BIOS, and goes through segments, privilege
   levels, gates, paging, task switches, code for the 8086, and arithmetic. All of its 44,926 lines of results are as expected.
 - **32-bit programs**, `tests/x86/narrow.c`, with musl and with glibc: segments of a program's own with limits, far calls to 32- and 16-bit code, both forms of a
@@ -399,7 +400,8 @@ x86-64, and for arm64 machines on x86-64, before anything is released, next to `
 computers and the packages in four distributions.
 
 `tests/machine/image.py` boots images as they are, through a terminal: Ubuntu's small CD for x86-64 up to its menu, and on x86-64 computers also the
-whole CD that this gets and starts, and Alpine's CDs for both up to a page from the network.
+whole CD that this gets and starts, and Alpine's CDs for both up to a page from the network. Alpine's CD for 32-bit x86 (Linux 7.3) does the same,
+with its kernel started by `--kernel`. By hand, without KVM: Linux 6.1 of Debian 12 for i686, with PAE and without.
 
 ## Packages
 
@@ -585,11 +587,12 @@ With `sphyrna docker`:
 - Only raw disk images.
 - No SMEP and SMAP, no nested virtualization, no performance counters.
 - Without KVM the translator's correctness is what holds a hostile guest. Do not run one.
-- Without KVM, the code of 32-bit kernels is interpreted, and so is all code of 16 bits or in segments with a base or a limit.
+- Without KVM, all code of 16 bits or in segments with a base or a limit is interpreted.
+- The firmware starts 64-bit boot loaders only. A 32-bit system needs `--kernel`, and mostly `--initrd`.
 
 In both:
 
-- No AVX-512, SHA, ADX or MMX, also not the forms of SSSE3 with MMX registers.
+- No AVX-512, SHA or ADX.
 - Code of 16 bits, or in segments with a base or a limit, is interpreted.
 - 32-bit programs cannot use native libraries of the computer.
 - No tier 1: loops are not optimised across blocks.
