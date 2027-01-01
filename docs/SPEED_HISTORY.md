@@ -24,6 +24,7 @@ Small losses in many commits, each below the limit, are not reported. The column
 | `machine arm64` | translated on both, as GitHub's arm64 computers have no KVM | the same |
 
 "Native" is the same source, built for that computer and run without sphyrna.
+A machine with KVM can have more than 100 %: its Linux has no protection against attacks on the processor (`mitigations=off`), so its system calls are faster than those of the computer.
 
 ## The files
 
