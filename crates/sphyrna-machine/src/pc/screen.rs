@@ -99,7 +99,10 @@ impl Painter {
         // Two sets of shapes, which bit 3 of the colour chooses from if they are not the same.
         let map = |n: u64| SHAPES + (n & 3) * 0x4000 + (n >> 2) * 0x2000;
         let (a, b) = (map(maps >> 2 & 3 | maps >> 3 & 4), map(maps & 3 | maps >> 2 & 4));
-        let own = (0..16).any(|k| ram.read::<u8>(b + 32 * b'A' as u64 + k) != 0);
+        let shape = |set: u64, n: u8| std::array::from_fn(|k| ram.read::<u8>(set + 32 * n as u64 + k as u64));
+        let own = shape(b, b'A') != [0; 16];
+        // Without shapes of its own the guest has those of the first PC, and their order can also be that of its own.
+        let old = !own || recognize(&shape(b, 0xdb)) == Some('█') && recognize(&shape(b, 0xc4)) == Some('─');
         let first = pair(0xc);
         let mut out = String::new();
         let new = self.shown.len() != self.lines;
@@ -115,8 +118,8 @@ impl Painter {
                 if look != colour { colour = look; line += &colours(look) }
                 let n = c as u8;
                 line.push(if (0x20..0x7f).contains(&n) && set == b { n as char } else {
-                    let shape = own.then(|| std::array::from_fn(|k| ram.read::<u8>(set + 32 * n as u64 + k as u64)));
-                    shape.and_then(|s| recognize(&s)).unwrap_or_else(|| if set == b { OLD.chars().nth(n as usize).unwrap() } else { '?' })
+                    let known = if own { recognize(&shape(set, n)) } else { None };
+                    known.unwrap_or_else(|| if set == b && old { OLD.chars().nth(n as usize).unwrap() } else { '?' })
                 })
             }
             if colour != 7 { line += "\x1b[0m" }
@@ -153,6 +156,9 @@ fn recognize(s: &[u8; 16]) -> Option<char> {
         let c = ['x', 'x', 'x', '│', 'x', '┘', '┐', '┤', 'x', '└', '┌', '├', '─', '┴', '┬', '┼'][n];
         if c != 'x' { return Some(c) }
     }
+    // Three dots at the bottom.
+    let runs = |b: u8| (b & !(b << 1)).count_ones();
+    if (1..=3).contains(&s[10..].iter().filter(|b| **b != 0).count()) && all(0..10, 0) && s[10..].iter().all(|b| *b == 0 || runs(*b) == 3) { return Some('…') }
     // A triangle has one straight side, and comes to a point on the other.
     let (from, to) = (s.iter().position(|b| *b != 0)?, s.iter().rposition(|b| *b != 0)?);
     let part = &s[from..=to];
@@ -160,6 +166,8 @@ fn recognize(s: &[u8; 16]) -> Option<char> {
     let top = wide.iter().position(|w| w == wide.iter().max().unwrap())?;
     let one_point = wide[..=top].is_sorted() && wide[top..].is_sorted_by(|a, b| a >= b) && wide[top] >= 4 && wide[0] <= 2 && *wide.last()? <= 2;
     let one_run = part.iter().all(|b| b.count_ones() + b.leading_zeros() + b.trailing_zeros() == 8);
+    let same = part.iter().eq(part.iter().rev());
+    if part.len() >= 4 && part.len() <= 8 && one_run && same && wide[top] >= 4 && wide[0] >= 2 && wide[0] < wide[top] && part[0].leading_zeros() > part[top].leading_zeros() && part[0].trailing_zeros() > part[top].trailing_zeros() { return Some('●') }
     if part.len() < 5 || !one_point || !one_run { return None }
     if part.iter().all(|b| b.leading_zeros() == part[0].leading_zeros()) { return Some('▶') }
     if part.iter().all(|b| b.trailing_zeros() == part[0].trailing_zeros()) { return Some('◀') }
@@ -190,6 +198,10 @@ mod tests {
         assert_eq!(lit(half), Some('▀'));
         let arrow = [0, 0, 0, 0x80, 0xc0, 0xe0, 0xf0, 0xf8, 0xf0, 0xe0, 0xc0, 0x80, 0, 0, 0, 0];
         assert_eq!((lit(arrow), lit(arrow.map(u8::reverse_bits))), (Some('▶'), Some('◀')));
+        let mut dots = [0u8; 16];
+        dots[10..12].fill(0xdb);
+        assert_eq!(lit(dots), Some('…'));
+        assert_eq!(lit([0, 0, 0, 0, 0, 0x3c, 0x7e, 0x7e, 0x7e, 0x3c, 0, 0, 0, 0, 0, 0]), Some('●'));
         // An A is none of these.
         assert_eq!(lit([0, 0, 0x10, 0x38, 0x6c, 0xc6, 0xc6, 0xfe, 0xc6, 0xc6, 0xc6, 0xc6, 0, 0, 0, 0]), None);
     }

@@ -7,6 +7,7 @@ use sphyrna_machine::{arm, Kick};
 use sphyrna_mem::{End, Ram};
 use std::ffi::OsString;
 use std::fs::File;
+use std::io::IsTerminal;
 use std::sync::Arc;
 
 const USAGE: &str = "usage: sphyrna boot IMAGE[,ro|,temporary] [OPTION]...                      a disk or a CD with a boot loader for UEFI, x86-64 or arm64\n       sphyrna boot --kernel FILE [--initrd FILE] [OPTION]...\noptions: [--append TEXT] [--memory MIB] [--cpus N] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]... [--publish DOCKERSOCKET]\n                 [--share NAME=DIRECTORY]...\nCtrl-A x stops the machine. Ctrl-A s changes between the screen and the serial port of an image.";
@@ -91,8 +92,12 @@ fn is_cd(path: &str) -> bool {
 fn load(m: &mut sphyrna_machine::pc::Machine, kernel: Option<&File>, o: Options) -> sphyrna_machine::pc::boot::Start {
     match kernel {
         Some(k) => sphyrna_machine::pc::boot::linux(&m.ram, k, o.initrd.as_ref(), &with_reboot(o.append.unwrap_or(USUAL.into()))).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}"))),
-        // No services of the firmware are left for a kernel.
-        None => m.image(&format!("{} efi=noruntime", with_reboot(o.append.clone().unwrap_or_default()).trim()), o.append.is_some()).unwrap_or_else(|e| fail(&format!("cannot start: {e}"))),
+        // No services of the firmware are left for a kernel. What is no terminal cannot show a screen.
+        None => {
+            let append = o.append.or_else(|| (!std::io::stdout().is_terminal()).then(|| USUAL.into()));
+            let serial = append.is_some();
+            m.image(&format!("{} efi=noruntime", with_reboot(append.unwrap_or_default()).trim()), serial).unwrap_or_else(|e| fail(&format!("cannot start: {e}")))
+        }
     }
 }
 
