@@ -117,6 +117,7 @@ impl Cpu {
     }
 
     /// After every way into a program, which may be one for 32 bits.
+    #[inline]
     fn settle(&mut self) {
         let s = self.machine();
         if s.cpl != 3 { return }

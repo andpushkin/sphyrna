@@ -92,6 +92,63 @@ fn write_msr(c: &mut Cpu, n: u32, v: u64) -> Option<()> {
 const UNDEFINED: Done = Err(Fault::UNDEFINED);
 const GENERAL: Done = Err(Fault::general(0));
 
+/// Changes of the segment that 64-bit programs never cause. They are apart to keep `step` short, which is half of a system call.
+#[cold]
+#[inline(never)]
+fn rare(c: &mut Cpu, i: &Instruction) -> Done {
+    use Mnemonic::*;
+    let next = i.next_ip();
+    match i.mnemonic() {
+        // What the instruction that programs use instead of an interrupt leaves to the kernel: where to go back to.
+        Sysenter => {
+            let s = c.machine();
+            let [cs, sp, to] = s.sysenter;
+            if cs & !3 == 0 || !s.long() { return GENERAL }
+            s.sel[1] = cs as u16 & !3;
+            s.sel[2] = s.sel[1] + 8;
+            (s.cpl, s.narrow) = (0, false);
+            c.iflag = 0;
+            c.gpr[4] = sp;
+            c.rip = to;
+        }
+        // To another segment: the address is in the instruction or in memory.
+        Jmp | Call => {
+            let (to, cs) = if i.op0_kind() == OpKind::Memory {
+                let (a, n) = (address(c, i), match i.code() { Code::Jmp_m1664 | Code::Call_m1664 => 8, Code::Jmp_m1632 | Code::Call_m1632 => 4, _ => return UNDEFINED });
+                c.machine().probe(a, n + 2, false)?;
+                (crate::interp::load(c, a, n), crate::interp::load(c, a.wrapping_add(n as u64), 2) as u16)
+            } else { (i.far_branch32() as u64, i.far_branch_selector()) };
+            let back = c.machine().sel[1];
+            if i.mnemonic() == Call {
+                let n = if i.code() == Code::Call_m1664 { 8 } else { 4 };
+                let at = c.gpr[4].wrapping_sub(2 * n as u64);
+                c.machine().probe(at, 2 * n, true)?;
+                c.machine().jump(cs)?;
+                crate::interp::store(c, at.wrapping_add(n as u64), n, back as u64);
+                crate::interp::store(c, at, n, next);
+                c.gpr[4] = at
+            } else { c.machine().jump(cs)? }
+            c.rip = to;
+            c.settle();
+        }
+        // For a 64-bit or a 32-bit program. The flags are not touched, and the kernel has prepared them.
+        Sysexit | Sysexitq => {
+            let wide = i.mnemonic() == Sysexitq;
+            let (to, sp) = (c.gpr[2], c.gpr[1]);
+            let s = c.machine();
+            let base = s.sysenter[0] as u16 & !3;
+            if base == 0 { return GENERAL }
+            s.sel[1] = base + if wide { 32 } else { 16 } | 3;
+            s.sel[2] = s.sel[1] + 8;
+            (s.cpl, s.narrow) = (3, !wide);
+            (c.rip, c.gpr[4]) = (to, sp);
+            c.settle();
+        }
+        _ => return UNDEFINED,
+    }
+    Ok(())
+}
+
 /// Run one instruction, decoded at `c.rip`. On a fault nothing has changed but `rep` counters.
 pub fn step(c: &mut Cpu, i: &Instruction) -> Done {
     use Mnemonic::*;
@@ -122,19 +179,6 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Done {
         Cpuid => {
             let r = cpuid(c.gpr[0] as u32, c.gpr[1] as u32);
             for (g, v) in [0, 3, 1, 2].into_iter().zip(r) { c.gpr[g] = v as u64 }
-        }
-        // What the instruction that programs use instead of an interrupt leaves to the kernel: where to go back to.
-        Sysenter => {
-            let s = c.machine();
-            let [cs, sp, to] = s.sysenter;
-            if cs & !3 == 0 || !s.long() { return GENERAL }
-            s.sel[1] = cs as u16 & !3;
-            s.sel[2] = s.sel[1] + 8;
-            (s.cpl, s.narrow) = (0, false);
-            c.iflag = 0;
-            c.gpr[4] = sp;
-            c.rip = to;
-            return Ok(());
         }
         Pushfq | Pushfd => { probe(c, i)?; let f = c.rflags() & !(1 << 16); crate::interp::push(c, i, if i.mnemonic() == Pushfq { 8 } else { 4 }, f) }
         Popfq | Popfd => {
@@ -242,41 +286,8 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Done {
             c.settle();
             return Ok(());
         }
-        // To another segment: the address is in the instruction or in memory.
-        Jmp | Call if i.is_jmp_far() || i.is_jmp_far_indirect() || i.is_call_far() || i.is_call_far_indirect() => {
-            let (to, cs) = if i.op0_kind() == OpKind::Memory {
-                let (a, n) = (address(c, i), match i.code() { Code::Jmp_m1664 | Code::Call_m1664 => 8, Code::Jmp_m1632 | Code::Call_m1632 => 4, _ => return UNDEFINED });
-                c.machine().probe(a, n + 2, false)?;
-                (crate::interp::load(c, a, n), crate::interp::load(c, a.wrapping_add(n as u64), 2) as u16)
-            } else { (i.far_branch32() as u64, i.far_branch_selector()) };
-            let back = c.machine().sel[1];
-            if i.mnemonic() == Call {
-                let n = if i.code() == Code::Call_m1664 { 8 } else { 4 };
-                let at = c.gpr[4].wrapping_sub(2 * n as u64);
-                c.machine().probe(at, 2 * n, true)?;
-                c.machine().jump(cs)?;
-                crate::interp::store(c, at.wrapping_add(n as u64), n, back as u64);
-                crate::interp::store(c, at, n, next);
-                c.gpr[4] = at
-            } else { c.machine().jump(cs)? }
-            c.rip = to;
-            c.settle();
-            return Ok(());
-        }
-        // For a 64-bit or a 32-bit program. The flags are not touched, and the kernel has prepared them.
-        Sysexit | Sysexitq => {
-            let wide = i.mnemonic() == Sysexitq;
-            let (to, sp) = (c.gpr[2], c.gpr[1]);
-            let s = c.machine();
-            let base = s.sysenter[0] as u16 & !3;
-            if base == 0 { return GENERAL }
-            s.sel[1] = base + if wide { 32 } else { 16 } | 3;
-            s.sel[2] = s.sel[1] + 8;
-            (s.cpl, s.narrow) = (3, !wide);
-            (c.rip, c.gpr[4]) = (to, sp);
-            c.settle();
-            return Ok(());
-        }
+        Sysenter | Sysexit | Sysexitq => return rare(c, i),
+        Jmp | Call if i.is_jmp_far() || i.is_jmp_far_indirect() || i.is_call_far() || i.is_call_far_indirect() => return rare(c, i),
         Sysretq | Sysret => {
             let wide = i.mnemonic() == Sysretq;
             let (to, flags) = (if wide { c.gpr[1] } else { c.gpr[1] & 0xffff_ffff }, c.gpr[11]);

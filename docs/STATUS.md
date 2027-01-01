@@ -184,6 +184,23 @@ Then the same machine with nothing but a shell, so that no other program disturb
 About 70 % of the boot is now the guest's own translated code; the rest is the TLB, page faults,
 translation and interpreted system instructions. box86 and box64 cannot run a whole machine, so they are not in this table.
 
+### 32-bit programs in an x86-64 machine
+
+Alpine 3.25 for x86 (i386) with Linux 5.15 of Ubuntu 22.04, without KVM, on the phone. That kernel unpacks itself in 32-bit code, so up to
+0.4.1 it did not start here. The results of all programs are the same in both.
+
+| | sphyrna, 1 processor | QEMU, 1 processor | QEMU, 4 processors |
+|---|---|---|---|
+| all of it, with start and power off | 28.5 s | 74.6 s (2.6×) | 78.0 s (2.7×) |
+| `sha256sum` | 0.93 s | 4.09 s (4.4×) | 4.13 s (4.4×) |
+| `gzip -9` of numbers | 3.85 s | 7.37 s (1.9×) | 4.73 s (1.2×) |
+| a loop in `awk`, with x87 numbers | 6.15 s | 15.5 s (2.5×) | 15.4 s (2.5×) |
+| `sort` and `md5sum` | 4.78 s | 14.6 s (3.1×) | 12.5 s (2.6×) |
+| 1000 programs, one after another | 1.95 s | 7.38 s (3.8×) | 22.8 s (11.7×) |
+| four times `gzip -9` at once | 7.63 s | 14.6 s (1.9×) | 4.18 s (0.5×) |
+
+QEMU is faster only where four programs run at once: without KVM, a machine of sphyrna has one processor.
+
 ### An arm64 machine on x86-64
 
 Ubuntu 24.04 for arm64 (minimal cloud image, kernel 6.8), one processor, one engine after the other. QEMU with TCG
@@ -339,6 +356,9 @@ An idle machine takes 1 to 2 % of one processor, and about 1 GB of memory after 
   as many places as change nothing; and `pcmpestri` and `pcmpestrm` with lengths of 64 bits, of which QEMU takes 32
   (these four are left out of the runs). That is from reading Intel's manual:
   **no real x86 processor was at hand**, which the design asks for.
+- **32-bit instruction sequences**, `sphyrna-fuzz --narrow`: 709 kinds of instructions, run by `tests/machine/narrow.py` as the only
+  program of a machine, give the same as QEMU, translated and interpreted. Two more things are left out, which QEMU 10.2 seems to get
+  wrong: `aam` with a number above 127, and the `rcl` and `rcr` above.
 - **Memory ordering**, `tests/x86/litmus.c`: ten tests, 27 to 47 million rounds each, and no
   outcome that x86 forbids. The same source built for arm64 shows 8 of the 10 forbidden outcomes on this
   phone, so the test can find them. It never shows LB and IRIW, so for these two the test says little.
@@ -365,7 +385,8 @@ For arm64 guests:
 
 `tests/machine/run.py x86-64` or `arm64` boots Ubuntu 26.04 with the installed program, and works without root. A small
 program is the first one of the machine; the script talks to it from outside. Together they check that a signal ends loops of
-every form (some of them kept interrupts out in 0.1.0), the time of day, sleeping, eight threads with programs and pipes, a
+every form (some of them kept interrupts out in 0.1.0), a 32-bit program with its system calls, segments, signals and jumps to
+64-bit code, the time of day, sleeping, eight threads with programs and pipes, a
 disk and a file system with `e2fsck`, six downloads of 24 MB and four uploads of 12 MB at a time, a connection into the
 machine, what the disk's file has afterwards, and the power off. CI does this for x86-64 machines on arm64 and on
 x86-64, and for arm64 machines on x86-64, before anything is released, next to `sphyrna docker` with two containers on both kinds of
@@ -398,14 +419,14 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 
 ## Unit tests
 
-`cargo test --workspace` runs 176 tests on arm64 and x86-64 together. No computer runs all of them:
+`cargo test --workspace` runs 181 tests on arm64 and x86-64 together. No computer runs all of them:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
 | `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
-| `sphyrna-machine` | 62 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
+| `sphyrna-machine` | 63 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
 | `sphyrna-kvm` | 14 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
-| `sphyrna-x86` | 32 | the manual, FIPS 197, small programs | everywhere |
+| `sphyrna-x86` | 36 | the manual, FIPS 197, small programs | everywhere |
 | `sphyrna-jit` | 12 | a real x86-64 processor, the interpreter for arm64, kernels of a few instructions | arm64 |
 | `sphyrna-thunk`, `sphyrna-linux` | 6, 5 | the tables and structures of x86-64 | arm64 |
 | `sphyrna-a64` | 3 | an assembler, the definition of logical immediates | everywhere; the assembler on arm64 only |
@@ -558,10 +579,14 @@ With `sphyrna docker`:
 - Only raw disk images.
 - No SMEP and SMAP, no nested virtualization, no performance counters.
 - Without KVM the translator's correctness is what holds a hostile guest. Do not run one.
+- Without KVM, x86-64 machines run 32-bit programs, and as much 32-bit code of a kernel as it takes to start one. There are no 32-bit
+  kernels, no 16-bit code and no code segments with a base; the bases of DS, ES and SS are ignored; `les`, `lds`, `bound`,
+  `into`, and `enter` with a nesting level are missing.
 
 In both:
 
-- No AVX-512, SHA, ADX or MMX, also not the forms of SSSE3 with MMX registers. No 32-bit programs.
+- No AVX-512, SHA, ADX or MMX, also not the forms of SSSE3 with MMX registers.
+- 32-bit programs run in machines only, not with `sphyrna PROGRAM`.
 - No tier 1: loops are not optimised across blocks.
 - The rounding modes and flush-to-zero of `MXCSR` are ignored in translated code, also by `roundps` and the like if they ask for the current mode.
 - The cache for translated code is 128 MiB and never emptied; when full, the program ends.

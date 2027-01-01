@@ -202,9 +202,12 @@ impl Sys {
         self.next_asid += 1;
     }
     /// Code of the same program at the same address is another one for 32 bits. So each kind has an address space of its own.
+    #[inline]
     pub(super) fn settle(&mut self) {
         let kind = 1 + self.narrow as u8;
-        if self.kinds[self.asid as usize] & !kind != 0 { self.new_space() }
+        let known = &mut self.kinds[self.asid as usize];
+        if *known == kind { return }
+        if *known != 0 { self.new_space() }
         self.kinds[self.asid as usize] = kind
     }
     fn flush_soft(&mut self) {
