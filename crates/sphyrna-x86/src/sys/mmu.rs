@@ -49,6 +49,8 @@ impl Sys {
 
     /// Go through the page tables, and mark what is used there.
     fn walk(&self, a: u64, kind: Kind, user: bool) -> Result<Page, Fault> {
+        // Without paging an address is a place in memory.
+        if self.cr0 & 1 << 31 == 0 { return Ok(Page { at: a & FRAME, write: true, global: false, level: 0 }) }
         if !canonical(a) { return Err(Fault::general(0)) }
         let nxe = self.efer & 1 << 11 != 0;
         let code = (kind == Kind::Write) as u32 * 2 | user as u32 * 4 | (kind == Kind::Fetch && nxe) as u32 * 16;
@@ -153,9 +155,9 @@ impl Sys {
     }
 
     /// What the processor itself reads and writes, whatever the present privilege.
-    pub(super) fn read_super(&mut self, a: u64) -> Result<u64, Fault> { self.read_in(SUPER, a) }
-    pub(super) fn read_as(&mut self, a: u64) -> Result<u64, Fault> { self.read_in(self.space(), a) }
-    fn read_in(&mut self, space: u64, a: u64) -> Result<u64, Fault> { self.probe_in(space, a, 8, false)?; Ok(self.load_in(space, a, 8)) }
+    pub(super) fn read_super(&mut self, a: u64) -> Result<u64, Fault> { self.read_in(SUPER, a, 8) }
+    pub(super) fn read_as(&mut self, a: u64, size: usize) -> Result<u64, Fault> { self.read_in(self.space(), a, size) }
+    fn read_in(&mut self, space: u64, a: u64, size: usize) -> Result<u64, Fault> { self.probe_in(space, a, size, false)?; Ok(self.load_in(space, a, size)) }
     pub(super) fn write_super(&mut self, a: u64, v: u64) -> Result<(), Fault> { self.probe_in(SUPER, a, 8, true)?; self.store_in(SUPER, a, 8, v); Ok(()) }
 
     /// Physical address of one byte, if it is allowed and RAM.

@@ -1,6 +1,6 @@
 use crate::numbers::{mask, sext};
 use crate::{Cpu, C, N, V, Z};
-use iced_x86::{Code, ConditionCode, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Code, CodeSize, ConditionCode, Instruction, Mnemonic, OpKind, Register};
 use std::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::SeqCst};
 
 /// Why an instruction did not simply finish. `rip` is after a system call and
@@ -70,6 +70,11 @@ pub(crate) fn set_reg(c: &mut Cpu, r: Register, v: u64) {
     };
 }
 
+/// Is it an instruction of 32-bit code? Then the stack pointer and all addresses have 32 bits.
+pub fn narrow(i: &Instruction) -> bool { i.code_size() != CodeSize::Code64 }
+/// What the stack pointer can be after this instruction.
+fn stack_mask(i: &Instruction) -> u64 { if narrow(i) { 0xffff_ffff } else { u64::MAX } }
+
 pub(crate) fn address(c: &Cpu, i: &Instruction) -> u64 {
     let base = i.memory_base();
     let a = if base == Register::RIP || base == Register::EIP {
@@ -82,12 +87,13 @@ pub(crate) fn address(c: &Cpu, i: &Instruction) -> u64 {
     let short = base.size() == 4 && base != Register::None
         || i.memory_index().size() == 4 && i.memory_index() != Register::None
         || base == Register::None && i.memory_index() == Register::None && i.memory_displ_size() == 4;
-    let a = if short && !(base == Register::None && i.memory_index() == Register::None) { a & 0xffff_ffff } else { a };
+    let a = if base.size() == 2 && base != Register::None || i.memory_index().size() == 2 && i.memory_index() != Register::None { a & 0xffff }
+        else if short && !(base == Register::None && i.memory_index() == Register::None) { a & 0xffff_ffff } else { a };
     a.wrapping_add(match i.memory_segment() {
         Register::FS => c.fs,
         Register::GS => c.gs,
         _ => 0,
-    })
+    }) & stack_mask(i)
 }
 
 pub(crate) fn op_size(i: &Instruction, n: u32) -> usize {
@@ -279,13 +285,16 @@ fn modify(c: &mut Cpu, i: &Instruction, mut f: impl FnMut(&mut Cpu, u64) -> u64)
     }
 }
 
-pub(crate) fn push(c: &mut Cpu, v: u64) {
-    store(c, c.gpr[4].wrapping_sub(8), 8, v);
-    c.gpr[4] = c.gpr[4].wrapping_sub(8);
+/// How much `i` puts on the stack or takes off it, without what `ret n` adds.
+pub(crate) fn stack_size(i: &Instruction) -> usize { if narrow(i) { 4 } else { 8 } }
+pub(crate) fn push(c: &mut Cpu, i: &Instruction, size: usize, v: u64) {
+    let at = c.gpr[4].wrapping_sub(size as u64) & stack_mask(i);
+    store(c, at, size, v);
+    c.gpr[4] = at;
 }
-pub(crate) fn pop(c: &mut Cpu) -> u64 {
-    let v = load(c, c.gpr[4], 8);
-    c.gpr[4] = c.gpr[4].wrapping_add(8);
+pub(crate) fn pop(c: &mut Cpu, i: &Instruction, size: usize) -> u64 {
+    let v = load(c, c.gpr[4], size);
+    c.gpr[4] = c.gpr[4].wrapping_add(size as u64) & stack_mask(i);
     v
 }
 
@@ -295,9 +304,12 @@ pub(crate) fn string_one(c: &mut Cpu, i: &Instruction, m: Mnemonic, size: usize)
     use Mnemonic::*;
     let step = if c.df & 1 != 0 { (size as u64).wrapping_neg() } else { size as u64 };
     let rep = i.has_rep_prefix() || i.has_repne_prefix();
+    let w = string_mask(i);
+    // The registers that take part have 64, 32 or 16 bits. The upper half goes with 32, and the rest stays with 16.
+    let keep = if w == 0xffff { !w } else { 0 };
     {
-        if rep && c.gpr[1] == 0 { return false }
-        let (si, di) = (c.gpr[6], c.gpr[7]);
+        if rep && c.gpr[1] & w == 0 { return false }
+        let (si, di) = (c.gpr[6] & w, c.gpr[7] & w);
         match m {
             Movsb => { let v = load(c, si, size); store(c, di, size, v) }
             Stosb => store(c, di, size, c.gpr[0]),
@@ -305,12 +317,20 @@ pub(crate) fn string_one(c: &mut Cpu, i: &Instruction, m: Mnemonic, size: usize)
             Scasb => { let v = load(c, di, size); sub(c, c.gpr[0], v, 0, size); }
             _ => { let (a, b) = (load(c, si, size), load(c, di, size)); sub(c, a, b, 0, size); }
         }
-        if m != Stosb && m != Scasb { c.gpr[6] = si.wrapping_add(step) }
-        if m != Lodsb { c.gpr[7] = di.wrapping_add(step) }
+        if m != Stosb && m != Scasb { c.gpr[6] = c.gpr[6] & keep | si.wrapping_add(step) & w }
+        if m != Lodsb { c.gpr[7] = c.gpr[7] & keep | di.wrapping_add(step) & w }
         if !rep { return false }
-        c.gpr[1] -= 1;
-        c.gpr[1] != 0 && !(matches!(m, Scasb | Cmpsb) && c.zf() != i.has_rep_prefix())
+        c.gpr[1] = c.gpr[1] & keep | (c.gpr[1] & w) - 1;
+        c.gpr[1] & w != 0 && !(matches!(m, Scasb | Cmpsb) && c.zf() != i.has_rep_prefix())
     }
+}
+/// The bits of RSI, RDI and RCX that a string instruction uses.
+pub(crate) fn string_mask(i: &Instruction) -> u64 {
+    (0..i.op_count()).map(|n| match i.op_kind(n) {
+        OpKind::MemorySegESI | OpKind::MemoryESEDI => 0xffff_ffff,
+        OpKind::MemorySegSI | OpKind::MemoryESDI => 0xffff,
+        _ => u64::MAX,
+    }).fold(u64::MAX, |a, b| a & b)
 }
 /// What kind of string instruction it is, by its byte form, and the size of an element.
 pub(crate) fn string_kind(i: &Instruction) -> Option<(Mnemonic, usize)> {
@@ -452,16 +472,15 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
         }
         Push => {
             let v = get(c, i, 0);
-            let s = -i.stack_pointer_increment() as u64;
-            store(c, c.gpr[4].wrapping_sub(s), s as usize, v);
-            c.gpr[4] = c.gpr[4].wrapping_sub(s)
+            push(c, i, -i.stack_pointer_increment() as usize, v)
         }
         Pop => {
-            let s = i.stack_pointer_increment() as u64;
-            let v = load(c, c.gpr[4], s as usize);
-            c.gpr[4] = c.gpr[4].wrapping_add(s);
+            let v = pop(c, i, i.stack_pointer_increment() as usize);
             put(c, i, 0, v)
         }
+        // All eight, with the stack pointer from before. It is not read back.
+        Pushad => { let old = c.gpr; for v in &old[..8] { push(c, i, 4, *v) } }
+        Popad => for k in (0..8).rev() { let v = pop(c, i, 4); if k != 4 { c.gpr[k] = v } },
         Add => { let b = get(c, i, 1); modify(c, i, |c, a| add(c, a, b, 0, size)); }
         Adc => { let b = get(c, i, 1); let cf = c.cf() as u64; modify(c, i, |c, a| add(c, a, b, cf, size)); }
         Sub => { let b = get(c, i, 1); modify(c, i, |c, a| sub(c, a, b, 0, size)); }
@@ -661,25 +680,43 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
         }
         Call => {
             let to = if i.is_call_near_indirect() { get(c, i, 0) } else { i.near_branch_target() };
-            push(c, next);
+            push(c, i, stack_size(i), next);
             c.rip = to;
             return Ok(());
         }
         Ret => {
-            let to = pop(c);
-            if i.op_count() == 1 { c.gpr[4] = c.gpr[4].wrapping_add(i.immediate(0)) }
+            let to = pop(c, i, stack_size(i));
+            if i.op_count() == 1 { c.gpr[4] = c.gpr[4].wrapping_add(i.immediate(0)) & stack_mask(i) }
             c.rip = to;
             return Ok(());
         }
-        Leave => { let v = load(c, c.gpr[5], 8); c.gpr[4] = c.gpr[5].wrapping_add(8); c.gpr[5] = v }
-        Jrcxz | Jecxz => {
-            let v = if m == Jrcxz { c.gpr[1] } else { c.gpr[1] & 0xffff_ffff };
+        Leave => {
+            let n = stack_size(i);
+            let v = load(c, c.gpr[5], n);
+            c.gpr[4] = c.gpr[5].wrapping_add(n as u64) & stack_mask(i);
+            c.gpr[5] = v
+        }
+        // With room for variables, but not with the frames of outer functions, which nobody uses.
+        Enter if i.immediate8_2nd() == 0 && matches!(i.code(), Code::Enterd_imm16_imm8 | Code::Enterq_imm16_imm8) => {
+            push(c, i, stack_size(i), c.gpr[5]);
+            c.gpr[5] = c.gpr[4];
+            c.gpr[4] = c.gpr[4].wrapping_sub(i.immediate16() as u64) & stack_mask(i)
+        }
+        Jrcxz | Jecxz | Jcxz => {
+            let v = c.gpr[1] & match m { Jrcxz => u64::MAX, Jecxz => 0xffff_ffff, _ => 0xffff };
             c.rip = if v == 0 { i.near_branch_target() } else { next };
             return Ok(());
         }
         Loop | Loope | Loopne => {
-            c.gpr[1] = c.gpr[1].wrapping_sub(1);
-            let go = c.gpr[1] != 0 && match m { Loope => c.zf(), Loopne => !c.zf(), _ => true };
+            use Code::*;
+            let w = match i.code() {
+                Loop_rel8_16_CX | Loop_rel8_32_CX | Loope_rel8_16_CX | Loope_rel8_32_CX | Loopne_rel8_16_CX | Loopne_rel8_32_CX => 0xffff,
+                Loop_rel8_16_RCX | Loop_rel8_64_RCX | Loope_rel8_16_RCX | Loope_rel8_64_RCX | Loopne_rel8_16_RCX | Loopne_rel8_64_RCX => u64::MAX,
+                _ => 0xffff_ffff,
+            };
+            let n = c.gpr[1].wrapping_sub(1) & w;
+            c.gpr[1] = if w == 0xffff { c.gpr[1] & !w | n } else { n };
+            let go = n != 0 && match m { Loope => c.zf(), Loopne => !c.zf(), _ => true };
             c.rip = if go { i.near_branch_target() } else { next };
             return Ok(());
         }
@@ -690,8 +727,8 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
         Cmc => c.nzcv ^= C,
         Lahf => { let f = c.rflags() & 0xd5 | 2; set_reg(c, Register::AH, f) }
         Sahf => { let f = c.rflags() & !0xd5 | c.gpr[0] >> 8 & 0xd5; c.set_rflags(f) }
-        Pushfq => { let f = c.rflags(); push(c, f) }
-        Popfq => { let f = pop(c); c.set_rflags(f) }
+        Pushfq => { let f = c.rflags(); push(c, i, 8, f) }
+        Popfq => { let f = pop(c, i, 8); c.set_rflags(f) }
         Cpuid => {
             let r = cpuid(c.gpr[0] as u32, c.gpr[1] as u32);
             for (g, v) in [0, 3, 1, 2].into_iter().zip(r) { c.gpr[g] = v as u64 }

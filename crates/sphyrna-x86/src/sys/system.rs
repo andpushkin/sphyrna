@@ -1,10 +1,10 @@
 //! One instruction in a whole machine: those that only a kernel uses, and for all others the
 //! question whether they may touch the memory they want, asked before they change anything.
 use super::{Fault, Sys, Table};
-use crate::interp::{address, reg, set_reg, string_kind, string_one};
+use crate::interp::{address, narrow, reg, set_reg, string_kind, string_mask, string_one};
 use crate::numbers::{base_of, limit_of};
 use crate::{Cpu, Trap};
-use iced_x86::{Instruction, InstructionInfoOptions, MemorySize, Mnemonic, OpAccess, OpKind, Register};
+use iced_x86::{Code, Instruction, InstructionInfoOptions, MemorySize, Mnemonic, OpAccess, OpKind, Register};
 use sphyrna_mem::clock;
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
@@ -18,8 +18,8 @@ pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] {
         1 => {
             // PCID, TSC deadline timer, running in a virtual machine.
             r[2] |= 1 << 17 | 1 << 24 | 1 << 31;
-            // PSE, MSR, PAE, APIC, PGE, PAT, CLFLUSH.
-            r[3] |= 1 << 3 | 1 << 5 | 1 << 6 | 1 << 9 | 1 << 13 | 1 << 16 | 1 << 19;
+            // PSE, MSR, PAE, APIC, SYSENTER, PGE, PAT, CLFLUSH.
+            r[3] |= 1 << 3 | 1 << 5 | 1 << 6 | 1 << 9 | 1 << 11 | 1 << 13 | 1 << 16 | 1 << 19;
         }
         // The APIC timer runs in all sleep states.
         6 => r = [4, 0, 0, 0],
@@ -74,7 +74,7 @@ fn write_msr(c: &mut Cpu, n: u32, v: u64) -> Option<()> {
             0x174..=0x176 => s.sysenter[n as usize - 0x174] = v,
             0x1a0 => s.misc_enable = v,
             0x277 => s.pat = v,
-            0xc000_0080 => { let old = s.efer; s.efer = v & 0xd01 | 0x400; if (old ^ v) & 1 << 11 != 0 { s.flush_all() } }
+            0xc000_0080 => { let old = s.efer; if s.long() && v & 1 << 8 == 0 { return None } s.efer = v & 0x901 | s.efer & 0x400; if (old ^ v) & 1 << 11 != 0 { s.flush_all() } }
             0xc000_0081 => s.star = v,
             0xc000_0082 => s.lstar = v,
             0xc000_0083 => s.cstar = v,
@@ -102,7 +102,9 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Done {
         Syscall => {
             let flags = c.rflags();
             let s = c.machine();
-            let (to, mask, star) = (s.lstar, s.sfmask, s.star);
+            if s.efer & 1 == 0 { return UNDEFINED }
+            let (to, mask, star) = (if s.narrow { s.cstar } else { s.lstar }, s.sfmask, s.star);
+            s.narrow = false;
             s.sel[1] = (star >> 32) as u16 & !3;
             s.sel[2] = s.sel[1] + 8;
             s.cpl = 0;
@@ -121,10 +123,23 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Done {
             let r = cpuid(c.gpr[0] as u32, c.gpr[1] as u32);
             for (g, v) in [0, 3, 1, 2].into_iter().zip(r) { c.gpr[g] = v as u64 }
         }
-        Pushfq => { probe(c, i)?; let f = c.rflags() & !(1 << 16); crate::interp::push(c, f) }
-        Popfq => {
+        // What the instruction that programs use instead of an interrupt leaves to the kernel: where to go back to.
+        Sysenter => {
+            let s = c.machine();
+            let [cs, sp, to] = s.sysenter;
+            if cs & !3 == 0 || !s.long() { return GENERAL }
+            s.sel[1] = cs as u16 & !3;
+            s.sel[2] = s.sel[1] + 8;
+            (s.cpl, s.narrow) = (0, false);
+            c.iflag = 0;
+            c.gpr[4] = sp;
+            c.rip = to;
+            return Ok(());
+        }
+        Pushfq | Pushfd => { probe(c, i)?; let f = c.rflags() & !(1 << 16); crate::interp::push(c, i, if i.mnemonic() == Pushfq { 8 } else { 4 }, f) }
+        Popfq | Popfd => {
             probe(c, i)?;
-            let f = crate::interp::pop(c);
+            let f = crate::interp::pop(c, i, if i.mnemonic() == Popfq { 8 } else { 4 });
             let may = crate::MORE & !(3 << 12 | 1 << 16) | if cpl == 0 { 1 << 9 | 3 << 12 } else { 0 };
             c.set_all_flags(f, may)
         }
@@ -151,13 +166,13 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Done {
         Push if i.op0_kind() == OpKind::Register && i.op0_register().is_segment_register() => {
             probe(c, i)?;
             let v = c.machine().sel[seg(i.op0_register())] as u64;
-            crate::interp::push(c, v)
+            crate::interp::push(c, i, -i.stack_pointer_increment() as usize, v)
         }
         Pop if i.op0_kind() == OpKind::Register && i.op0_register().is_segment_register() => {
             probe(c, i)?;
-            let v = crate::interp::load(c, c.gpr[4], 8);
+            let v = crate::interp::load(c, c.gpr[4], 2);
             segment(c, i.op0_register(), v as u16)?;
-            c.gpr[4] = c.gpr[4].wrapping_add(8)
+            crate::interp::pop(c, i, i.stack_pointer_increment() as usize);
         }
         Lsl | Lar | Verr | Verw => {
             probe(c, i)?;
@@ -171,9 +186,10 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Done {
         Sgdt | Sidt => {
             let t = if i.mnemonic() == Sgdt { c.machine().gdt } else { c.machine().idt };
             let a = address(c, i);
-            c.machine().probe(a, 10, true)?;
+            let n = if narrow(i) { 4 } else { 8 };
+            c.machine().probe(a, 2 + n, true)?;
             crate::interp::store(c, a, 2, t.limit as u64);
-            crate::interp::store(c, a.wrapping_add(2), 8, t.base)
+            crate::interp::store(c, a.wrapping_add(2), n, t.base)
         }
         Str | Sldt | Smsw => {
             probe(c, i)?;
@@ -184,7 +200,7 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Done {
         Emms | Clflush | Clflushopt | Clwb => {}
         Xsetbv if cpl == 0 => {}
         // From here on only for a kernel.
-        Cli | Sti | Hlt | In | Out | Iretq | Retf | Sysretq | Sysret | Sysexit | Swapgs | Lgdt | Lidt | Lldt | Ltr | Lmsw | Clts | Invd | Wbinvd | Wbnoinvd
+        Cli | Sti | Hlt | In | Out | Sysretq | Sysret | Sysexit | Sysexitq | Swapgs | Lgdt | Lidt | Lldt | Ltr | Lmsw | Clts | Invd | Wbinvd | Wbnoinvd
         | Invlpg | Invpcid | Rdmsr | Wrmsr | Rdpmc | Xsetbv | Monitor | Mwait if cpl != 0 => return GENERAL,
         Mov if i.op_count() == 2 && (0..2).any(|n| i.op_kind(n) == OpKind::Register && (i.op_register(n).is_cr() || i.op_register(n).is_dr())) => {
             if cpl != 0 { return GENERAL }
@@ -209,27 +225,64 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Done {
             s.touched.set(true);
             s.bus.get_mut().port_out(port, r.size(), v)
         }
-        Iretq => return c.iret(),
+        Iretq => return c.iret(8),
+        Iretd => return c.iret(4),
         Retf => {
             let sp = c.gpr[4];
             let more = if i.op_count() == 1 { i.immediate(0) } else { 0 };
+            let n = match i.code() { Code::Retfq | Code::Retfq_imm16 => 8, Code::Retfd | Code::Retfd_imm16 => 4, _ => return UNDEFINED };
             let s = c.machine();
-            let (rip, cs) = (s.read_as(sp)?, s.read_as(sp.wrapping_add(8))? as u16);
-            let outer = if (cs & 3) as u8 > cpl { Some((s.read_as(sp.wrapping_add(16 + more))?, s.read_as(sp.wrapping_add(24 + more))?)) } else { None };
+            let mut read = |at: u64| s.read_as(sp.wrapping_add(at), n as usize);
+            let (rip, cs) = (read(0)?, read(n)? as u16);
+            let outer = if (cs & 3) as u8 > cpl { Some((read(2 * n + more)?, read(3 * n + more)?)) } else { None };
             s.enter(cs)?;
             if let Some((_, ss)) = outer { s.sel[2] = ss as u16 }
-            c.gpr[4] = outer.map_or(sp.wrapping_add(16 + more), |o| o.0);
+            c.gpr[4] = outer.map_or(sp.wrapping_add(2 * n + more), |o| o.0);
             c.rip = rip;
             return Ok(());
         }
-        Sysretq => {
-            let (to, flags) = (c.gpr[1], c.gpr[11]);
+        // To another segment: the address is in the instruction or in memory.
+        Jmp | Call if i.is_jmp_far() || i.is_jmp_far_indirect() || i.is_call_far() || i.is_call_far_indirect() => {
+            let (to, cs) = if i.op0_kind() == OpKind::Memory {
+                let (a, n) = (address(c, i), match i.code() { Code::Jmp_m1664 | Code::Call_m1664 => 8, Code::Jmp_m1632 | Code::Call_m1632 => 4, _ => return UNDEFINED });
+                c.machine().probe(a, n + 2, false)?;
+                (crate::interp::load(c, a, n), crate::interp::load(c, a.wrapping_add(n as u64), 2) as u16)
+            } else { (i.far_branch32() as u64, i.far_branch_selector()) };
+            let back = c.machine().sel[1];
+            if i.mnemonic() == Call {
+                let n = if i.code() == Code::Call_m1664 { 8 } else { 4 };
+                let at = c.gpr[4].wrapping_sub(2 * n as u64);
+                c.machine().probe(at, 2 * n, true)?;
+                c.machine().jump(cs)?;
+                crate::interp::store(c, at.wrapping_add(n as u64), n, back as u64);
+                crate::interp::store(c, at, n, next);
+                c.gpr[4] = at
+            } else { c.machine().jump(cs)? }
+            c.rip = to;
+            return Ok(());
+        }
+        // For a 64-bit or a 32-bit program. The flags are not touched, and the kernel has prepared them.
+        Sysexit | Sysexitq => {
+            let wide = i.mnemonic() == Sysexitq;
+            let (to, sp) = (c.gpr[2], c.gpr[1]);
+            let s = c.machine();
+            let base = s.sysenter[0] as u16 & !3;
+            if base == 0 { return GENERAL }
+            s.sel[1] = base + if wide { 32 } else { 16 } | 3;
+            s.sel[2] = s.sel[1] + 8;
+            (s.cpl, s.narrow) = (3, !wide);
+            (c.rip, c.gpr[4]) = if wide { (to, sp) } else { (to & 0xffff_ffff, sp & 0xffff_ffff) };
+            return Ok(());
+        }
+        Sysretq | Sysret => {
+            let wide = i.mnemonic() == Sysretq;
+            let (to, flags) = (if wide { c.gpr[1] } else { c.gpr[1] & 0xffff_ffff }, c.gpr[11]);
             if (to as i64) << 16 >> 16 != to as i64 { return GENERAL }
             let s = c.machine();
             let base = (s.star >> 48) as u16;
-            s.sel[1] = (base + 16) | 3;
+            s.sel[1] = (base + if wide { 16 } else { 0 }) | 3;
             s.sel[2] = (base + 8) | 3;
-            s.cpl = 3;
+            (s.cpl, s.narrow) = (3, !wide);
             c.set_all_flags(flags, u64::MAX);
             c.more &= !(1 << 16);
             c.rip = to;
@@ -238,8 +291,9 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Done {
         Swapgs => std::mem::swap(&mut c.gs, &mut c.kernel_gs),
         Lgdt | Lidt => {
             let a = address(c, i);
-            c.machine().probe(a, 10, false)?;
-            let t = Table { limit: crate::interp::load(c, a, 2) as u32, base: crate::interp::load(c, a.wrapping_add(2), 8) };
+            let n = if narrow(i) { 4 } else { 8 };
+            c.machine().probe(a, 2 + n, false)?;
+            let t = Table { limit: crate::interp::load(c, a, 2) as u32, base: crate::interp::load(c, a.wrapping_add(2), n) };
             if i.mnemonic() == Lgdt { c.machine().gdt = t } else { c.machine().idt = t }
         }
         Lldt | Ltr => {
@@ -319,16 +373,22 @@ fn control(c: &mut Cpu, i: &Instruction) -> Done {
     let s = c.machine();
     match to {
         Register::CR0 => {
-            if v & 1 << 31 == 0 || v & 1 == 0 { eprintln!("sphyrna: the guest leaves 64-bit mode, which is not supported"); return GENERAL }
-            let old = s.cr0;
+            if v & 1 == 0 { eprintln!("sphyrna: the guest goes back to 16-bit mode, which is not supported"); return GENERAL }
+            let (old, paging) = (s.cr0, v >> 31 & 1 != 0);
+            if old >> 31 & 1 != v >> 31 & 1 {
+                // Only 32-bit code can switch paging off, and it is on again only for long mode.
+                if !paging && !s.narrow { return GENERAL }
+                if paging && (s.efer & 1 << 8 == 0 || s.cr4 & 1 << 5 == 0) { eprintln!("sphyrna: a 32-bit kernel in a machine is not supported"); return GENERAL }
+                s.efer = s.efer & !(1 << 10) | (paging as u64) << 10;
+            }
             s.cr0 = v | 0x10;
-            if (old ^ v) & 1 << 16 != 0 { s.flush_all() }
+            if (old ^ v) & (1 << 16 | 1 << 31) != 0 { s.flush_all() }
         }
         Register::CR2 => s.cr2 = v,
         Register::CR3 => s.set_cr3(v),
         Register::CR4 => {
             // SMEP, SMAP, LA57 and others that cpuid does not offer.
-            if v & !0x7_07ff != 0 { return GENERAL }
+            if v & !0x7_07ff != 0 || v & 1 << 5 == 0 && s.long() { return GENERAL }
             let old = s.cr4;
             s.cr4 = v;
             if (old ^ v) & (1 << 4 | 1 << 5 | 1 << 7 | 1 << 17) != 0 { s.flush_all() }
@@ -407,14 +467,16 @@ fn string(c: &mut Cpu, i: &Instruction) -> Option<Done> {
     let (m, size) = string_kind(i)?;
     let rep = i.has_rep_prefix() || i.has_repne_prefix();
     let n = size as u64;
+    let w = string_mask(i);
     loop {
-        if rep && c.gpr[1] == 0 { break }
-        let (si, di) = (c.gpr[6], c.gpr[7]);
+        if rep && c.gpr[1] & w == 0 { break }
+        let (si, di) = (c.gpr[6] & w, c.gpr[7] & w);
         let src = matches!(m, Movsb | Lodsb | Cmpsb);
         let s = c.machine();
         if src { if let Err(e) = s.probe(si, size, false) { return Some(Err(e)) } }
         if m != Lodsb { if let Err(e) = s.probe(di, size, matches!(m, Movsb | Stosb)) { return Some(Err(e)) } }
-        if rep && matches!(m, Movsb | Stosb) && c.df & 1 == 0 {
+        // Not at once if the addresses could begin again at 0.
+        if rep && matches!(m, Movsb | Stosb) && c.df & 1 == 0 && (w == u64::MAX || w == 0xffff_ffff && (c.gpr[1] | c.gpr[6] | c.gpr[7]) >> 32 == 0 && si.max(di) < 0xffff_f000) {
             let room = |a: u64| (4096 - (a & 4095)) / n;
             let k = c.gpr[1].min(room(di)).min(if m == Movsb { room(si) } else { u64::MAX });
             if k > 1 && many(c, m, size, k) {

@@ -373,7 +373,7 @@ pub fn run(c: &mut Cpu, pending: &AtomicU64, interpret: bool) -> End {
         n += 1;
         if trace && n & 0xf_ffff == 0 { eprintln!("sphyrna: {n} rounds in {:?}, at {:#x}, {}", start.elapsed(), c.rip, k.stats()) }
         let mut r = Ok(());
-        if c.jit[WHY] == 1 {
+        if c.jit[WHY] == 1 || c.machine().narrow {
             c.jit[WHY] = 0;
             r = d.place(c).and_then(|p| d.at(c, p)).and_then(|i| sys::step(c, &i));
         } else {

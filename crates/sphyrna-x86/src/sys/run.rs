@@ -28,7 +28,7 @@ impl Decoded {
 
     pub fn at(&mut self, c: &mut Cpu, place: u64) -> Result<Instruction, Fault> {
         let (at, i) = &self.all[place as usize % KEPT];
-        if *at == place && i.ip() == c.rip { return Ok(*i) }
+        if *at == place && i.ip() == c.rip && crate::interp::narrow(i) == c.machine().narrow { return Ok(*i) }
         let i = decode(c, place)?;
         // One that goes on in the next page depends on what is mapped there.
         if place >> 12 == (place + i.len() as u64 - 1) >> 12 {
@@ -46,7 +46,8 @@ pub fn decode(c: &mut Cpu, place: u64) -> Result<Instruction, Fault> {
     let mut b = [0u8; 15];
     let here = (4096 - (place & 4095) as usize).min(15);
     for (k, b) in b[..here].iter_mut().enumerate() { *b = s.ram.read(place + k as u64) }
-    let one = |b: &[u8]| { let mut d = Decoder::with_ip(64, b, rip, DecoderOptions::NONE); let i = d.decode(); (i, d.last_error()) };
+    let bits = if s.narrow { 32 } else { 64 };
+    let one = |b: &[u8]| { let mut d = Decoder::with_ip(bits, b, rip, DecoderOptions::NONE); let i = d.decode(); (i, d.last_error()) };
     let (i, e) = one(&b[..here]);
     if here == 15 || e != DecoderError::NoMoreBytes { return Ok(i) }
     let next = s.fetch(rip + here as u64)?;
