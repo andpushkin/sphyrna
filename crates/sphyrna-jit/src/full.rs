@@ -65,9 +65,17 @@ impl Store {
     fn lock(&self, c: &mut Cpu) -> MutexGuard<'_, Cache> {
         match self.cache.try_lock() {
             Ok(g) => g,
-            Err(TryLockError::WouldBlock) => c.machine().outside(|_| self.cache.lock().unwrap()),
+            Err(TryLockError::WouldBlock) => c.machine().outside(|_| self.wait()),
             Err(e) => panic!("{e}"),
         }
+    }
+    /// The lock is held for a few microseconds, and to sleep and wake up takes longer than that.
+    fn wait(&self) -> MutexGuard<'_, Cache> {
+        for n in 0..2000 {
+            if let Ok(g) = self.cache.try_lock() { return g }
+            for _ in 0..10 + n % 7 { std::hint::spin_loop() }
+        }
+        self.cache.lock().unwrap()
     }
 }
 /// For the handler of signals, which takes no lock.
