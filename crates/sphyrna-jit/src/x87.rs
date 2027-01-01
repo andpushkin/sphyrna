@@ -973,7 +973,7 @@ impl Tr {
     }
     /// Where 10 bytes are, in a register.
     fn ten(&mut self, i: &Instruction, write: bool) -> R {
-        if !self.machine { return self.full(i) }
+        if !self.alone() { return self.full(10, i, write) }
         let Addr::Index(b, x, _) = self.found(10, i, write) else { unreachable!() };
         self.a.add(true, 0, b, x, Lsl, 0);
         0

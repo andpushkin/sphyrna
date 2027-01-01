@@ -2,7 +2,7 @@
 
 How a machine that is translated or interpreted gets more than one processor. With KVM it has them already: there the host's kernel does all of this.
 
-**State:** this is the design. What of it is done says [the last section](#steps).
+**State:** x86-64 machines have it. What is still to do says [the last section](#steps).
 
 ## One program for each core, or one thread?
 
@@ -81,7 +81,8 @@ several processors:
 
 1. **A page becomes watched.** Another processor may have it in its TLB for writing. It has to forget that before the page's code is read, or its next write is missed.
    `Ram` has a number for each page with a bit for each processor that has ever taken it for writing since it was last asked. Mostly that is only the processor that translates, or none.
-   The others get a request in their seats, and this one waits until they have done it.
+   The others get a request in their seats, and this one waits until they have done it. Only then the code is read. The other way round, a write
+   between the two would be missed, and the old code would stay for ever. (That was a mistake in the first version. `tests/x86/processors.c` found it.)
 2. **Somebody writes to a watched page.** The blocks from it are dropped by the one that writes, before its next instruction: under the lock of the store, the first instruction of each
    becomes a jump to the dispatcher. So every link and every table that leads to it is harmless at once, in all processors, and nobody has to wait.
    A processor inside of such a block finishes it, as a real one may finish what it has fetched.
@@ -92,6 +93,9 @@ seat says whether its processor is *inside*, where it uses its TLB, or *outside*
 does what it was asked for. One that is inside looks at its flag in every loop, so a request takes a few microseconds at most.
 
 **The store is full.** Then everything is thrown away. All others have to be outside, and come back to empty tables.
+
+**A page that is missing.** A processor that leaves a block because of a page fault looks up in the store what the guest's registers were at that place. It must not go outside for that, as
+the block could be thrown away meanwhile. So the list of blocks has a small lock of its own, and nobody waits for anything else while holding it.
 
 ## The store of translated code
 
@@ -117,7 +121,8 @@ All processors read the same clock of the host, so their counters agree without 
 
 - `tests/x86/litmus.c` with its ten orders of memory accesses, inside of a machine.
 - `tests/machine/run.py` with four processors: eight threads with programs and pipes, the network, the disk.
-- Code that one processor changes and another runs, and pages that go away while another uses them.
+- `tests/x86/processors.c`: all kinds of atomic instructions in the same place, in a page with code too; code that one thread changes and others run; pages
+  that one thread takes away while others write to them.
 - Random instructions, with and without ordering.
 - Speed: the same jobs with one and with all processors, against QEMU with as many.
 
@@ -126,9 +131,9 @@ All processors read the same clock of the host, so their counters agree without 
 | | | |
 |---|---|---|
 | 1 | Atomic changes of memory by physical address, and marks in page tables that do not bring an entry back | done |
-| 2 | Interrupt controllers: one for each processor, interrupts between them, start of the others | |
-| 3 | x86-64 machines, interpreted: several threads, seats, who has a page for writing, counts of changes | |
-| 4 | x86-64 machines, translated: one store, ordering after the lookup of an address | |
+| 2 | Interrupt controllers: one for each processor, interrupts between them, start of the others | done |
+| 3 | x86-64 machines, interpreted: several threads, seats, who has a page for writing, counts of changes | done |
+| 4 | x86-64 machines, translated: one store, ordering after the lookup of an address | done |
 | 5 | arm64 machines on arm64, translated | |
 | 6 | Speed, and what `sphyrna docker` uses by default | |
 

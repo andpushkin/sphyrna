@@ -125,6 +125,7 @@ impl Cpu {
         let (vm, was, n, sp) = (self.more & VM != 0, self.cpl(), size as u64, self.gpr[4]);
         let low = if size == 2 { 0xffff } else { 0xffff_ffff };
         if vm && self.iopl() != 3 { return Err(Fault::general(0)) }
+        if let Some(s) = &mut self.sys { s.in_nmi = false }
         if !self.is_8086() && self.more & NT != 0 && self.sys.as_ref().is_some_and(|s| !s.long()) {
             let s = self.machine();
             let back = s.read_at(s.tss.base, 2)? as u16;

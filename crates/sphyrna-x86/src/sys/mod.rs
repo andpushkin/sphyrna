@@ -57,6 +57,14 @@ pub struct Sys {
     pub shadow: bool,
     /// Waits for an interrupt after `hlt`.
     pub halted: bool,
+    /// Which processor this is, and of how many.
+    pub number: usize,
+    pub of: usize,
+    /// Waits until another processor starts it.
+    pub parked: bool,
+    /// An interrupt that cannot be kept out waits, and whether the handler of one runs, which no other can interrupt.
+    pub nmi: bool,
+    pub in_nmi: bool,
     /// Of an instruction that was interpreted in the middle of translated code.
     pub fault: Option<Fault>,
     /// The upper half of the return stack and other shortcuts by virtual address are no longer true.
@@ -74,6 +82,8 @@ pub struct Sys {
     /// Virtual pages that code was run from.
     executed: HashSet<u64>,
     soft_code: bool,
+    /// What `Crew::times` was.
+    times: u64,
     info: Option<Box<iced_x86::InstructionInfoFactory>>,
 }
 
@@ -84,7 +94,9 @@ impl Clone for Sys {
 impl Sys {
     /// In 64-bit mode with paging, as a loader leaves the processor for a kernel.
     pub fn new(ram: Arc<Ram>, bus: Box<dyn PcBus>, cr3: u64) -> Sys {
+        let (number, of) = bus.number();
         Sys {
+            number, of, parked: number > 0, nmi: false, in_nmi: false,
             ram, bus: RefCell::new(bus), touched: Cell::new(false), tables: Tables::new(),
             cpl: 0, cr0: 0x8005_0033, cr2: 0, cr3, cr4: 0x6a0, cr8: 0,
             efer: 0xd01, star: 0, lstar: 0, cstar: 0, sfmask: 0, sysenter: [0; 3],
@@ -93,7 +105,7 @@ impl Sys {
             gdt: Table::default(), idt: Table::default(), ldt: Table::default(), ldt_sel: 0, tss: Table::default(), tss_sel: 0, tss_wide: true,
             shadow: false, halted: false, fault: None, forget: false,
             asid: 2, next_asid: 3, by_pcid: { let mut v = vec![0; 4096]; v[0] = 2; v }, kinds: vec![0; 4096], soft: vec![], large: HashSet::new(), giant: false,
-            executed: HashSet::new(), soft_code: false, info: Some(Box::new(iced_x86::InstructionInfoFactory::new())),
+            executed: HashSet::new(), soft_code: false, times: 0, info: Some(Box::new(iced_x86::InstructionInfoFactory::new())),
         }
     }
     pub fn tsc(&self) -> u64 { sphyrna_mem::clock::now().wrapping_add(self.tsc_ahead) }
@@ -115,15 +127,39 @@ impl Sys {
 impl Cpu {
     /// As after power on, but with the first instruction below 1 MiB: in real mode, at F000:FFF0.
     pub fn power_on(ram: Arc<Ram>, bus: Box<dyn PcBus>) -> Cpu {
-        let real = |sel: u16, rights| Segment { sel, rights, limit: 0xffff, base: (sel as u64) << 4 };
-        let mut s = Sys::new(ram, bus, 0);
-        (s.cr0, s.cr4, s.efer) = (0x10, 0, 0);
-        s.idt.limit = 0x3ff;
-        let mut c = Cpu { sys: Some(Box::new(s)), rip: 0xfff0, iflag: 0, ..Cpu::default() };
-        c.seg = [real(0, 0x93); 6];
-        c.seg[CS] = real(0xf000, 0x9b);
-        c.update();
+        let mut c = Cpu { sys: Some(Box::new(Sys::new(ram, bus, 0))), ..Cpu::default() };
+        c.init();
         c
+    }
+    /// What INIT does: the same, but clocks and numbers with a point stay.
+    pub fn init(&mut self) {
+        let s = self.machine();
+        (s.cr0, s.cr2, s.cr3, s.cr4, s.cr8, s.efer, s.cpl) = (0x10, 0, 0, 0, 0, 0, 0);
+        s.dr = [0, 0, 0, 0, 0, 0, 0xffff_0ff0, 0x400];
+        (s.gdt, s.ldt, s.tss) = (Table::default(), Table::default(), Table::default());
+        s.idt = Table { base: 0, limit: 0x3ff };
+        (s.ldt_sel, s.tss_sel, s.tss_wide) = (0, 0, true);
+        (s.shadow, s.halted, s.fault, s.nmi, s.in_nmi) = (false, false, None, false, false);
+        s.flush_all();
+        self.gpr = [0; 16];
+        self.set_all_flags(2, !0);
+        self.seg = [Segment { sel: 0, rights: 0x93, limit: 0xffff, base: 0 }; 6];
+        self.begin(0xf000, 0xfff0);
+    }
+    /// Go on in this segment, with code for 16 bits.
+    fn begin(&mut self, sel: u16, rip: u64) {
+        self.seg[CS] = Segment { sel, rights: 0x9b, limit: 0xffff, base: (sel as u64) << 4 };
+        self.rip = rip;
+        self.update();
+    }
+    /// What another processor wants.
+    fn answer(&mut self, call: sphyrna_mem::Call) {
+        use sphyrna_mem::Call;
+        match call {
+            Call::Nmi => self.machine().nmi = true,
+            Call::Init => { self.init(); self.machine().parked = true }
+            Call::Start(page) => if std::mem::take(&mut self.machine().parked) { self.begin((page as u16) << 8, 0) },
+        }
     }
 
     /// The part for a whole machine. Only for code that runs in one.
@@ -207,6 +243,7 @@ impl Cpu {
         if self.bits != 64 { return self.iret_old(size as usize, next) }
         let sp = self.gpr[4];
         let s = self.machine();
+        s.in_nmi = false;
         let was = s.cpl;
         let mut v = [0; 5];
         for (k, v) in v.iter_mut().enumerate() { *v = s.read_as(sp.wrapping_add(size * k as u64), size as usize)? }
@@ -546,7 +583,8 @@ mod tests {
         assert!(s.host(0x40_1000, 8, true).is_none());
         s.probe(0x40_1000, 8, true).unwrap();
         s.store(0x40_1000, 8, 1);
-        assert_eq!(s.ram.take_changed(), [0x101]);
+        assert!(s.ram.has_changed());
+        s.ram.changes(|p| assert_eq!(p, 0x101));
     }
 
     /// Two processors count in the same place, on a page that is watched, so that they do not write there directly.
@@ -575,6 +613,6 @@ mod tests {
             });
         });
         assert_eq!((ram.read::<u16>(0x10_1002), ram.read::<u64>(0x10_1010), ram.read::<u64>(0x10_1018)), (2 * TIMES as u16, 2 * TIMES, 2 * TIMES));
-        assert!(ram.take_changed().contains(&0x101));
+        assert!(ram.has_changed());
     }
 }

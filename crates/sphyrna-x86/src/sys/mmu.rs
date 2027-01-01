@@ -123,6 +123,7 @@ impl Sys {
         let Some(h) = self.ram.host(p.at, PAGE) else { return Ok(p) };
         let v = a & !(PAGE - 1);
         let (tag, to) = (v | space, (h as u64).wrapping_sub(v));
+        if p.write { self.ram.writes(p.at >> 12, self.number) }
         let write = p.write && !self.ram.is_watched(p.at >> 12);
         let k = tlb_slot(a);
         self.tables.tlb[k] = Entry { read: tag, read_at: to, write: if write { tag } else { 0 }, write_at: to };
@@ -170,6 +171,8 @@ impl Sys {
                 2 if p % 2 == 0 => return self.ram.read::<u16>(p) as u64,
                 4 if p % 4 == 0 => return self.ram.read::<u32>(p) as u64,
                 8 if p % 8 == 0 => return self.ram.read(p),
+                // So are those that lie in one aligned number of 8 bytes.
+                _ if p % 8 + size as u64 <= 8 => return self.ram.read::<u64>(p & !7) >> (8 * (p % 8)) & crate::mask(size),
                 _ => {}
             }
         }
@@ -185,6 +188,12 @@ impl Sys {
                 2 if p % 2 == 0 => return self.ram.write(p, v as u16),
                 4 if p % 4 == 0 => return self.ram.write(p, v as u32),
                 8 if p % 8 == 0 => return self.ram.write(p, v),
+                1 => return self.ram.write(p, v as u8),
+                _ if p % 8 + size as u64 <= 8 => {
+                    let (m, shift) = (crate::mask(size), 8 * (p % 8));
+                    self.ram.update(p & !7, |old: u64| old & !(m << shift) | (v & m) << shift);
+                    return
+                }
                 _ => {}
             }
         }
@@ -291,8 +300,28 @@ impl Sys {
     }
     /// This page of physical memory is watched from now on: writes must not go past `store` any more.
     pub fn protect(&mut self, page: u64) {
-        if self.ram.is_watched(page) { return }
-        self.ram.watch(page, true);
+        if !self.ram.crew.many() {
+            if !self.ram.is_watched(page) { self.ram.watch(page, true); self.forget_writes(page) }
+            return
+        }
+        // Another processor may write there without asking, until it has forgotten the page too.
+        if !self.ram.is_settled(page) { self.outside(|s| s.ram.settle(page, s.number)); self.forget_writes(page) }
+    }
+    /// Do this while others do not have to wait for this processor. It must not use the guest's memory by virtual addresses.
+    pub fn outside<T>(&mut self, f: impl FnOnce(&mut Sys) -> T) -> T {
+        if !self.ram.crew.many() { return f(self) }
+        let (ram, me) = (self.ram.clone(), self.number);
+        ram.crew.leave(me);
+        let r = f(self);
+        ram.crew.enter(me, |p| self.forget_writes(p));
+        self.look_back();
+        r
+    }
+    /// What other processors have asked for.
+    pub fn serve(&mut self) { if self.ram.crew.many() { let ram = self.ram.clone(); ram.crew.serve(self.number, |p| self.forget_writes(p)); self.look_back() } }
+    /// Somebody may have thrown away all translated code meanwhile.
+    fn look_back(&mut self) { let n = self.ram.crew.times(); if n != self.times { self.times = n; self.forget_code() } }
+    fn forget_writes(&mut self, page: u64) {
         let Some(h) = self.ram.host(page << 12, PAGE) else { return };
         for e in self.tables.tlb.iter_mut() { if e.write != 0 && (e.write & !(PAGE - 1)).wrapping_add(e.write_at) == h as u64 { e.write = 0 } }
     }

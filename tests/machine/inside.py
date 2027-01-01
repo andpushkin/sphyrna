@@ -156,6 +156,15 @@ def a_visitor():
             while b := c.recv(65536): h.update(b)
             c.sendall(h.hexdigest().encode())
 
+def with_program(name, disk):
+    def one():
+        with open(disk, "rb") as f, open("/tmp/" + name, "wb") as to: to.write(f.read())
+        os.chmod("/tmp/" + name, 0o755)
+        run("/tmp/" + name, "0.5")
+    one.__name__ = "the program " + name
+    return one
+for k, name in enumerate(SETTINGS["programs"]): check(with_program(name, "/dev/vd" + "efgh"[k]))
+
 def with_file(name):
     def one():
         with open("/tmp/" + name, "w") as f: f.write(SETTINGS["files"][name])

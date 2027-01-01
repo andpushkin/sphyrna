@@ -4,18 +4,22 @@
    tests/machine/run.py x86-64|arm64     what kind of machine
 
    SPHYRNA  the program to test, by default target/release/sphyrna
+   CPUS     how many processors the machine has, by default 1
+   PROGRAMS programs without libraries that the machine shall run as well, each with the argument 0.5; they end with 0 if all is well
    LIMIT    how many seconds all of it may take, by default 400
 
 Half of the checks are in `inside.py`, which is the first program of the machine. The other half are here, at the other end
 of the network and the disks. Needs curl. Images are kept in target/machine."""
 import hashlib, http.server, os, random, re, socket, subprocess, sys, threading, time
 from download import UBUNTU, WORK, fetch, ubuntu_kernel
+START = os.getcwd()
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 KIND = {"x86-64": "amd64", "arm64": "arm64"}.get(sys.argv[1] if len(sys.argv) == 2 else "") or sys.exit(__doc__)
-# What a run writes. Each kind has its own, so that both can run at the same time.
-OWN = os.path.join(WORK, KIND)
+# What a run writes. Each kind has its own, so that several can run at the same time.
+OWN = os.path.join(WORK, KIND + os.environ.get("CPUS", "1"))
 SPHYRNA = os.environ.get("SPHYRNA", os.path.join(ROOT, "target/release/sphyrna"))
+CPUS = int(os.environ.get("CPUS", 1))
 LIMIT = float(os.environ.get("LIMIT", 400))
 MIB = 1 << 20
 
@@ -72,15 +76,19 @@ def main():
     files = {}
     for n in names:
         with open(os.path.join(HERE, n)) as f: files[os.path.basename(n)] = f.read()
-    settings = {"url": "http://%s:%d/" % server.server_address[:2], "sum": hashlib.sha256(DATA).hexdigest(), "files": files}
+    programs = os.environ.get("PROGRAMS", "").split()
+    settings = {"programs": [os.path.basename(p) for p in programs], "url": "http://%s:%d/" % server.server_address[:2], "sum": hashlib.sha256(DATA).hexdigest(), "files": files}
     script = disk("script", f"SETTINGS = {settings!r}\nexec(compile(SETTINGS['files']['inside.py'], 'inside.py', 'exec'))\n".encode())
+    more = []
+    for p in programs:
+        with open(os.path.join(START, p), "rb") as f: more += ["--disk", disk("program-" + os.path.basename(p), f.read()) + ",ro"]
     raw, files_disk, door = disk("raw", b"", 64 * MIB), disk("files", b"", 256 * MIB), os.path.join(OWN, "door")
     if os.path.exists(door): os.remove(door)
     # The socket is in the directory where this runs, since the path of a socket has to be short.
     os.chdir(OWN)
-    command = [SPHYRNA, "boot", "--memory", "1024", "--net", "--forward", "./door=77", "--kernel", kernel, "--append",
+    command = [SPHYRNA, "boot", "--memory", "1024", "--cpus", str(CPUS), "--net", "--forward", "./door=77", "--kernel", kernel, "--append",
                "console=ttyS0 quiet root=/dev/vda rootfstype=squashfs ro mitigations=off net.ifnames=0 panic=-1 init=/usr/bin/python3 -- /dev/vdb",
-               "--disk", root + ",ro", "--disk", script + ",ro", "--disk", raw, "--disk", files_disk]
+               "--disk", root + ",ro", "--disk", script + ",ro", "--disk", raw, "--disk", files_disk] + more
     start = time.monotonic()
     p = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     late = threading.Event()

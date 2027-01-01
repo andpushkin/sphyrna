@@ -34,7 +34,7 @@ fn main() {
     let ram = Arc::new(Ram::new(4 << 20).unwrap());
     ram.write_bytes((1 << 20) - rom.len() as u64, &rom);
     let mut c = Cpu::power_on(ram, Box::new(Ports::default()));
-    sphyrna_x86::sys::run::interpret(&mut c, &AtomicU64::new(0));
+    sphyrna_x86::sys::run::interpret(&mut c, Box::leak(Box::new(AtomicU64::new(0))));
     std::io::stdout().flush().unwrap();
     eprintln!("at {:#x}:{:#x}, registers {:x?}", c.seg[1].sel, c.rip, &c.gpr[..8]);
 }

@@ -12,7 +12,11 @@ use std::sync::atomic::Ordering::Relaxed;
 type Done = Result<(), Fault>;
 
 /// Processor features as a machine offers them: those for programs, and those for kernels.
-pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] {
+/// `number`: which processor asks, and of how many.
+pub fn cpuid(leaf: u32, sub: u32, number: (usize, usize)) -> [u32; 4] {
+    let (me, of) = (number.0 as u32, number.1 as u32);
+    // How many bits of the number of a processor tell those of one chip apart.
+    let bits = of.next_power_of_two().trailing_zeros();
     let mut r = crate::cpuid(leaf, sub);
     match leaf {
         0 => r[0] = 0x16,
@@ -21,12 +25,15 @@ pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] {
             r[2] |= 1 << 17 | 1 << 24 | 1 << 31;
             // PSE, MSR, PAE, APIC, SYSENTER, PGE, PAT, CLFLUSH.
             r[3] |= 1 << 3 | 1 << 5 | 1 << 6 | 1 << 9 | 1 << 11 | 1 << 13 | 1 << 16 | 1 << 19;
+            r[1] = r[1] & 0xffff | me << 24;
+            // There are several in one chip.
+            if of > 1 { r[1] |= 1 << (16 + bits); r[3] |= 1 << 28 }
         }
         // The APIC timer runs in all sleep states.
         6 => r = [4, 0, 0, 0],
         // FSGSBASE, TSC_ADJUST, INVPCID; it is said in a register that known leaks are absent.
         7 if sub == 0 => { r[1] |= 1 | 1 << 1 | 1 << 10; r[3] |= 1 << 29 }
-        0xb => r = match sub { 0 => [0, 1, 0x100, 0], 1 => [0, 1, 0x201, 0], _ => [0, 0, sub, 0] },
+        0xb => r = match sub { 0 => [0, 1, 0x100, me], 1 => [bits, of, 0x201, me], _ => [0, 0, sub, me] },
         0x15 => r = [clock::RATIO.1, clock::RATIO.0, clock::host_hz() as u32, 0],
         0x16 => { let m = (clock::hz() / 1_000_000) as u32; r = [m, m, 100, 0] }
         0x4000_0000 => r = [0x4000_0000, u32::from_le_bytes(*b"sphy"), u32::from_le_bytes(*b"rnas"), u32::from_le_bytes(*b"phyr")],
@@ -167,7 +174,8 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Done {
             if i.mnemonic() == Rdtscp { c.gpr[1] = aux & 0xffff_ffff }
         }
         Cpuid => {
-            let r = cpuid(c.gpr[0] as u32, c.gpr[1] as u32);
+            let number = (c.machine().number, c.machine().of);
+            let r = cpuid(c.gpr[0] as u32, c.gpr[1] as u32, number);
             for (g, v) in [0, 3, 1, 2].into_iter().zip(r) { c.gpr[g] = v as u64 }
         }
         Pushfq | Pushfd | Pushf => { probe(c, i)?; let f = c.rflags() & !(1 << 16 | VM); crate::interp::push(c, i, -i.stack_pointer_increment() as usize, f) }

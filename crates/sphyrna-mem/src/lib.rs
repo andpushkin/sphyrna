@@ -1,8 +1,10 @@
 //! What every way to run a machine shares, translated here or by KVM elsewhere:
 //! the guest's memory, how a processor reaches devices, and the clock.
 mod bounds;
+mod crew;
 mod ram;
 
+pub use crew::Crew;
 pub use ram::{Plain, Ram};
 
 /// What a processor of any architecture asks of the machine around it.
@@ -20,7 +22,18 @@ pub trait Bus: Send {
     fn sleep(&mut self);
 }
 
-/// What only x86 has. The last three are for engines without interrupt controllers of their own.
+/// What a processor wants of another one besides interrupts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Call {
+    /// An interrupt that cannot be kept out.
+    Nmi,
+    /// Forget everything, and wait for the next.
+    Init,
+    /// Begin in this page, with code for 16 bits.
+    Start(u8),
+}
+
+/// What only x86 has. The last ones are for engines without interrupt controllers of their own.
 pub trait PcBus: Bus {
     fn port_in(&mut self, port: u16, size: usize) -> u32;
     fn port_out(&mut self, port: u16, size: usize, v: u32);
@@ -29,6 +42,10 @@ pub trait PcBus: Bus {
     fn msr_write(&mut self, n: u32, v: u64) -> Option<()>;
     /// Accept the most important waiting interrupt: its vector.
     fn interrupt(&mut self) -> Option<u8>;
+    /// What another processor wants, in the order in which it has to be done.
+    fn call(&mut self) -> Option<Call> { None }
+    /// Which processor this is, and of how many.
+    fn number(&self) -> (usize, usize) { (0, 1) }
 }
 
 /// What only arm64 has. System registers go by their names in instructions: op1, CRn, CRm and op2.

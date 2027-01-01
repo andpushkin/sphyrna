@@ -1,6 +1,7 @@
 use crate::bounds::fits;
+use crate::Crew;
 use std::os::fd::AsRawFd;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::*};
+use std::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::*};
 use std::sync::Mutex;
 
 /// The guest's memory, from physical address 0.
@@ -10,16 +11,30 @@ use std::sync::Mutex;
 pub struct Ram {
     base: *mut u8,
     size: u64,
-    /// For each page, whether an engine keeps something made from its contents, such as translated code.
-    watched: Vec<AtomicBool>,
+    notes: &'static [Note],
     changed: Mutex<Vec<u64>>,
-    any: AtomicBool,
+    /// How many changes nobody has dealt with yet.
+    any: AtomicU64,
+    settling: Mutex<()>,
+    /// The processors that use this memory.
+    pub crew: Crew,
+}
+const WATCHED: u64 = 1;
+const SETTLED: u64 = 2;
+/// What is known of a page.
+#[repr(C)]
+struct Note {
+    /// `WATCHED`: an engine keeps something made from the contents, such as translated code. `SETTLED`: all processors know that. Above these a number that
+    /// grows with each change while that is so, and when it ends. So what was made from the contents is still right if the number is the one from before.
+    state: AtomicU64,
+    /// One bit for each processor that may write there without asking.
+    writers: AtomicU64,
 }
 // SAFETY: all access is by atomic operations or by the kernel.
 unsafe impl Send for Ram {}
 unsafe impl Sync for Ram {}
 
-/// Numbers that memory can hold in any state.
+/// Numbers that memory can hold in any state. Other processors see what is read and written here in the order that x86 promises.
 pub trait Plain: Copy {
     fn get(p: *mut u8) -> Self;
     fn put(self, p: *mut u8);
@@ -28,8 +43,8 @@ pub trait Plain: Copy {
 }
 macro_rules! plain { ($($t:ty, $a:ty);*) => { $(impl Plain for $t {
     // SAFETY: only `Ram` calls these, with an aligned pointer into its memory.
-    fn get(p: *mut u8) -> Self { unsafe { (*(p as *const $a)).load(Relaxed) } }
-    fn put(self, p: *mut u8) { unsafe { (*(p as *const $a)).store(self, Relaxed) } }
+    fn get(p: *mut u8) -> Self { unsafe { (*(p as *const $a)).load(Acquire) } }
+    fn put(self, p: *mut u8) { unsafe { (*(p as *const $a)).store(self, Release) } }
     fn replace(self, p: *mut u8, new: Self) -> Result<Self, Self> { unsafe { (*(p as *const $a)).compare_exchange(self, new, SeqCst, SeqCst) } }
 })* } }
 plain!(u8, AtomicU8; u16, AtomicU16; u32, AtomicU32; u64, AtomicU64);
@@ -53,8 +68,15 @@ impl Ram {
             libc::madvise(base as _, size, libc::MADV_HUGEPAGE);
             base as *mut u8
         };
-        Ok(Ram { base, size: size as u64, watched: (0..size >> 12).map(|_| AtomicBool::new(false)).collect(),
-            changed: Mutex::new(vec![]), any: AtomicBool::new(false) })
+        // Linux gives memory for notes only where there is one.
+        // SAFETY: a new mapping that stays as long as the program. All zeros is a good note.
+        let notes = unsafe {
+            let n = size >> 12;
+            let p = libc::mmap(std::ptr::null_mut(), n * size_of::<Note>(), libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0);
+            if p == libc::MAP_FAILED { return Err(std::io::Error::last_os_error()) }
+            std::slice::from_raw_parts(p as *const Note, n)
+        };
+        Ok(Ram { base, size: size as u64, notes, changed: Mutex::new(vec![]), any: AtomicU64::new(0), settling: Mutex::new(()), crew: Crew::default() })
     }
     /// Where the last piece ends.
     pub fn size(&self) -> u64 { self.size }
@@ -107,6 +129,7 @@ impl Ram {
     pub fn copy(&self, from: u64, to: u64, len: u64, unit: u64) -> bool {
         if to > from && to - from < len || from > to && from - to < unit { return false }
         let (Some(a), Some(b)) = (self.host(from, len), self.host(to, len)) else { return false };
+        self.order();
         // SAFETY: both are RAM.
         unsafe { std::ptr::copy(a, b, len as usize) }
         self.wrote(to, len);
@@ -116,6 +139,7 @@ impl Ram {
     pub fn fill(&self, to: u64, len: u64, v: u64, unit: usize) -> bool {
         let Some(p) = self.host(to, len) else { return false };
         let b = v.to_le_bytes();
+        self.order();
         // SAFETY: the range is RAM.
         unsafe {
             if b[..unit].iter().all(|x| *x == b[0]) { p.write_bytes(b[0], len as usize) }
@@ -170,21 +194,60 @@ impl Ram {
     }
 
     /// Ask to be told when this page changes in another way than by the engine itself.
-    pub fn watch(&self, page: u64, on: bool) { if let Some(w) = self.watched.get(page as usize) { w.store(on, Relaxed) } }
-    pub fn is_watched(&self, page: u64) -> bool { self.watched.get(page as usize).is_some_and(|w| w.load(Relaxed)) }
+    pub fn watch(&self, page: u64, on: bool) {
+        let Some(n) = self.notes.get(page as usize) else { return };
+        if on { n.state.fetch_or(WATCHED, SeqCst); return fence(SeqCst) }
+        let mut v = n.state.load(SeqCst);
+        while v & WATCHED != 0 { match n.state.compare_exchange(v, (v | WATCHED | SETTLED) + 1, SeqCst, SeqCst) { Ok(_) => break, Err(now) => v = now } }
+    }
+    pub fn is_watched(&self, page: u64) -> bool { self.notes.get(page as usize).is_some_and(|n| n.state.load(SeqCst) & WATCHED != 0) }
+    /// A number that is another one after each change of a watched page. To be read before the page is watched, and that before its contents are read.
+    pub fn version(&self, page: u64) -> u64 { self.notes.get(page as usize).map_or(0, |n| n.state.load(Acquire) >> 2) }
+    /// Whether the page is watched and nobody writes there without telling any more.
+    pub fn is_settled(&self, page: u64) -> bool { self.notes.get(page as usize).is_some_and(|n| n.state.load(SeqCst) & SETTLED != 0) }
+    /// Watch the page, and have all who may write there forget that. Of several who want this at once each comes back when it is so. `me` must be outside.
+    pub fn settle(&self, page: u64, me: usize) {
+        let Some(n) = self.notes.get(page as usize) else { return };
+        let _one = self.settling.lock().unwrap();
+        while !self.is_settled(page) {
+            self.watch(page, true);
+            self.crew.ask(self.take_writers(page, me), page);
+            // Unless it is over already.
+            let v = n.state.load(SeqCst);
+            if v & WATCHED != 0 { let _ = n.state.compare_exchange(v, v | SETTLED, SeqCst, SeqCst); }
+        }
+    }
+    /// This processor may write to the page from now on, unless it is watched: that has to be looked at afterwards.
+    pub fn writes(&self, page: u64, processor: usize) { if self.crew.many() { if let Some(n) = self.notes.get(page as usize) { n.writers.fetch_or(1 << processor, SeqCst); } } }
+    /// The others who may write to this page, which is watched now. They have to be asked to forget that.
+    fn take_writers(&self, page: u64, me: usize) -> u64 { self.notes.get(page as usize).map_or(0, |n| n.writers.swap(0, SeqCst) & !(1 << me)) }
+    /// Other processors see what comes before this before what comes after it.
+    fn order(&self) { if self.crew.many() { fence(SeqCst) } }
     /// Something wrote there.
     pub fn wrote(&self, at: u64, len: u64) {
         if len == 0 { return }
+        // First the contents, then the look at the note. Who watches does it the other way round.
+        self.order();
         for p in at >> 12..=(at + len - 1) >> 12 {
-            if self.is_watched(p) { self.changed.lock().unwrap().push(p); self.any.store(true, Release) }
+            if self.is_watched(p) {
+                self.notes[p as usize].state.fetch_add(4, SeqCst);
+                let mut c = self.changed.lock().unwrap();
+                // One is enough until somebody takes it.
+                if c.last() != Some(&p) { c.push(p); self.any.fetch_add(1, SeqCst); }
+            }
         }
     }
-    /// The watched pages that changed since the last call.
-    pub fn take_changed(&self) -> Vec<u64> {
-        if !self.any.load(Relaxed) { return vec![] }
-        let mut v = self.changed.lock().unwrap();
-        self.any.store(false, Relaxed);
-        std::mem::take(&mut v)
+    /// Whether a change of a watched page has not been dealt with.
+    pub fn has_changed(&self) -> bool { self.any.load(SeqCst) != 0 }
+    /// Calls `f` with each watched page that has changed, and then watches it no longer. Only when all of that is done `has_changed` is false.
+    pub fn changes(&self, mut f: impl FnMut(u64)) {
+        while self.has_changed() {
+            let pages = std::mem::take(&mut *self.changed.lock().unwrap());
+            if pages.is_empty() { std::thread::yield_now(); continue }
+            let n = pages.len() as u64;
+            for p in pages { f(p); self.watch(p, false) }
+            self.any.fetch_sub(n, SeqCst);
+        }
     }
 }
 
@@ -215,12 +278,17 @@ mod tests {
         r.write(r.size() - 4, 7u64);
         assert_eq!(r.read::<u64>(r.size()), u64::MAX);
         assert!(r.host(u64::MAX, 2).is_none());
-        assert!(r.take_changed().is_empty());
+        let changes = || { let mut v = vec![]; r.changes(|p| v.push(p)); v };
+        assert!(changes().is_empty());
+        let old = r.version(3);
         r.watch(3, true);
+        assert_eq!(r.version(3), old);
         r.wrote(0x2fff, 2);
         r.wrote(0x4000, 1);
-        assert_eq!(r.take_changed(), [3]);
-        assert!(r.take_changed().is_empty());
+        assert!(r.version(3) != old && r.version(4) == 0);
+        let now = r.version(3);
+        assert_eq!(changes(), [3]);
+        assert!(!r.is_watched(3) && r.version(3) != now && changes().is_empty());
     }
 
     #[test]
@@ -242,7 +310,7 @@ mod tests {
             s.spawn(|| for _ in 0..20_000 { r.update(8, |v: u16| v.wrapping_add(1)); r.update(16, |v: u64| v + 1); });
         });
         assert_eq!((r.read::<u16>(8), r.read::<u64>(16)), (80_000u32 as u16, 80_000));
-        assert!(!r.take_changed().is_empty());
+        assert!(r.has_changed());
         assert!(r.update(9, |v: u16| v).is_none() && r.update(r.size(), |v: u8| v).is_none());
         std::thread::scope(|s| {
             s.spawn(|| for _ in 0..50_000 { r.write(24, 1u64); r.write(24, 0u64); });
@@ -262,7 +330,8 @@ mod tests {
         r.watch(1, true);
         assert_eq!(r.transfer(&f, Some(0), &[(0x100, 4), (0x1000, 4)], false).unwrap(), 8);
         assert_eq!(r.read::<u32>(0x100), u32::from_le_bytes(*b"\x7fELF"));
-        assert_eq!(r.take_changed(), [1]);
+        assert!(r.has_changed());
+        r.changes(|p| assert_eq!(p, 1));
         assert!(r.transfer(&f, Some(0), &[(r.size() - 2, 4)], false).is_err());
     }
 }

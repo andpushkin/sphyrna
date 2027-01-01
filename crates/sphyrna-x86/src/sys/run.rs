@@ -5,14 +5,14 @@ use crate::Cpu;
 use sphyrna_mem::End;
 use std::sync::atomic::{AtomicU64, Ordering::*};
 
-/// Decoded instructions by physical address, and the page that code comes from at present.
+/// Decoded instructions by physical address, with the version of their page, and the page that code comes from at present.
 pub struct Decoded {
-    all: Vec<(u64, Instruction)>,
+    all: Vec<(u64, u64, Instruction)>,
     /// Virtual page with its address space, and where it is.
     here: (u64, u64),
 }
 const KEPT: usize = 1 << 16;
-impl Default for Decoded { fn default() -> Self { Decoded { all: vec![(0, Instruction::default()); KEPT], here: (0, 0) } } }
+impl Default for Decoded { fn default() -> Self { Decoded { all: vec![(0, 0, Instruction::default()); KEPT], here: (0, 0) } } }
 
 impl Decoded {
     /// The physical address of `rip`.
@@ -25,17 +25,16 @@ impl Decoded {
         Ok(self.here.1 | rip & 4095)
     }
     pub fn moved(&mut self) { self.here = (0, 0) }
-    pub fn drop_page(&mut self, page: u64) { for a in page << 12..(page + 1) << 12 { self.all[a as usize % KEPT].0 = 0 } }
 
     pub fn at(&mut self, c: &mut Cpu, place: u64) -> Result<Instruction, Fault> {
-        let (at, i) = &self.all[place as usize % KEPT];
-        if *at == place && i.ip() == c.rip && crate::decoder_bits(i) == c.bits as u32 { return Ok(*i) }
+        let (at, version, i) = &self.all[place as usize % KEPT];
+        let now = c.machine().ram.version(place >> 12);
+        if *at == place && *version == now && i.ip() == c.rip && crate::decoder_bits(i) == c.bits as u32 { return Ok(*i) }
+        // The version from before this. If somebody changes the page from now on, what is found here counts only once.
+        c.machine().protect(place >> 12);
         let i = decode(c, place)?;
         // One that goes on in the next page depends on what is mapped there.
-        if place >> 12 == (place + i.len() as u64 - 1) >> 12 {
-            c.machine().protect(place >> 12);
-            self.all[place as usize % KEPT] = (place, i);
-        }
+        if place >> 12 == (place + i.len() as u64 - 1) >> 12 { self.all[place as usize % KEPT] = (place, now, i) }
         Ok(i)
     }
 }
@@ -70,28 +69,67 @@ pub fn shut_down(c: &mut Cpu) -> End {
     End::Reset
 }
 
+/// What to do next.
+pub enum Next { Run, Again, Over(End) }
+
+/// What happens between two instructions: devices, other processors, interrupts, and sleep.
+#[inline]
+pub fn between(c: &mut Cpu, pending: &AtomicU64) -> Next {
+    if (pending.load(Relaxed) != 0 && pending.swap(0, Acquire) != 0) | c.machine().touched.take() {
+        c.machine().serve();
+        let b = c.machine().bus.get_mut();
+        if let Some(e) = b.over() { b.poll(); return Next::Over(e) }
+        c.waiting = b.poll() as u64;
+        let mut called = false;
+        while let Some(call) = c.machine().bus.get_mut().call() { c.answer(call); called = true }
+        if called { c.machine().touched.set(true); return Next::Again }
+    }
+    if c.machine().parked { return sleep(c) }
+    let shadow = std::mem::take(&mut c.machine().shadow);
+    if c.machine().nmi && !c.machine().in_nmi && !shadow {
+        (c.machine().nmi, c.machine().in_nmi) = (false, true);
+        return if c.raise(Fault { vector: 2, error: None, address: 0 }) { Next::Again } else { Next::Over(shut_down(c)) }
+    }
+    if c.waiting != 0 && c.iflag != 0 {
+        c.machine().touched.set(true);
+        pending.store(1, Relaxed);
+        if !shadow {
+            if let Some(vector) = c.machine().bus.get_mut().interrupt() {
+                if !c.raise(Fault { vector, error: None, address: 0 }) { return Next::Over(shut_down(c)) }
+            }
+            return Next::Again
+        }
+    }
+    if c.machine().halted { return sleep(c) }
+    Next::Run
+}
+fn sleep(c: &mut Cpu) -> Next {
+    c.machine().outside(|s| s.bus.get_mut().sleep());
+    c.machine().touched.set(true);
+    Next::Again
+}
+
+/// Before the first instruction, on the thread that is the processor from then on.
+pub fn begin(c: &mut Cpu, pending: &'static AtomicU64) {
+    let s = c.machine();
+    let many = s.ram.crew.many();
+    s.ram.crew.attach(s.number, pending);
+    s.outside(|_| ());
+    c.ordered = many as u64;
+}
+
+/// After the last instruction. Nobody has to wait for this processor any more.
+pub fn over(c: &mut Cpu, e: End) -> End { let s = c.machine(); s.ram.crew.leave(s.number); e }
+
 /// Run until the guest asks for power off or a reset, without translation.
-pub fn interpret(c: &mut Cpu, pending: &AtomicU64) -> End {
+pub fn interpret(c: &mut Cpu, pending: &'static AtomicU64) -> End {
+    begin(c, pending);
     let mut d = Decoded::default();
     loop {
-        if (pending.load(Relaxed) != 0 && pending.swap(0, Acquire) != 0) | c.machine().touched.take() {
-            let b = c.machine().bus.get_mut();
-            if let Some(e) = b.over() { b.poll(); return e }
-            c.waiting = b.poll() as u64;
-        }
-        let shadow = std::mem::take(&mut c.machine().shadow);
-        if c.waiting != 0 && c.iflag != 0 {
-            c.machine().touched.set(true);
-            if !shadow {
-                if let Some(vector) = c.machine().bus.get_mut().interrupt() {
-                    if !c.raise(Fault { vector, error: None, address: 0 }) { return shut_down(c) }
-                }
-                continue
-            }
-        }
-        if c.machine().halted { c.machine().bus.get_mut().sleep(); c.machine().touched.set(true); continue }
-        for p in c.machine().ram.take_changed() { d.drop_page(p); c.machine().ram.watch(p, false) }
+        match between(c, pending) { Next::Run => {} Next::Again => continue, Next::Over(e) => return over(c, e) }
+        // Instructions that were decoded before know that by themselves.
+        c.machine().ram.changes(|_| ());
         if std::mem::take(&mut c.machine().forget) { d.moved() }
-        if let Err(f) = d.place(c).and_then(|p| d.at(c, p)).and_then(|i| step(c, &i)) { if !c.raise(f) { return shut_down(c) } }
+        if let Err(f) = d.place(c).and_then(|p| d.at(c, p)).and_then(|i| step(c, &i)) { if !c.raise(f) { let e = shut_down(c); return over(c, e) } }
     }
 }

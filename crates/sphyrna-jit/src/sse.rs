@@ -24,7 +24,7 @@ impl Tr {
             return;
         }
         // There is no ordered load of a vector: two halves.
-        let b = self.full(i);
+        let b = self.full(1 << size, i, false);
         self.load_at(size.min(3), 1, Addr::Off(b, 0));
         if size == 4 {
             self.a.add_i(true, 5, b, 8);
@@ -41,7 +41,7 @@ impl Tr {
             }
             return;
         }
-        let b = self.full(i);
+        let b = self.full(1 << size, i, true);
         if size == 2 { self.a.fgen(false, false, 6, 1, v) } else { self.a.fgen(true, true, 6, 1, v) }
         if size == 4 {
             // Both parts can fault, but neither changes the guest's registers.
@@ -76,7 +76,7 @@ impl Tr {
     /// Two halves of 256 bits in memory.
     fn pair_at(&mut self, load: bool, lo: R, hi: R, i: &Instruction) {
         if self.ordered {
-            let b = self.full(i);
+            let b = self.full(32, i, !load);
             for k in 0..4 {
                 let r = if k == 0 { b } else { self.a.add_i(true, 5, b, 8 * k); 5 };
                 let (v, t) = (if k < 2 { lo } else { hi }, 1 + k as R);

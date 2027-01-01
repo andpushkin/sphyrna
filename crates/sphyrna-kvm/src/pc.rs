@@ -3,7 +3,7 @@
 use crate::ioctl;
 use crate::x86::vm::{Regs, Segment, Sregs, Table, CREATE_VCPU, CREATE_VM, GET_CPUID, GET_SREGS, RUN, RUN_SIZE, SET_CPUID, SET_MEMORY, SET_MSRS, SET_REGS, SET_SREGS};
 use sphyrna_machine::pc::{boot::Start, Machine};
-use sphyrna_mem::{Bus, End, PcBus};
+use sphyrna_mem::End;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -187,7 +187,7 @@ impl Processor {
                             let mut v = [0; 4];
                             for (j, b) in v.iter_mut().enumerate().take(size) { *b = data.add(j).read_volatile() }
                             m.port_out(port, size, u32::from_le_bytes(v))
-                        } else { for (j, b) in m.port_in(port, size).to_le_bytes().into_iter().enumerate().take(size) { data.add(j).write_volatile(b) } }
+                        } else { for (j, b) in m.port_in(port).to_le_bytes().into_iter().enumerate().take(size) { data.add(j).write_volatile(b) } }
                     }
                     if let Some(end) = m.over() { return Ok(end) }
                     // Text without the end of a line is written soon, but not letter by letter.
@@ -201,7 +201,7 @@ impl Processor {
                     if field(52).read_volatile() == 0 { data.write_volatile(m.read(at, size)) }
                     else {
                         let v = data.read_volatile();
-                        m.write(at, size, if size < 8 { v & ((1 << (8 * size)) - 1) } else { v })
+                        m.write(at, if size < 8 { v & ((1 << (8 * size)) - 1) } else { v })
                     }
                 },
                 // An exception while handling one while handling one: a real computer starts again.

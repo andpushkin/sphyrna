@@ -11,11 +11,16 @@ pub const SIZE: usize = 128 << 20;
 // An address where a write was tried again, and how often in a row.
 thread_local! { static RETRY: std::cell::Cell<(u64, u32)> = const { std::cell::Cell::new((0, 0)) }; }
 
+/// The same memory twice: written through one address, run through the other.
+#[derive(Clone, Copy)]
+pub struct Words { rw: *mut u32, pub rx: u64 }
+// SAFETY: the mapping stays as long as the program. Single words are changed in one step, and all else only by the owner of `Memory`.
+unsafe impl Send for Words {}
+unsafe impl Sync for Words {}
+
 /// Memory for translated code, and the pieces around all blocks.
 pub struct Memory {
-    // The same memory twice: written through one address, run through the other.
-    rw: *mut u32,
-    pub rx: u64,
+    pub words: Words,
     /// In instructions, as are all positions here.
     pub used: usize,
     pub stubs: Stubs,
@@ -23,8 +28,7 @@ pub struct Memory {
 }
 #[derive(Clone, Copy, Default)]
 pub struct Stubs { pub enter_step: usize, pub exit: usize, pub step: usize, pub ret_miss: usize, pub leave: usize, pub miss: usize, pub look: usize, pub x87: x87::Routines }
-// SAFETY: the pointer is to its own mapping, used by one owner.
-unsafe impl Send for Memory {}
+impl std::ops::Deref for Memory { type Target = Words; fn deref(&self) -> &Words { &self.words } }
 
 pub struct Cache {
     pub code: Memory,
@@ -75,6 +79,54 @@ fn is_code(pc: u64) -> bool {
     unsafe { libc::dladdr(pc as _, &mut i) != 0 }
 }
 
+impl Words {
+    pub fn addr(&self, at: usize) -> u64 { self.rx + at as u64 * 4 }
+    /// The position of an address in the code, or something that is none.
+    pub fn place(&self, a: u64) -> usize { (a.wrapping_sub(self.rx) / 4) as usize }
+    /// Make written instructions visible to the instruction fetch of all cores.
+    fn sync(&self, at: usize, n: usize) {
+        unsafe {
+            let (w, x) = (self.rw.add(at) as u64, self.addr(at));
+            let len = n as u64 * 4;
+            use std::arch::asm;
+            let mut a = w & !15;
+            while a < w + len { asm!("dc cvau, {a}", a = in(reg) a); a += 16 }
+            asm!("dsb ish");
+            let mut a = x & !15;
+            while a < x + len { asm!("ic ivau, {a}", a = in(reg) a); a += 16 }
+            asm!("dsb ish", "isb");
+        }
+    }
+    pub fn patch(&self, at: usize, v: u32) {
+        unsafe { (*(self.rw.add(at) as *const std::sync::atomic::AtomicU32)).store(v, std::sync::atomic::Ordering::Release) }
+        self.sync(at, 1);
+    }
+    pub fn read(&self, at: usize) -> u32 { unsafe { (*(self.rw.add(at) as *const std::sync::atomic::AtomicU32)).load(Relaxed) } }
+
+    /// The access at host address `pc` was not aligned, which `ldapr` and `stlr` do not allow.
+    /// Change it to a plain one with a fence, for good. Gives the address to go on at. Several threads can do this at once.
+    pub fn fence_unaligned(&self, pc: u64) -> Option<u64> {
+        let at = self.place(pc);
+        let w = self.read(at);
+        let (size, regs) = (w >> 30, w & 0x3ff);
+        if w & 0x3fff_fc00 == 0x38bf_c000 {
+            self.patch(at + 1, 0xd503_39bf);
+            self.patch(at, 0x3940_0000 | size << 30 | regs);
+            Some(pc)
+        } else if w & 0x3fff_fc00 == 0x089f_fc00 {
+            self.patch(at - 1, 0xd503_3bbf);
+            // Another thread can be between the two: past the old `nop`, and about to do a store that
+            // no longer orders itself. This is a barrier in all of them.
+            barrier_everywhere();
+            self.patch(at, 0x3900_0000 | size << 30 | regs);
+            Some(pc - 4)
+        } else if w & 0x3fff_fc00 == 0x3940_0000 {
+            // Another thread came here first and has done it.
+            Some(pc)
+        } else { (w & 0x3fff_fc00 == 0x3900_0000 && self.read(at - 1) == 0xd503_3bbf).then_some(pc - 4) }
+    }
+}
+
 impl Memory {
     pub fn new() -> Self {
         let (rw, rx) = unsafe {
@@ -87,7 +139,7 @@ impl Memory {
             r
         };
         RX.store(rx as u64, Relaxed);
-        Memory { rw: rw as _, rx: rx as u64, used: 0, stubs: Stubs::default(), links: 0 }
+        Memory { words: Words { rw: rw as _, rx: rx as u64 }, used: 0, stubs: Stubs::default(), links: 0 }
     }
     /// A copy of the code in memory of its own, for a new process.
     pub fn copy(&self) -> i32 {
@@ -115,7 +167,6 @@ impl Memory {
     }
 
     pub fn enter(&self) -> extern "C" fn(&mut Cpu, u64) { unsafe { std::mem::transmute(self.rx) } }
-    pub fn addr(&self, at: usize) -> u64 { self.rx + at as u64 * 4 }
 
     pub fn write(&mut self, code: &[u32]) -> usize {
         let at = self.used;
@@ -125,27 +176,6 @@ impl Memory {
         self.sync(at, code.len());
         at
     }
-    /// Make written instructions visible to the instruction fetch of all cores.
-    fn sync(&self, at: usize, n: usize) {
-        unsafe {
-            let (w, x) = (self.rw.add(at) as u64, self.addr(at));
-            let len = n as u64 * 4;
-            use std::arch::asm;
-            let mut a = w & !15;
-            while a < w + len { asm!("dc cvau, {a}", a = in(reg) a); a += 16 }
-            asm!("dsb ish");
-            let mut a = x & !15;
-            while a < x + len { asm!("ic ivau, {a}", a = in(reg) a); a += 16 }
-            asm!("dsb ish", "isb");
-        }
-    }
-    pub fn patch(&self, at: usize, v: u32) {
-        unsafe { (*(self.rw.add(at) as *const std::sync::atomic::AtomicU32)).store(v, std::sync::atomic::Ordering::Release) }
-        self.sync(at, 1);
-    }
-    pub fn read(&self, at: usize) -> u32 { unsafe { self.rw.add(at).read() } }
-
-    /// Let the jump at `site` go to `host` directly.
     /// The target of the jump at `site` is not always the same code: look for it each time without leaving.
     pub fn look(&mut self, site: u64) {
         let site = ((site - self.rx) / 4) as usize;
@@ -156,8 +186,7 @@ impl Memory {
             if w >> 26 == 5 && to(at, w) == self.stubs.exit { return self.patch(at, 0x1400_0000 | (self.stubs.look as i64 - at as i64) as u32 & 0x03ff_ffff) }
         }
     }
-    /// The position of an address in the code, or something that is none.
-    pub fn place(&self, a: u64) -> usize { (a.wrapping_sub(self.rx) / 4) as usize }
+    /// Let the jump at `site` go to `host` directly.
     pub fn link(&mut self, site: u64, cond: u64, host: u64) {
         self.links += 1;
         let at = ((site - self.rx) / 4) as usize;
@@ -307,33 +336,14 @@ impl Cache {
         }
     }
 
-    /// The access at host address `pc` was not aligned, which `ldapr` and `stlr` do not allow.
-    /// Change it to a plain one with a fence, for good. Gives the address to go on at.
+    /// The access at host address `pc` was not aligned. Gives the address to go on at.
     pub fn fence_unaligned(&mut self, pc: u64) -> Option<u64> {
-        let at = ((pc - self.code.rx) / 4) as usize;
-        let w = self.code.read(at);
-        let (size, regs) = (w >> 30, w & 0x3ff);
-        if w & 0x3fff_fc00 == 0x38bf_c000 {
-            self.code.patch(at + 1, 0xd503_39bf);
-            self.code.patch(at, 0x3940_0000 | size << 30 | regs);
-            Some(pc)
-        } else if w & 0x3fff_fc00 == 0x089f_fc00 {
-            self.code.patch(at - 1, 0xd503_3bbf);
-            // Another thread can be between the two: past the old `nop`, and about to do a store that
-            // no longer orders itself. This is a barrier in all of them.
-            barrier_everywhere();
-            self.code.patch(at, 0x3900_0000 | size << 30 | regs);
-            Some(pc - 4)
-        } else if w & 0x3fff_fc00 == 0x3940_0000 {
-            // Another thread came here first and has done it.
-            Some(pc)
-        } else if w & 0x3fff_fc00 == 0x3900_0000 && self.code.read(at - 1) == 0xd503_3bbf {
-            Some(pc - 4)
-        } else {
+        self.code.fence_unaligned(pc).or_else(|| {
             // No other instruction can do an atomic operation there: interpret it.
+            let at = self.code.place(pc);
             let (start, b) = self.by_place.range(..=at).next_back()?;
             b.atomics.iter().find(|(s, _)| *s as usize == at - start).map(|(_, to)| self.code.addr(start + *to as usize))
-        }
+        })
     }
 
     pub fn guest_pc(&self, host: u64) -> Option<u64> {

@@ -55,6 +55,8 @@ impl Tr {
             self.a.add(!self.narrow, 0, 0, 5, Lsl, 0);
         }
         self.check(r, bytes, write);
+        // What is ordered takes only an address in one register.
+        if self.ordered { self.a.add(true, 30, 30, r, Lsl, 0); return Addr::Off(30, 0) }
         Addr::Index(30, r, false)
     }
 
@@ -87,10 +89,10 @@ impl Tr {
         self.address_into(0, i);
         Addr::Off(0, 0)
     }
-    /// The address in one register.
-    pub fn full(&mut self, i: &Instruction) -> R {
-        debug_assert!(!self.machine);
-        match self.addr(3, i, true) {
+    /// The address of `bytes` bytes in one register.
+    pub fn full(&mut self, bytes: u32, i: &Instruction, write: bool) -> R {
+        let place = if self.machine { self.found(bytes, i, write) } else { self.addr(3, i, write) };
+        match place {
             Addr::Off(b, 0) => b,
             Addr::Off(b, d) => { self.add_const(0, b, d); 0 }
             Addr::Index(b, x, s) => { self.a.add(true, 0, b, x, Lsl, if s { 3 } else { 0 }); 0 }
@@ -115,7 +117,7 @@ impl Tr {
     /// Where the operand in memory is, if it will be written, or will be read and written.
     pub fn place(&mut self, size: u32, i: &Instruction) -> Addr { self.place_for(size, i, true) }
     fn place_for(&mut self, size: u32, i: &Instruction, write: bool) -> Addr {
-        if self.ordered { Addr::Off(self.full(i), 0) } else { self.addr(size, i, write) }
+        if self.ordered { Addr::Off(self.full(1 << size, i, write), 0) } else { self.addr(size, i, write) }
     }
     pub fn load(&mut self, size: u32, t: R, i: &Instruction) { let p = self.place_for(size, i, false); self.load_at(size, t, p) }
     pub fn store(&mut self, size: u32, t: R, i: &Instruction) { let p = self.place(size, i); self.store_at(size, t, p) }
@@ -164,8 +166,8 @@ impl Tr {
         let (wide, sz) = (size == 8, if size.is_power_of_two() { log2(size) } else { 0 });
         match m {
             Nop | Endbr64 | Endbr32 | Pause | Rdsspd | Rdsspq | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Prefetchw | Prefetch => {}
-            // A machine has one processor, and devices do their part on its thread.
-            Lfence | Mfence | Sfence if self.machine => {}
+            // With one processor nobody sees the order: devices do their part on its thread.
+            Lfence | Mfence | Sfence if self.alone() => {}
             Lfence | Sfence if !self.ordered => {}
             Lfence | Mfence | Sfence => self.a.dmb_ish(),
             Mov | Movnti => {
@@ -255,7 +257,7 @@ impl Tr {
 
             Add | Sub | Cmp | And | Or | Xor | Test | Adc | Sbb | Inc | Dec | Neg => return self.alu(i, m, size),
             Not => {
-                if i.has_lock_prefix() && !self.machine { return false }
+                if i.has_lock_prefix() && !self.alone() { return false }
                 if Self::is_mem(i, 0) {
                     let p = self.place(sz, i);
                     self.load_at(sz, 1, p);
@@ -471,7 +473,7 @@ impl Tr {
                 self.set(Flags::Add);
             }
             Bt | Bts | Btr | Btc => {
-                if size < 4 || i.has_lock_prefix() && !self.machine || Self::is_mem(i, 0) && i.op1_kind() == OpKind::Register { return false }
+                if size < 4 || i.has_lock_prefix() && !self.alone() || Self::is_mem(i, 0) && i.op1_kind() == OpKind::Register { return false }
                 let bits = size as u32 * 8;
                 let p = Self::is_mem(i, 0).then(|| self.place(sz, i));
                 let s = if let Some(p) = p { self.load_at(sz, 1, p); 1 } else { host(i.op0_register()) };
@@ -497,15 +499,15 @@ impl Tr {
                 let b = i.op1_register();
                 if Self::is_mem(i, 0) {
                     if size < 4 && high(b) { return false }
-                    if self.machine {
+                    if self.alone() {
                         let p = self.place(sz, i);
                         self.load_at(sz, 1, p);
                         self.store_at(sz, host(b), p);
                         self.set_reg(b, 1);
                         return true;
                     }
-                    let a = self.full(i);
-                    self.atomic_next(i.ip()); self.a.atomic(8, sz, host(b), 1, a);
+                    let a = self.full(size as u32, i, true);
+                    self.atomic_next(i.ip(), sz, a); self.a.atomic(8, sz, host(b), 1, a);
                     self.set_reg(b, 1)
                 } else {
                     let a = i.op0_register();
@@ -519,14 +521,14 @@ impl Tr {
             Xadd => {
                 if !Self::is_mem(i, 0) || size < 4 || !i.has_lock_prefix() { return false }
                 let b = host(i.op1_register());
-                if self.machine {
+                if self.alone() {
                     let p = self.place(sz, i);
                     self.load_at(sz, 1, p);
                     self.a.add(wide, 3, 1, b, Lsl, 0);
                     self.store_at(sz, 3, p)
                 } else {
-                    let a = self.full(i);
-                    self.atomic_next(i.ip()); self.a.atomic(0, sz, b, 1, a)
+                    let a = self.full(size as u32, i, true);
+                    self.atomic_next(i.ip(), sz, a); self.a.atomic(0, sz, b, 1, a)
                 }
                 if self.need(FA) { self.a.eor(true, AF, 1, b, Lsl, 0) }
                 if self.need(FLAGS) { self.a.adds(wide, 3, 1, b, Lsl, 0); self.set(Flags::Add); self.parity(3) }
@@ -536,16 +538,16 @@ impl Tr {
             Cmpxchg => {
                 if !Self::is_mem(i, 0) || size < 4 { return false }
                 let b = host(i.op1_register());
-                if self.machine {
+                if self.alone() {
                     let p = self.place(sz, i);
                     self.load_at(sz, 1, p);
                     self.a.subs(wide, 3, gpr(0), 1, Lsl, 0);
                     self.a.csel(wide, 0, 2, b, 1, cc::EQ);
                     self.store_at(sz, 2, p)
                 } else {
-                    let a = self.full(i);
+                    let a = self.full(size as u32, i, true);
                     self.a.mov(wide, 1, gpr(0));
-                    self.atomic_next(i.ip()); self.a.casal(sz, 1, b, a);
+                    self.atomic_next(i.ip(), sz, a); self.a.casal(sz, 1, b, a);
                     self.a.subs(wide, 3, gpr(0), 1, Lsl, 0)
                 }
                 if self.need(FA) { self.a.eor(true, AF, gpr(0), 1, Lsl, 0) }
@@ -623,7 +625,7 @@ impl Tr {
         }
         if matches!(m, Adc | Sbb) && size < 4 { return false }
         // With one processor every instruction is atomic, as interrupts come between them.
-        if i.has_lock_prefix() && !self.machine { return self.locked(i, m, size, want) }
+        if i.has_lock_prefix() && !self.alone() { return self.locked(i, m, size, want) }
         if keeps_c && self.need(FC) { self.save_flags(FC) }
 
         // The immediate, as large as the operation.
@@ -758,13 +760,13 @@ impl Tr {
         let keeps_c = matches!(m, Inc | Dec);
         if keeps_c && self.need(FC) { return false }
         let b = if keeps_c { self.a.imm(2, 1); 2 } else if i.op1_kind() == OpKind::Register { host(i.op1_register()) } else { self.a.imm(2, i.immediate(1)); 2 };
-        let a = self.full(i);
+        let a = self.full(size as u32, i, true);
         let op = match m {
-            Add | Inc => { self.atomic_next(i.ip()); self.a.atomic(0, sz, b, 1, a); 0 }
-            Sub | Dec => { self.a.sub(true, 4, ZR, b, Lsl, 0); self.atomic_next(i.ip()); self.a.atomic(0, sz, 4, 1, a); 1 }
-            And => { self.a.orn(true, 4, ZR, b); self.atomic_next(i.ip()); self.a.atomic(1, sz, 4, 1, a); 2 }
-            Or => { self.atomic_next(i.ip()); self.a.atomic(3, sz, b, 1, a); 3 }
-            Xor => { self.atomic_next(i.ip()); self.a.atomic(2, sz, b, 1, a); 4 }
+            Add | Inc => { self.atomic_next(i.ip(), sz, a); self.a.atomic(0, sz, b, 1, a); 0 }
+            Sub | Dec => { self.a.sub(true, 4, ZR, b, Lsl, 0); self.atomic_next(i.ip(), sz, a); self.a.atomic(0, sz, 4, 1, a); 1 }
+            And => { self.a.orn(true, 4, ZR, b); self.atomic_next(i.ip(), sz, a); self.a.atomic(1, sz, 4, 1, a); 2 }
+            Or => { self.atomic_next(i.ip(), sz, a); self.a.atomic(3, sz, b, 1, a); 3 }
+            Xor => { self.atomic_next(i.ip(), sz, a); self.a.atomic(2, sz, b, 1, a); 4 }
             _ => return false,
         };
         if want == 0 { return true }

@@ -1,7 +1,7 @@
 //! Runs the processor of a whole machine: interrupts, exceptions, and the code in between.
 use crate::block::{self, gpr, lookup_in, Block, Flags, Source, AF, CPU, HERE, LUT, NZCV, N_GPR, PF, RETURNS};
 use crate::zero::Zeros;
-use crate::cache::{choose, Memory, Stubs, SIZE};
+use crate::cache::{choose, Memory, Stubs, Words, SIZE};
 use crate::{COND, LOOKUP, RETURN, SHADOW, SHADOW_TOP, STEP, WHY};
 use sphyrna_a64::{Asm, SP};
 use sphyrna_mem::End;
@@ -11,9 +11,10 @@ use sphyrna_x86::iced_x86::Instruction;
 use sphyrna_x86::sys::{self, Fault};
 use sphyrna_x86::Cpu;
 use std::sync::atomic::{AtomicU64, Ordering::*};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 pub use sys::run::flag;
-use sys::run::{decode, shut_down, Decoded};
+use sys::run::{begin, between, decode, over, shut_down, Decoded, Next};
 
 // More values of `WHY`, besides 0 (find `rip`), 1 (interpret) and the address of a jump.
 /// The TLB could not be filled; `spill` says where.
@@ -42,11 +43,36 @@ struct Cache {
     /// Where pages of kernel code are in physical memory.
     kernel_pages: HashMap<u64, (u64, Vec<usize>)>,
     pages: HashMap<u64, Vec<usize>>,
-    by_place: BTreeMap<usize, (Block, Key)>,
+    by_place: Arc<Places>,
+    /// Several processors run this, so all must see each other's accesses in order.
+    many: bool,
     start: usize,
     dropped: u64,
     emptied: u64,
 }
+/// The blocks by their position in the code. This lock is never held while waiting for anything else, so a processor can take it at any time.
+type Places = Mutex<BTreeMap<usize, (Block, Key)>>;
+
+/// The translated code of a machine, for all of its processors.
+pub struct Store { cache: Mutex<Cache>, places: Arc<Places>, enter: extern "C" fn(&mut Cpu, u64) }
+impl Store {
+    pub fn new(processors: usize) -> Arc<Store> {
+        let cache = Cache::new(processors > 1);
+        WORDS.get_or_init(|| cache.code.words);
+        Arc::new(Store { places: cache.by_place.clone(), enter: cache.code.enter(), cache: Mutex::new(cache) })
+    }
+    /// Who waits for this is outside: the one who has it may want something of all others.
+    fn lock(&self, c: &mut Cpu) -> MutexGuard<'_, Cache> {
+        match self.cache.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::WouldBlock) => c.machine().outside(|_| self.cache.lock().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+/// For the handler of signals, which takes no lock.
+static WORDS: OnceLock<Words> = OnceLock::new();
+
 #[derive(Clone, Copy)]
 enum Key { Shared(u64, u64), Kernel(u64), Special(u64) }
 
@@ -64,13 +90,19 @@ impl Reader<'_> {
     fn read(&mut self, pc: u64) -> Option<Instruction> {
         if self.relative && pc >> 12 != self.start >> 12 { return None }
         let place = self.place(pc)?;
+        let i = self.decode(pc, place)?;
+        let last = pc + i.len() as u64 - 1;
+        if last >> 12 == pc >> 12 { return Some(i) }
+        if self.relative { return None }
+        // Until now another processor could change the next page without telling.
+        self.place(last)?;
+        self.decode(pc, place)
+    }
+    fn decode(&mut self, pc: u64, place: u64) -> Option<Instruction> {
         let rip = std::mem::replace(&mut self.c.rip, pc);
         let i = decode(self.c, place).ok();
         self.c.rip = rip;
-        let i = i.filter(|i| !i.is_invalid())?;
-        let last = pc + i.len() as u64 - 1;
-        if last >> 12 != pc >> 12 { if self.relative { return None } self.place(last)?; }
-        Some(i)
+        i.filter(|i| !i.is_invalid())
     }
 }
 impl Source for Reader<'_> {
@@ -87,13 +119,13 @@ impl Source for Reader<'_> {
 }
 
 impl Cache {
-    fn new() -> Cache {
+    fn new(many: bool) -> Cache {
         let mut code = Memory::new();
         let mut a = Asm::default();
         runtime(&mut a, &mut code.stubs);
         code.write(&a.code);
         Cache { start: code.used, code, shared: HashMap::new(), kernel: HashMap::new(), special: HashMap::new(), knows: HashMap::new(), kernel_pages: HashMap::new(), pages: HashMap::new(),
-            by_place: BTreeMap::new(), dropped: 0, emptied: 0 }
+            by_place: Arc::default(), many, dropped: 0, emptied: 0 }
     }
 
     /// The translation for `rip`, whether jumps to that address can go there directly from now on, and if only the last one can.
@@ -108,8 +140,16 @@ impl Cache {
         let (mut zero, at) = choose(zero, self.special.get(&place));
         if let Some(at) = at { return Ok((self.code.addr(at), true, true)) }
         if user && zero == 0 { if let Some(at) = self.shared.get(&(place, 0)) { return Ok((self.code.addr(*at), true, false)) } }
-        let i = decode(c, real)?;
-        let last = rip + i.len() as u64 - 1;
+        // First this, as another processor can change the code at any time. It has to tell from then on.
+        c.machine().protect(real >> 12);
+        let mut i = decode(c, real)?;
+        let mut last = rip + i.len() as u64 - 1;
+        if last >> 12 != rip >> 12 {
+            let next = c.machine().fetch(last)?;
+            c.machine().protect(next >> 12);
+            i = decode(c, real)?;
+            last = rip + i.len() as u64 - 1;
+        }
         let key = if !user { Key::Kernel(rip | mark) } else if last >> 12 == rip >> 12 { if zero == 0 { Key::Shared(place, 0) } else { Key::Special(place) } } else {
             zero = 0;
             let next = c.machine().fetch(last)? & !4095;
@@ -122,7 +162,7 @@ impl Cache {
         let mut r = Reader { c, relative: user, start: rip, first: Some(i), pages: vec![], stubs: self.code.stubs };
         r.place(rip);
         r.place(last);
-        let (code, mut b) = block::translate(&mut r, self.code.used, rip, false, zero);
+        let (code, mut b) = block::translate(&mut r, self.code.used, rip, self.many, zero);
         let pages = r.pages;
         let at = self.code.write(&code);
         b.len = code.len();
@@ -140,12 +180,13 @@ impl Cache {
             let known = if user { self.shared.get(&(place & !4095 | to & 4095, 0)) } else { self.kernel.get(&(to | mark)) };
             if let Some(t) = known { let t = self.code.addr(*t); self.code.link(self.code.addr(at + site), cond.map_or(0, |c| self.code.addr(at + c)), t) }
         }
-        self.by_place.insert(at, (b, key));
+        self.by_place.lock().unwrap().insert(at, (b, key));
         Ok((self.code.addr(at), !matches!(key, Key::Shared(_, 1..)), matches!(key, Key::Special(_))))
     }
 
     fn drop_block(&mut self, at: usize) {
-        let Some((b, key)) = self.by_place.get(&at) else { return };
+        let places = self.by_place.lock().unwrap();
+        let Some((b, key)) = places.get(&at) else { return };
         let live = match key {
             Key::Shared(p, n) => self.shared.get(&(*p, *n)) == Some(&at) && self.shared.remove(&(*p, *n)).is_some(),
             Key::Special(p) => self.special.get_mut(p).and_then(|v| Some(v.swap_remove(v.iter().position(|x| x.1 == at)?))).is_some(),
@@ -163,26 +204,32 @@ impl Cache {
         for v in moved { for at in self.kernel_pages.remove(&v).unwrap().1 { self.drop_block(at) } }
     }
 
-    /// Start again with nothing.
+    /// Start again with nothing. The other processors wait outside, and find out when they come back.
     fn empty(&mut self, c: &mut Cpu) {
-        self.emptied += 1;
-        self.code.used = self.start;
-        for p in self.pages.keys() { c.machine().ram.watch(*p, false) }
-        self.shared.clear();
-        self.special.clear();
-        self.knows.clear();
-        self.kernel.clear();
-        self.kernel_pages.clear();
-        self.pages.clear();
-        self.by_place.clear();
+        let (ram, me) = (c.machine().ram.clone(), c.machine().number);
+        ram.crew.alone(me, || {
+            self.emptied += 1;
+            self.code.used = self.start;
+            for p in self.pages.keys() { ram.watch(*p, false) }
+            self.shared.clear();
+            self.special.clear();
+            self.knows.clear();
+            self.kernel.clear();
+            self.kernel_pages.clear();
+            self.pages.clear();
+            self.by_place.lock().unwrap().clear();
+        });
         c.machine().forget_code();
         c.jit[WHY] = 0;
     }
+}
 
+impl Store {
     /// Translated code left at an address that the TLB does not have. Put the guest's state together.
     fn recover(&self, c: &mut Cpu) {
-        let at = (c.spill.x[5] - self.code.rx) as usize / 4;
-        let (start, (b, _)) = self.by_place.range(..=at).next_back().expect("a place in a block");
+        let at = WORDS.get().unwrap().place(c.spill.x[5]);
+        let places = self.places.lock().unwrap();
+        let (start, (b, _)) = places.range(..=at).next_back().expect("a place in a block");
         let k = b.sites.binary_search_by_key(&(at - start), |s| s.at as usize).expect("a known place");
         let s = &b.sites[k];
         c.rip = if c.machine().cpl == 3 { c.jit[PLACE] & !4095 | s.pc & 4095 } else { s.pc };
@@ -207,6 +254,12 @@ extern "C" fn miss(c: &mut Cpu, a: u64, what: u64) -> u64 {
     match c.machine().miss(a, what as usize & 0xff, what >> 8 != 0) { Some(d) => d, None => { c.jit[WHY] = ABSENT; 0 } }
 }
 
+/// Code that another processor has changed is seen from here on. On x86 a processor does that in `cpuid`, `iret` and others.
+fn refetch() {
+    // SAFETY: changes nothing that a program can see.
+    unsafe { std::arch::asm!("isb", options(nostack, preserves_flags)) }
+}
+
 /// Interpret one instruction for translated code. Not 0: leave it.
 extern "C" fn step(c: &mut Cpu, i: &Instruction) -> u64 {
     let mut i = *i;
@@ -222,9 +275,10 @@ extern "C" fn step(c: &mut Cpu, i: &Instruction) -> u64 {
     let bits = c.bits;
     let r = sys::step(c, &i);
     if c.machine().touched.get() || c.waiting != 0 && c.iflag != 0 { c.pending = 1 }
+    if c.ordered != 0 && i.mnemonic() == sphyrna_x86::iced_x86::Mnemonic::Cpuid { refetch() }
     match r {
-        // What comes next may be for another size of code, or segments count now.
-        Ok(()) if c.rip == i.next_ip() && c.bits == bits && c.flat => 0,
+        // What comes next may be for another size of code, or segments count now, or it has just been written over.
+        Ok(()) if c.rip == i.next_ip() && c.bits == bits && c.flat && !c.machine().ram.has_changed() => 0,
         Ok(()) => { c.jit[WHY] = 0; 1 }
         Err(f) => { c.machine().fault = Some(f); c.jit[WHY] = FAULT; 1 }
     }
@@ -346,7 +400,7 @@ impl Returns {
     fn clear(&self) { unsafe { self.0.add(4096).write_bytes(0, RETURNS_SIZE) } }
 }
 
-/// The only fault that is no mistake of this program: too many calls without a return.
+/// Two faults are no mistake of this program: too many calls without a return, and an ordered access to an address that is not aligned.
 extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     // SAFETY: the kernel's arguments; in translated code x28 is the processor.
     unsafe {
@@ -355,6 +409,7 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
         if m.pc.wrapping_sub(crate::RX.load(Relaxed)) < SIZE as u64 {
             let c = &*(m.regs[CPU as usize] as *const Cpu);
             if addr.wrapping_sub(c.jit[SHADOW_TOP] - RETURNS_SIZE as u64 - 4096) < 4096 { m.regs[RETURNS as usize] = c.jit[SHADOW_TOP]; return }
+            if sig == libc::SIGBUS && (*info).si_code == libc::BUS_ADRALN { if let Some(pc) = WORDS.get().and_then(|w| w.fence_unaligned(m.pc)) { m.pc = pc; return } }
             eprintln!("sphyrna: in translated code, rip near {:#x}, x27 {:#x}", c.rip, m.regs[27]);
         }
         eprintln!("sphyrna: signal {sig} at address {addr:#x}, in this program itself (pc {:#x}, translated code from {:#x})", m.pc, crate::RX.load(Relaxed));
@@ -362,43 +417,43 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
     }
 }
 
-/// Run until the guest asks for power off or a reset.
-pub fn run(c: &mut Cpu, pending: &AtomicU64, interpret: bool) -> End {
-    if interpret { return sys::run::interpret(c, pending) }
+/// Run one processor until the guest asks for power off or a reset. All processors of a machine get the same store.
+pub fn run(c: &mut Cpu, pending: &'static AtomicU64, store: &Store) -> End {
+    begin(c, pending);
     let trace = std::env::var_os("SPHYRNA_TRACE").is_some();
-    let (mut d, mut k, returns) = (Decoded::default(), Cache::new(), Returns::new());
+    let (mut d, returns) = (Decoded::default(), Returns::new());
     c.jit = [0; 8];
     c.jit[LOOKUP] = &raw mut *c.machine().tables as u64;
     c.jit[SHADOW_TOP] = returns.top();
     c.jit[SHADOW] = returns.top();
     c.jit[STEP] = step as *const () as u64;
-    let enter = k.code.enter();
     let mut size = 64;
     let (mut n, start) = (0u64, std::time::Instant::now());
+    // The only processor keeps the store for itself.
+    let many = c.machine().ram.crew.many();
+    let mut mine = (!many).then(|| store.lock(c));
     loop {
-        if (pending.swap(0, Acquire) != 0) | c.machine().touched.take() {
-            let b = c.machine().bus.get_mut();
-            if let Some(e) = b.over() { b.poll(); if trace { eprintln!("sphyrna: {}", k.stats()) } return e }
-            c.waiting = b.poll() as u64;
+        match between(c, pending) {
+            Next::Run => {}
+            // It may go on somewhere else.
+            Next::Again => { c.jit[WHY] = 0; continue }
+            Next::Over(e) => { if trace { let k = match mine { Some(k) => k, None => store.lock(c) }; eprintln!("sphyrna: {}", k.stats()) } return over(c, e) }
         }
-        let shadow = std::mem::take(&mut c.machine().shadow);
-        if c.waiting != 0 && c.iflag != 0 {
-            c.machine().touched.set(true);
-            pending.store(1, Relaxed);
-            if !shadow {
-                if let Some(vector) = c.machine().bus.get_mut().interrupt() {
-                    if !c.raise(Fault { vector, error: None, address: 0 }) { return shut_down(c) }
-                    c.jit[WHY] = 0;
-                }
-                continue;
+        let mut held = None;
+        if c.machine().forget || c.machine().ram.has_changed() {
+            let k = match &mut mine { Some(k) => k, None => held.insert(store.lock(c)) };
+            c.machine().ram.changes(|p| k.drop_page(p));
+            if std::mem::take(&mut c.machine().forget) {
+                d.moved();
+                returns.clear();
+                k.check_kernel(c);
+                // The jump that led here may be gone.
+                if c.jit[WHY] != 1 { c.jit[WHY] = 0 }
             }
         }
-        if c.machine().halted { c.machine().bus.get_mut().sleep(); c.machine().touched.set(true); continue }
-        for p in c.machine().ram.take_changed() { d.drop_page(p); k.drop_page(p); c.machine().ram.watch(p, false) }
-        if std::mem::take(&mut c.machine().forget) { d.moved(); returns.clear(); k.check_kernel(c) }
 
         n += 1;
-        if trace && n & 0xf_ffff == 0 { eprintln!("sphyrna: {n} rounds in {:?}, at {:#x}, {}", start.elapsed(), c.rip, k.stats()) }
+        if trace && n & 0xf_ffff == 0 { let k = match &mut mine { Some(k) => k, None => held.get_or_insert_with(|| store.lock(c)) }; eprintln!("sphyrna: {n} rounds in {:?}, at {:#x}, {}", start.elapsed(), c.rip, k.stats()) }
         let mut r = Ok(());
         // The shortcuts to a kernel's code do not say what size it has. It changes hardly ever.
         if c.machine().cpl != 3 && c.bits != size {
@@ -408,20 +463,35 @@ pub fn run(c: &mut Cpu, pending: &AtomicU64, interpret: bool) -> End {
             continue;
         }
         if c.jit[WHY] == 1 || c.bits != 64 && (!c.flat || c.bits == 16) {
+            drop(held);
             c.jit[WHY] = 0;
             r = d.place(c).and_then(|p| d.at(c, p)).and_then(|i| sys::step(c, &i));
         } else {
-            match k.find(c, &mut d) {
-                Ok((host, fixed, special)) => {
-                    let space = c.machine().space();
-                    let rip = c.rip;
-                    if !special { c.machine().tables.lut[sphyrna_x86::sys::lut_slot(rip)] = [rip ^ space << 52, host] }
+            let space = c.machine().space();
+            let rip = c.rip;
+            let slot = sphyrna_x86::sys::lut_slot(rip);
+            let known = c.machine().tables.lut[slot];
+            // No jump waits for its target, and where that is was found before.
+            let host = if c.jit[WHY] <= 4096 && known[0] == rip ^ space << 52 && known[1] != 0 { Ok(known[1]) } else {
+                let k = match &mut mine { Some(k) => k, None => held.get_or_insert_with(|| store.lock(c)) };
+                // All may have been thrown away while this one waited.
+                if c.machine().forget { c.jit[WHY] = 0 }
+                k.find(c, &mut d).map(|(host, fixed, special)| {
+                    if !special { c.machine().tables.lut[slot] = [rip ^ space << 52, host] }
                     if c.jit[WHY] > 4096 { if fixed { k.code.link(c.jit[WHY], c.jit[COND], host) } else { k.code.look(c.jit[WHY]) } }
+                    host
+                })
+            };
+            drop(held);
+            match host {
+                Ok(host) => {
+                    if c.machine().forget { returns.clear() }
                     c.jit[PLACE] = c.rip & !4095 | space;
                     c.jit[WHY] = 0;
-                    enter(c, host);
+                    if many { refetch() }
+                    (store.enter)(c, host);
                     match c.jit[WHY] {
-                        ABSENT => { k.recover(c); c.jit[WHY] = 1 }
+                        ABSENT => { store.recover(c); c.jit[WHY] = 1 }
                         FAULT => { c.jit[WHY] = 0; r = Err(c.machine().fault.take().expect("a fault")) }
                         _ => {}
                     }
@@ -432,7 +502,7 @@ pub fn run(c: &mut Cpu, pending: &AtomicU64, interpret: bool) -> End {
         if let Err(f) = r {
             c.jit[WHY] = 0;
             if trace && f.vector != 14 { let level = c.machine().cpl; eprintln!("sphyrna: {f:x?} at {:#x}, level {level}", c.rip) }
-            if !c.raise(f) { return shut_down(c) }
+            if !c.raise(f) { let e = shut_down(c); return over(c, e) }
         }
     }
 }
@@ -440,12 +510,13 @@ pub fn run(c: &mut Cpu, pending: &AtomicU64, interpret: bool) -> End {
 impl Cache {
     fn stats(&self) -> String {
         let mut left: HashMap<&str, usize> = HashMap::new();
-        for (b, _) in self.by_place.values() { for n in &b.interpreted { *left.entry(n).or_default() += 1 } }
+        let places = self.by_place.lock().unwrap();
+        for (b, _) in places.values() { for n in &b.interpreted { *left.entry(n).or_default() += 1 } }
         let mut left: Vec<_> = left.into_iter().collect();
         left.sort_by_key(|x| std::cmp::Reverse(x.1));
         left.truncate(20);
         format!("{} blocks ({} of the kernel, {} dropped, emptied {} times), {} KiB, {} links, interpreted: {left:?}",
-            self.by_place.len(), self.kernel.len(), self.dropped, self.emptied, self.code.used / 256, self.code.links)
+            places.len(), self.kernel.len(), self.dropped, self.emptied, self.code.used / 256, self.code.links)
     }
 }
 

@@ -131,6 +131,16 @@ jobs:
         run: lscpu | grep 'Model name' && tests/machine/run.py ${{ matrix.guest }}
         env:
           SPHYRNA: sphyrna
+      - name: The same with four processors, and what they do to each other
+        if: matrix.guest == 'x86-64'
+        run: |
+          [ ${{ matrix.arch }} = amd64 ] || sudo apt-get install -y gcc-x86-64-linux-gnu
+          for t in processors litmus; do x86_64-linux-gnu-gcc -O2 -static -pthread -mcx16 -o /tmp/$t tests/x86/$t.c; done
+          tests/machine/run.py x86-64
+        env:
+          SPHYRNA: sphyrna
+          CPUS: 4
+          PROGRAMS: /tmp/processors /tmp/litmus
       - name: Boot Alpine's CD with its own boot loader
         if: matrix.guest == 'x86-64'
         run: tests/machine/image.py alpine

@@ -2,7 +2,7 @@
 #![cfg(target_arch = "aarch64")]
 use sphyrna_jit::full;
 use sphyrna_mem::{Bus, End, PcBus, Ram};
-use sphyrna_x86::sys::{Sys, Table};
+use sphyrna_x86::sys::{run::interpret as interpret_all, Sys, Table};
 use sphyrna_x86::Cpu;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{mpsc, Arc};
@@ -46,7 +46,7 @@ fn run(code: &[u8], flags: u64, ring: Option<Duration>, interpret: bool) -> bool
     (c.gpr[3], c.gpr[4]) = (HIGH + 0x2000_0000, HIGH + 0xa000);
     let (c, pending) = full::flag(Box::leak(Box::new(c)));
     let (done, over) = mpsc::channel();
-    std::thread::spawn(move || done.send(full::run(c, pending, interpret)));
+    std::thread::spawn(move || done.send(if interpret { interpret_all(c, pending) } else { full::run(c, pending, &full::Store::new(1)) }));
     if let Some(t) = ring { std::thread::sleep(t); rung.store(true, SeqCst); pending.store(1, SeqCst) }
     assert_eq!(over.recv_timeout(Duration::from_secs(10)).expect("the interrupt never came"), End::Off);
     slept.load(SeqCst)

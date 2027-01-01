@@ -212,7 +212,7 @@ sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubu
 - `--net`: a network card with a way out, without root. `--forward 2222=22` leads a port here to one of the guest
 - `--share NAME=DIRECTORY`: for `mount -t virtiofs NAME /somewhere` in the guest
 - `--initrd FILE`, `--memory MIB` (2048 without it, at most 64512), `--interp`, and on arm64 `--cpu`
-- `--cpus N`: for machines that KVM runs on a computer of their own kind. All others have one processor
+- `--cpus N`: how many processors the machine has, by default 1. Machines for arm64 that are translated have one
 - Ctrl-A x stops the machine. The exit code is 0 after a power off and 3 after a reset
 
 With `--kernel` it is the kernel that decides about the kind of the machine: a bzImage makes one for x86-64, an arm64 `Image` (also packed with

@@ -1,16 +1,17 @@
-//! A PC without the old parts: one 64-bit processor, APICs, ACPI, a serial port and virtio devices.
+//! A PC without the old parts: 64-bit processors, APICs, ACPI, a serial port and virtio devices.
 mod acpi;
 mod apic;
 pub mod boot;
 mod keyboard;
 mod screen;
+mod seats;
 pub(crate) use screen::colours;
+pub use seats::{Processor, Seats};
 
-use crate::kick::{Alarm, Kick};
+use crate::kick::Kick;
 use crate::{serial, terminal, uefi, virtio};
-use sphyrna_mem::{Bus, End, PcBus, Ram};
-use std::sync::Arc;
-use std::time::Duration;
+use sphyrna_mem::{End, Ram};
+use std::sync::{Arc, Mutex};
 
 const LOCAL: u64 = 0xfee0_0000;
 const BOARD: u64 = 0xfec0_0000;
@@ -22,11 +23,17 @@ const PCI_DATA: u16 = 0xcfc;
 const WINDOWS: u64 = 0xd000_0000;
 const PINS: usize = 5;
 
+/// Who brings interrupts to the processors.
+enum Carrier {
+    Own(Arc<Seats>),
+    /// Somebody else, who gets the pin of the I/O APIC.
+    Other(Box<dyn FnMut(u32) + Send>),
+}
+
+/// Memory and devices. What belongs to a processor is in `seats`.
 pub struct Machine {
     pub ram: Arc<Ram>,
     pub kick: Arc<Kick>,
-    alarm: Alarm,
-    local: apic::Local,
     board: apic::Board,
     serial: serial::Serial,
     clock: u8,
@@ -39,20 +46,31 @@ pub struct Machine {
     /// What was asked for last of the PCI bus.
     pci: u32,
     processors: usize,
-    /// Whoever brings interrupts to the processors, if that is not done here: it gets the pin of the I/O APIC.
-    other: Option<Box<dyn FnMut(u32) + Send>>,
+    carrier: Carrier,
+    /// The processor that uses the devices now.
+    user: usize,
 }
 
 impl Machine {
-    pub fn new(memory: u64) -> std::io::Result<Machine> { Machine::with(memory, 1, None) }
+    pub fn new(memory: u64, processors: usize) -> std::io::Result<Machine> {
+        let seats = Arc::new(Seats::new(processors));
+        let m = Machine::with(memory, processors, seats.kick(), Carrier::Own(seats))?;
+        m.ram.crew.set(processors);
+        Ok(m)
+    }
     /// A machine whose APICs are somebody else's work.
-    pub fn native(memory: u64, processors: usize, raise: Box<dyn FnMut(u32) + Send>) -> std::io::Result<Machine> { Machine::with(memory, processors, Some(raise)) }
-    fn with(memory: u64, processors: usize, other: Option<Box<dyn FnMut(u32) + Send>>) -> std::io::Result<Machine> {
+    pub fn native(memory: u64, processors: usize, raise: Box<dyn FnMut(u32) + Send>) -> std::io::Result<Machine> { Machine::with(memory, processors, Arc::default(), Carrier::Other(raise)) }
+    fn with(memory: u64, processors: usize, kick: Arc<Kick>, carrier: Carrier) -> std::io::Result<Machine> {
         if memory > crate::MOST_MEMORY { return Err(std::io::Error::other("no more than 63 GiB of memory")) }
-        let ram = Arc::new(Ram::new(memory)?);
-        let kick = Arc::new(Kick::default());
-        Ok(Machine { ram, alarm: Alarm::new(kick.clone(), sphyrna_mem::clock::until), local: apic::Local::new(), board: apic::Board::new(), serial: serial::Serial::new(kick.clone()),
-            kick, clock: 0, over: None, windows: vec![], disks: vec![], firmware: None, screen: None, pci: 0, processors, other })
+        Ok(Machine { ram: Arc::new(Ram::new(memory)?), board: apic::Board::new(), serial: serial::Serial::new(kick.clone()),
+            kick, clock: 0, over: None, windows: vec![], disks: vec![], firmware: None, screen: None, pci: 0, processors, carrier, user: 0 })
+    }
+    /// The machine as each of its processors sees it. When all devices are there and the memory is filled.
+    pub fn processors(self) -> Vec<Processor> {
+        let Carrier::Own(seats) = &self.carrier else { panic!("these processors are not ours") };
+        let (seats, n) = (seats.clone(), self.processors);
+        let board = Arc::new(Mutex::new(self));
+        (0..n).map(|k| Processor::new(k, seats.clone(), board.clone())).collect()
     }
     /// Describe the machine to the guest. After all devices are there.
     pub fn describe(&self) {
@@ -76,57 +94,47 @@ impl Machine {
         Ok(boot::Start { bits: 64, rip: b.rip, rsi: 0, cr3: b.cr3, gdt: b.gdt, gdt_limit: 0x1f })
     }
 
-    fn raise(&mut self, pin: usize) { match &mut self.other { None => self.board.raise(pin, &mut self.local), Some(f) => f(pin as u32) } }
+    fn raise(&mut self, pin: usize) {
+        match &mut self.carrier {
+            Carrier::Own(_) => { let m = self.board.raise(pin); self.send(m) }
+            Carrier::Other(f) => f(pin as u32),
+        }
+    }
+    fn send(&self, m: Option<apic::Message>) { if let (Some(m), Carrier::Own(seats)) = (m, &self.carrier) { seats.send(m, self.user, false) } }
 
     /// Whether there is text that nobody has seen yet.
     pub fn has_output(&self) -> bool { self.serial.has_output() }
     /// The machine is to start again, says somebody else.
     pub fn stop(&mut self, how: End) { self.over = Some(how) }
-}
+    /// The guest has asked for power off or a reset.
+    pub fn over(&self) -> Option<End> { self.over }
 
-impl Bus for Machine {
-    fn read(&mut self, at: u64, size: usize) -> u64 {
+    pub fn read(&mut self, at: u64, size: usize) -> u64 {
         match at & !0xfff {
-            LOCAL => self.local.read(at & 0xfff) as u64,
             BOARD => self.board.read(at & 0xfff) as u64,
             w => match self.windows.get_mut(((w.wrapping_sub(WINDOWS)) >> 12) as usize) { Some(w) => w.read(at & 0xfff, size), None => u64::MAX },
         }
     }
-    fn write(&mut self, at: u64, _size: usize, v: u64) {
+    pub fn write(&mut self, at: u64, v: u64) {
         match at & !0xfff {
-            LOCAL => {
-                let due = self.local.due;
-                self.local.write(at & 0xfff, v as u32);
-                if self.local.due != due { self.alarm.set(self.local.due) }
-            }
-            BOARD => self.board.write(at & 0xfff, v as u32, &mut self.local),
+            BOARD => { let m = self.board.write(at & 0xfff, v as u32); self.send(m) }
             w => {
                 let k = (w.wrapping_sub(WINDOWS) >> 12) as usize;
                 if self.windows.get_mut(k).is_some_and(|w| w.write(at & 0xfff, v as u32, &self.ram)) { self.raise(PINS + k) }
             }
         }
     }
-    fn over(&self) -> Option<End> { self.over }
-    fn poll(&mut self) -> bool {
-        let due = self.local.due;
-        self.local.tick();
-        if self.local.due != due { self.alarm.set(self.local.due) }
+    /// Take in what happened on other threads.
+    pub fn poll(&mut self) {
         if self.serial.poll() { self.raise(4) }
         if let Some((_, k)) = &mut self.screen {
             let typed: Vec<u8> = std::mem::take(&mut *self.serial.front().typed.lock().unwrap()).into();
             if !typed.is_empty() && k.typed(&typed) { self.raise(1) }
         }
         for k in 0..self.windows.len() { if self.windows[k].work(&self.ram) { self.raise(PINS + k) } }
-        self.local.waits()
     }
-    fn sleep(&mut self) {
-        let left = if self.local.due == u64::MAX { Duration::from_secs(10) } else { sphyrna_mem::clock::until(self.local.due) };
-        if !left.is_zero() { self.kick.sleep(left) }
-    }
-}
 
-impl PcBus for Machine {
-    fn port_in(&mut self, port: u16, _size: usize) -> u32 {
+    pub fn port_in(&mut self, port: u16) -> u32 {
         if let Some((s, k)) = &mut self.screen {
             match port {
                 keyboard::DATA | keyboard::COMMAND => { let (b, more) = k.read(port); if more { self.raise(1) } return b as u32 }
@@ -143,7 +151,7 @@ impl PcBus for Machine {
             _ => u32::MAX,
         }
     }
-    fn port_out(&mut self, port: u16, size: usize, v: u32) {
+    pub fn port_out(&mut self, port: u16, size: usize, v: u32) {
         if let Some((s, k)) = &mut self.screen {
             match port {
                 keyboard::DATA | keyboard::COMMAND => { if k.write(port, v as u8) { self.raise(1) } return }
@@ -161,16 +169,6 @@ impl PcBus for Machine {
             _ => {}
         }
     }
-    fn msr_read(&mut self, n: u32) -> Option<u64> { match n { 0x1b => Some(LOCAL | 0x900), 0x6e0 => Some(0), _ => None } }
-    fn msr_write(&mut self, n: u32, v: u64) -> Option<()> {
-        match n {
-            0x1b => {}
-            0x6e0 => { self.local.set_deadline(v); self.alarm.set(self.local.due) }
-            _ => return None,
-        }
-        Some(())
-    }
-    fn interrupt(&mut self) -> Option<u8> { self.local.accept() }
 }
 
 /// The PCI bus has nothing but the bridge that leads to it. Without one, Linux does not finish its list of what is where in memory,

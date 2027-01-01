@@ -610,8 +610,17 @@ impl Tr {
     /// Leave if the condition holds, to interpret this instruction. Flags must be saved.
     pub fn bail(&mut self, f: Fix, pc: u64) { let d = self.high.dirt(); self.bails.push((f, pc, 1, d)) }
 
-    /// Before an atomic instruction, which must come before any change of the guest's state.
-    pub fn atomic_next(&mut self, pc: u64) {
+    /// Nobody else sees the order of accesses, and nothing comes between a load and a store: a machine with one processor.
+    pub fn alone(&self) -> bool { self.machine && !self.ordered }
+    /// Before an atomic instruction at the address in `a`, which must come before any change of the guest's state.
+    pub fn atomic_next(&mut self, pc: u64, size: u32, a: R) {
+        if self.machine {
+            // In a program the host's signal tells this, and its handler waits for a lock. Here nobody may do that in the middle of a block.
+            self.clobber();
+            self.a.logic_i(true, 3, ZR, a, (1 << size) - 1);
+            let odd = self.a.b_cond(cc::NE);
+            return self.bail(odd, pc);
+        }
         self.save_flags(self.live_in);
         let d = self.high.dirt();
         self.atomics.push((self.a.here() as u32, pc, d));

@@ -7,20 +7,23 @@ use std::time::Duration;
 pub struct Kick {
     /// What a translating engine looks at from time to time.
     flag: OnceLock<&'static AtomicU64>,
-    called: Mutex<bool>,
+    state: Mutex<State>,
     wake: Condvar,
 }
+#[derive(Default)]
+struct State { called: bool, asleep: bool }
 impl Kick {
     pub fn attach(&self, flag: &'static AtomicU64) { let _ = self.flag.set(flag); }
     pub fn now(&self) {
         if let Some(f) = self.flag.get() { f.store(1, Release) }
-        *self.called.lock().unwrap() = true;
-        self.wake.notify_one();
+        let asleep = { let mut s = self.state.lock().unwrap(); s.called = true; s.asleep };
+        if asleep { self.wake.notify_one() }
     }
     /// Until somebody calls, or for so long.
     pub fn sleep(&self, most: Duration) {
-        let g = self.called.lock().unwrap();
-        *self.wake.wait_timeout_while(g, most, |c| !*c).unwrap().0 = false;
+        let mut g = self.state.lock().unwrap();
+        g.asleep = true;
+        *self.wake.wait_timeout_while(g, most, |s| !s.called).unwrap().0 = State::default();
     }
 }
 

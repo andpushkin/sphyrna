@@ -634,7 +634,7 @@ moves, `pdep`, `pext`, `bextr`, the string comparisons of SSE4.2, `mpsadbw`, `ph
 
 In `full` mode, and for x86-64 machines with KVM:
 
-- One processor when translated or interpreted, at most 63 GiB of memory. No graphics, no devices on PCI: a text screen, a keyboard, a serial port, disks, a network card, a shared directory and random numbers.
+- At most 63 GiB of memory. A locked instruction at an address that is not aligned is not one step for the other processors. No graphics, no devices on PCI: a text screen, a keyboard, a serial port, disks, a network card, a shared directory and random numbers.
 - The firmware is a small UEFI of sphyrna's own. It starts boot loaders from an EFI system partition, and Linux after them. It has no BIOS
   for old images, no Secure Boot and no services for a running system (`efi=noruntime`), and forgets its variables. Windows does not start.
 - Only machines that start from an image have the screen and the keyboard, in a terminal, and only in text mode with 80 columns. The keyboard is a US one.
