@@ -168,8 +168,8 @@ changes to blocks that compare their source bytes on entry.
 and executable at once. It is stored on disk under a hash of the guest code, the
 translator version and the options, so that a second start is fast.
 
-**x87** is computed in software with 80 bits. `x87 = "f64"` uses the hardware, as
-box86 does: much faster and enough for most games, but not exact.
+**x87** is computed with 80 bits, by translated code with whole numbers. `--x87 f64` uses the
+hardware, as box86 does: about ten times faster and enough for most games, but not exact.
 
 ## 5. Memory
 

@@ -57,8 +57,8 @@ cost little, not that translated code is that fast; 7-Zip and Doom show that.
 ### Compared with box64 and QEMU
 
 `tests/bench`: eight small loops, each built for three levels of x86-64, in percent of the same
-source built for arm64. One after another on cpu 7. box86
-itself runs only 32-bit programs, so its sibling box64 stands in for it. The results were right everywhere.
+source built for arm64. One after another on cpu 7. box86 itself runs only 32-bit programs and is compared
+[below](#32-bit-programs). The results were right everywhere.
 
 - **Measured with:** the phone, Linux 7.3.10, QEMU 10.2.1 (user mode), box64 0.3.8
 - **Again:** `tests/bench/compare.py DIR SYSROOT v1 v2 v3`; the head of that file says how to build what is in DIR
@@ -66,16 +66,19 @@ itself runs only 32-bit programs, so its sibling box64 stands in for it. The res
 | | v1: sphyrna | box64 | QEMU | v2: sphyrna | box64 | QEMU | v3: sphyrna | box64 | QEMU |
 |---|---|---|---|---|---|---|---|---|---|
 | integer | 48 | 48 | 36 | 48 | 48 | 36 | 48 | 48 | 36 |
-| bits | 35 | 68 | 9 | 42 | 81 | 10 | 61 | 62 | 17 |
-| sort | 81 | 90 | 17 | 81 | 90 | 18 | 81 | 88 | 18 |
-| calls | 60 | 27 | 6 | 60 | 27 | 7 | 55 | 27 | 7 |
-| scalar-fp | 40 | 42 | 6 | 42 | 40 | 6 | 41 | 41 | 6 |
-| float-loop | 44 | 44 | 16 | 44 | 44 | 16 | 44 | 44 | 15 |
-| matmul | 97 | 101 | 5 | 98 | 101 | 5 | 237 | 240 | 7 |
-| byte-sad | 39 | 24 | 5 | 46 | 35 | 4 | 36 | 34 | 7 |
-| **geometric mean** | **52** | **50** | **10** | **55** | **53** | **10** | **61** | **57** | **11** |
+| bits | 33 | 69 | 9 | 35 | 81 | 10 | 61 | 62 | 17 |
+| sort | 81 | 90 | 18 | 84 | 90 | 18 | 81 | 88 | 18 |
+| calls | 59 | 27 | 7 | 59 | 27 | 7 | 59 | 27 | 7 |
+| scalar-fp | 74 | 42 | 6 | 72 | 42 | 6 | 84 | 41 | 6 |
+| float-loop | 100 | 44 | 16 | 100 | 44 | 16 | 100 | 44 | 15 |
+| matmul | 97 | 101 | 5 | 96 | 101 | 5 | 236 | 240 | 7 |
+| byte-sad | 40 | 24 | 5 | 47 | 35 | 4 | 36 | 34 | 7 |
+| **geometric mean** | **62** | **49** | **10** | **64** | **53** | **10** | **75** | **57** | **12** |
 
 More than 100 % for `matmul` means that GCC made a better loop for AVX than for arm64, not that translation is free.
+
+An instruction such as `addsd` keeps what its register has above the result, while arm64 puts zeros there. In up to 0.4.1 each of them was followed by a
+merge, and the two rows with single numbers had 40 to 44 %. Now the translator knows where there are zeros anyway, also from one block to the next.
 
 Whole programs, also on cpu 7:
 
@@ -105,6 +108,44 @@ The same on all eight processors with eight threads, which single programs can u
 
 So on 7-Zip box64 is a little faster, mostly in decompression. OpenSSL stops with a signal in this box64; it was
 not looked into, and can be the setup here. For SHA-256 the native program uses instructions for it, and sphyrna does not offer those of x86.
+
+### 32-bit programs
+
+The same eight loops for i686, directly, without a machine. Once with SSE2, and once with x87 for all floating point, as compilers do for
+old processors. In percent of the program for arm64 from the tables above, so these were built with `-O2` and that one with `-O3`:
+
+- **Measured with:** the phone, Linux 7.3.10, QEMU 10.2.1 (user mode), box86 0.3.9; GCC 14.2.0 and glibc 2.41 of Debian 13 for i386
+- **Again:** `i686-linux-gnu-gcc -O2 -msse2 -mfpmath=sse -o DIR/bench.sse bench.c -lm`, the same without both options of SSE for `bench.x87`, then
+  `tests/bench/compare.py --box64 BOX86 --qemu QEMU DIR SYSROOT sse x87`, where QEMU is a script that starts `qemu-i386 -cpu max -L SYSROOT`
+
+| | SSE: sphyrna | box86 | QEMU | x87: sphyrna | with `--x87 f64` | box86 | QEMU |
+|---|---|---|---|---|---|---|---|
+| integer | 16 | 16 | 6 | 32 | 32 | 28 | 25 |
+| bits | 12 | 11 | 7 | 12 | 12 | 11 | 7 |
+| sort | 65 | 39 | 18 | 65 | 65 | 40 | 18 |
+| calls | 61 | 26 | 7 | 61 | 61 | 26 | 7 |
+| scalar-fp | 63 | 64 | 6 | 7 | 64 | 62 | 1 |
+| float-loop | 100 | 96 | 16 | 17 | 94 | 100 | 5 |
+| matmul | 67 | 59 | 5 | 5 | 62 | 52 | 1 |
+| byte-sad | 38 | 16 | 5 | 23 | 23 | 11 | 4 |
+| **geometric mean** | **43** | **32** | **8** | **19** | **44** | **32** | **5** |
+
+An x87 register has 80 bits, and arm64 has nothing for such numbers. By default sphyrna is exact, and has to do each operation with whole numbers. That is 3 to 7
+times as fast as in QEMU, which is exact too. box86 uses numbers of 64 bits instead, so its results can differ in the last digits from those of a real processor.
+`--x87 f64` does the same here. Programs with SSE2 are not affected.
+
+Python 3 of Alpine for x86, one job after the other, and a C program that does a bit of everything:
+
+| | sphyrna | QEMU | |
+|---|---|---|---|
+| a loop | 0.52 s | 7.59 s | 15× |
+| floating point | 0.63 s | 5.48 s | 8.7× |
+| JSON | 0.24 s | 2.77 s | 12× |
+| zlib | 0.09 s | 0.70 s | 7.8× |
+| sorting | 0.37 s | 2.99 s | 8.1× |
+| the C program | 6.28 s | 15.2 s | 2.4× |
+
+There is no script for this table. It was measured before x87 was translated.
 
 ### A whole machine
 
@@ -200,6 +241,19 @@ Alpine 3.25 for x86 (i386) with Linux 5.15 of Ubuntu 22.04, without KVM, on the 
 | four times `gzip -9` at once | 7.63 s | 14.6 s (1.9×) | 4.18 s (0.5×) |
 
 QEMU is faster only where four programs run at once: without KVM, a machine of sphyrna has one processor.
+
+The same programs with a 32-bit kernel too, that of Alpine (Linux 7.3), one processor each:
+
+| | sphyrna | QEMU | |
+|---|---|---|---|
+| `sha256sum` | 0.99 s | 4.28 s | 4.3× |
+| `gzip -9` of numbers | 5.33 s | 10.18 s | 1.9× |
+| a loop in `awk`, with x87 numbers | 7.49 s | 17.58 s | 2.3× |
+| `sort` and `md5sum` | 5.95 s | 17.79 s | 3.0× |
+| 1000 programs, one after another | 3.20 s | 10.10 s | 3.2× |
+| four times `gzip -9` at once | 11.99 s | 21.13 s | 1.8× |
+
+Both tables are from before x87 was translated, so `awk` is faster now.
 
 ### An arm64 machine on x86-64
 
@@ -362,6 +416,11 @@ An idle machine takes 1 to 2 % of one processor, and about 1 GB of memory after 
 - **16-bit instruction sequences**, `sphyrna-fuzz --tiny`: 707 kinds in segments that the program makes for them. Here `movbe` and `crc32` are left
   out as well: QEMU takes their size from the prefix alone.
 - **MMX**, `sphyrna-fuzz --mmx`: 87 kinds, in 32- and 64-bit programs, all like QEMU.
+- **x87**, `sphyrna-fuzz --x87`: sequences with all ways of rounding, memory operands, pops and comparisons, in 32- and 64-bit programs and in a machine. All like
+  QEMU, but for the sign of a NaN in rare cases of `fscale`. With less precision than 64 bits QEMU also rounds what is only loaded, so that is left out.
+  `--doubles` has those with the same results in 64 bits, for `--x87 f64`. `tests/x86/x87.c` has known results, and the stack with faults and signals.
+- **What is above single numbers** in XMM registers, `sphyrna-fuzz --scalar`: scalar SSE and AVX in few registers, with jumps between. All like QEMU. Two mistakes put into
+  the translator on purpose were found by it.
 - **The processor before 64 bits**, `tests/test386.sh`: a test suite for the 80386 that starts in real mode, like a BIOS, and goes through segments, privilege
   levels, gates, paging, task switches, code for the 8086, and arithmetic. All of its 44,926 lines of results are as expected.
 - **32-bit programs**, `tests/x86/narrow.c`, with musl and with glibc: segments of a program's own with limits, far calls to 32- and 16-bit code, both forms of a
@@ -427,16 +486,16 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 
 ## Unit tests
 
-`cargo test --workspace` runs 181 tests on arm64 and x86-64 together. No computer runs all of them:
+`cargo test --workspace` runs 187 tests on arm64 and x86-64 together. No computer runs all of them:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
 | `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
 | `sphyrna-machine` | 63 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
 | `sphyrna-kvm` | 14 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
-| `sphyrna-x86` | 36 | the manual, FIPS 197, small programs | everywhere |
+| `sphyrna-x86` | 39 | the manual, FIPS 197, small programs | everywhere |
 | `sphyrna-jit` | 12 | a real x86-64 processor, the interpreter for arm64, kernels of a few instructions | arm64 |
-| `sphyrna-thunk`, `sphyrna-linux` | 6, 5 | the tables and structures of x86-64 | arm64 |
+| `sphyrna-thunk`, `sphyrna-linux` | 6, 8 | the tables and structures of x86-64 | arm64 |
 | `sphyrna-a64` | 3 | an assembler, the definition of logical immediates | everywhere; the assembler on arm64 only |
 | `sphyrna-mem`, `sphyrna` | 4, 3 | | everywhere; one of `sphyrna` on arm64 |
 

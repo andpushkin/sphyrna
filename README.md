@@ -149,6 +149,7 @@ sphyrna --sysroot DIR DIR/usr/bin/program    # DIR: files of an x86-64 system
 - `--sysroot DIR`: look for files there first, such as the x86-64 `libc.so.6`
 - `--native LIST`: the libraries to take from the host, of `gles,egl,gl,vulkan,x11,sdl2,c,m`; `none` for none. All by default
 - `--cpu v1|v2|v3`: the level of x86-64 that programs find; v3 (AVX2) by default
+- `--x87 f80|f64`: exact x87 numbers of 80 bits, the default, or those of this processor: much faster, and the last digits can differ
 - `--ordered`: x86 memory ordering from the start, not only once there is a second thread
 - `--interp`: interpret, do not translate. Slow; the reference for tests
 - `SPHYRNA_STATS=1`, `SPHYRNA_TRACE=1`: say more
