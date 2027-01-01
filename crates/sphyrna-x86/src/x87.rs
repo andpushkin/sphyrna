@@ -14,6 +14,10 @@ pub struct Fpu {
     pub pos: u8,
     /// One bit for each place of `r` in use.
     pub used: u8,
+    /// Places that have a number of 64 bits in the mantissa instead, for translated code that is allowed to be inexact.
+    pub doubles: u8,
+    /// Always 0, so that the four can be looked at together.
+    pub nothing: u8,
     /// Where the register number 0 is in `r`.
     pub turn: u8,
     /// Numbers are not rounded to nearest (bits 0 and 1), or to less than 64 bits (bit 2).
@@ -23,7 +27,7 @@ pub struct Fpu {
     /// Without the number of the register that is ST(0).
     pub sw: u16,
 }
-impl Default for Fpu { fn default() -> Self { Fpu { r: [ZERO; 8], pos: 0, used: 0, turn: 0, odd: 0, cw: 0x37f, sw: 0 } } }
+impl Default for Fpu { fn default() -> Self { Fpu { r: [ZERO; 8], pos: 0, used: 0, doubles: 0, nothing: 0, turn: 0, odd: 0, cw: 0x37f, sw: 0 } } }
 
 impl Fpu {
     fn at(&self, n: usize) -> usize { (self.pos as usize + n) & 7 }
@@ -32,6 +36,8 @@ impl Fpu {
     /// The number of the register that is ST(0).
     pub fn top(&self) -> u16 { (self.pos.wrapping_sub(self.turn) & 7) as u16 }
     fn set_top(&mut self, top: u16) { self.pos = self.fixed(top as usize) as u8 }
+    /// `pos`, `used` and `doubles`, as translated code sees them.
+    pub fn stack(&self) -> u32 { self.pos as u32 | (self.used as u32) << 8 | (self.doubles as u32) << 16 }
     pub fn set_cw(&mut self, cw: u16) {
         self.cw = cw;
         let c = Rounding::of(cw);
@@ -43,11 +49,19 @@ impl Fpu {
     fn set_valid(&mut self, v: u8) { self.used = v.rotate_left(self.turn as u32) }
     /// Every use of MMX makes all registers valid, and the first one ST(0).
     pub(crate) fn begin_mmx(&mut self) { (self.pos, self.used) = (self.turn, 0xff) }
-    pub(crate) fn mm(&self, n: usize) -> u64 { self.r[self.fixed(n)].m }
-    pub(crate) fn set_mm(&mut self, n: usize, v: u64) { let k = self.fixed(n); self.r[k] = F80 { m: v, se: 0xffff } }
+    pub(crate) fn mm(&self, n: usize) -> u64 { self.get(self.fixed(n)).m }
+    pub(crate) fn set_mm(&mut self, n: usize, v: u64) { let k = self.fixed(n); self.put(k, F80 { m: v, se: 0xffff }) }
+    /// What is at a place in `r`.
+    fn get(&self, k: usize) -> F80 { let v = self.r[k]; if self.doubles >> k & 1 != 0 { F80::from_f64(f64::from_bits(v.m)) } else { v } }
+    fn put(&mut self, k: usize, v: F80) { self.r[k] = v; self.doubles &= !(1 << k) }
+    /// Make these places numbers of 64 bits.
+    pub fn to_doubles(&mut self, which: u8) {
+        for k in 0..8 { if (which & !self.doubles) >> k & 1 != 0 { self.r[k].m = self.r[k].to_f64().to_bits() } }
+        self.doubles |= which
+    }
 
-    pub fn st(&self, n: usize) -> F80 { if self.used >> self.at(n) & 1 != 0 { self.r[self.at(n)] } else { NAN } }
-    fn set(&mut self, n: usize, v: F80) { let k = self.at(n); self.r[k] = v; self.used |= 1 << k }
+    pub fn st(&self, n: usize) -> F80 { if self.used >> self.at(n) & 1 != 0 { self.get(self.at(n)) } else { NAN } }
+    fn set(&mut self, n: usize, v: F80) { let k = self.at(n); self.put(k, v); self.used |= 1 << k }
     fn push(&mut self, v: F80) { self.pos = (self.pos + 7) & 7; self.set(0, v) }
     fn pop(&mut self) { self.used &= !(1 << self.pos); self.pos = (self.pos + 1) & 7 }
     fn status(&self) -> u16 { self.sw | self.top() << 11 }
@@ -72,7 +86,7 @@ fn fetch(c: &Cpu, i: &Instruction) -> F80 {
 
 fn tags(f: &Fpu) -> u16 {
     (0..8).fold(0, |t, k| {
-        let v = f.r[f.fixed(k)];
+        let v = f.get(f.fixed(k));
         let e = v.se & 0x7fff;
         t | (if f.valid() >> k & 1 == 0 { 3 } else if v.is_zero() { 1 } else if e == 0 || e == 0x7fff || v.m >> 63 == 0 { 2 } else { 0 }) << (2 * k)
     })
@@ -97,7 +111,7 @@ fn save_x87(c: &Cpu, a: u64) {
     store(c, a + 8, 8, 0);
     store(c, a + 16, 8, 0);
     for k in 0..8 {
-        let v = c.fpu.r[c.fpu.at(k)];
+        let v = c.fpu.get(c.fpu.at(k));
         store(c, a + 32 + 16 * k as u64, 8, v.m);
         store(c, a + 40 + 16 * k as u64, 8, v.se as u64);
     }
@@ -135,7 +149,7 @@ fn restore_x87(c: &mut Cpu, a: u64) {
     for k in 0..8 {
         let v = F80 { m: load(c, a + 32 + 16 * k as u64, 8), se: load(c, a + 40 + 16 * k as u64, 2) as u16 };
         let n = c.fpu.at(k);
-        c.fpu.r[n] = v;
+        c.fpu.put(n, v);
     }
 }
 
@@ -309,7 +323,7 @@ pub(crate) fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
         }
         Fxam => {
             let used = c.fpu.used >> c.fpu.pos & 1 != 0;
-            let v = c.fpu.r[c.fpu.pos as usize];
+            let v = c.fpu.get(c.fpu.pos as usize);
             let (c3, c2, c0) = if !used { (true, false, true) } else if v.is_invalid() { (false, false, false) } else if v.is_nan() { (false, false, true) } else if v.is_inf() { (false, true, true) }
                 else if v.is_zero() { (true, false, false) } else if v.is_denormal() { (true, true, false) } else { (false, true, false) };
             c.fpu.code(c3, c2, v.neg(), c0)
@@ -334,7 +348,7 @@ pub(crate) fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
             let (a, size) = (address(c, i), i.memory_size());
             let n = if size == MemorySize::FpuState94 { 14 } else { 28 };
             for k in 0..8 {
-                let (at, v) = (a + n + 10 * k as u64, c.fpu.r[c.fpu.at(k)]);
+                let (at, v) = (a + n + 10 * k as u64, c.fpu.get(c.fpu.at(k)));
                 store(c, at, 8, v.m);
                 store(c, at + 8, 2, v.se as u64);
             }
@@ -346,7 +360,7 @@ pub(crate) fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
             let n = if size == MemorySize::FpuState94 { 14 } else { 28 };
             let r: [F80; 8] = std::array::from_fn(|k| { let at = a + n + 10 * k as u64; F80 { m: load(c, at, 8), se: load(c, at + 8, 2) as u16 } });
             load_env(c, a, size);
-            for (k, v) in r.into_iter().enumerate() { let n = c.fpu.at(k); c.fpu.r[n] = v }
+            for (k, v) in r.into_iter().enumerate() { let n = c.fpu.at(k); c.fpu.put(n, v) }
         }
         Ffree => { let k = c.fpu.at(st(0)); c.fpu.used &= !(1 << k) }
         Fincstp => c.fpu.pos = (c.fpu.pos + 1) & 7,

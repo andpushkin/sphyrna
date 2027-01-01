@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 static INTERP: AtomicBool = AtomicBool::new(false);
 
-const USAGE: &str = "usage: sphyrna [--interp] [--ordered] [--cpu v1|v2|v3] [--native LIST] [--sysroot DIR] [--argv0 NAME] [--] PROGRAM [ARGUMENTS]\n       sphyrna boot --help";
+const USAGE: &str = "usage: sphyrna [--interp] [--ordered] [--cpu v1|v2|v3] [--x87 f80|f64] [--native LIST] [--sysroot DIR] [--argv0 NAME] [--] PROGRAM [ARGUMENTS]\n       sphyrna boot --help";
 
 pub fn main(mut args: std::iter::Peekable<impl Iterator<Item = OsString>>) {
     let (mut interp, mut ordered, mut sysroot, mut argv0, mut program, mut native) = (false, false, None::<PathBuf>, None, None, None::<String>);
@@ -19,6 +19,7 @@ pub fn main(mut args: std::iter::Peekable<impl Iterator<Item = OsString>>) {
             Some("--interp") => { interp = true; INTERP.store(true, Relaxed) }
             Some("--ordered") => ordered = true,
             Some("--cpu") => level = cpu_level(args.next().as_ref().and_then(|s| s.to_str())),
+            Some("--x87") => x87(args.next().as_ref().and_then(|s| s.to_str())),
             Some("--native") => native = args.next().and_then(|s| s.into_string().ok()),
             Some("--sysroot") => sysroot = args.next().map(Into::into),
             Some("--argv0") => argv0 = args.next(),
@@ -38,6 +39,7 @@ pub fn main(mut args: std::iter::Peekable<impl Iterator<Item = OsString>>) {
     if interp { again.push("--interp".into()) }
     if ordered { again.push("--ordered".into()) }
     sphyrna_x86::limit(level);
+    if sphyrna_jit::INEXACT.load(Relaxed) { again.extend(["--x87".into(), "f64".into()]) }
     if level != 3 { again.extend(["--cpu".into(), format!("v{level}")]) }
     if let Some(l) = native {
         sphyrna_thunk::only(l.split(',').map(Into::into).collect());
@@ -59,6 +61,10 @@ pub fn main(mut args: std::iter::Peekable<impl Iterator<Item = OsString>>) {
     unsafe { libc::syscall(libc::SYS_exit, 0) };
 }
 
+/// How numbers of x87 are calculated: exactly, or with those of the host.
+pub fn x87(s: Option<&str>) {
+    match s { Some("f80") => {} Some("f64") => sphyrna_jit::INEXACT.store(true, Relaxed), _ => fail("--x87 needs f80 (exact) or f64 (fast)") }
+}
 pub fn cpu_level(s: Option<&str>) -> u8 {
     match s { Some("v1") => 1, Some("v2") => 2, Some("v3") => 3, _ => fail("--cpu needs v1, v2 or v3: the level of x86-64 that programs find") }
 }

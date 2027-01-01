@@ -27,8 +27,8 @@ unsafe impl Send for Memory {}
 pub struct Cache {
     pub code: Memory,
     live: HashMap<u64, usize>,
-    /// For `Source::pos`.
-    pub pos: u8,
+    /// For `Source::stack`.
+    pub stack: u32,
     by_place: BTreeMap<usize, Block>,
     /// Guest pages with translated code, and the blocks there.
     pages: BTreeMap<u64, Vec<usize>>,
@@ -180,7 +180,7 @@ impl block::Source for Cache {
     fn special(&mut self, pc: u64) -> Special { self.what_is(pc) }
     fn patch(&self, pc: u64) -> Option<Patch> { self.patches.get(&pc).copied() }
     fn stubs(&self) -> Stubs { self.code.stubs }
-    fn pos(&self) -> u8 { self.pos }
+    fn stack(&self) -> u32 { self.stack }
 }
 
 impl Cache {
@@ -189,7 +189,7 @@ impl Cache {
         let mut a = Asm::default();
         runtime(&mut a, &mut code);
         code.write(&a.code);
-        Cache { code, live: HashMap::new(), pos: 0, by_place: BTreeMap::new(), pages: BTreeMap::new(), readable: HashSet::new(), writable: Vec::new(),
+        Cache { code, live: HashMap::new(), stack: 0, by_place: BTreeMap::new(), pages: BTreeMap::new(), readable: HashSet::new(), writable: Vec::new(),
             guarded: HashSet::new(), patches: HashMap::new() }
     }
     /// Interpret one instruction in a way that a fault can leave.
@@ -273,9 +273,8 @@ impl Cache {
             for at in self.pages.remove(&p).unwrap() {
                 let b = &self.by_place[&at];
                 if self.live.get(&b.pc) == Some(&at) {
-                    let d = b.again as i64;
                     self.live.remove(&b.pc);
-                    self.code.patch(at, 0x1400_0000 | d as u32 & 0x03ff_ffff);
+                    for n in &b.begins { self.code.patch(at + n, 0x1400_0000 | (b.again - n) as u32 & 0x03ff_ffff) }
                 }
             }
         }

@@ -78,7 +78,7 @@ impl Source for Reader<'_> {
     }
     fn peek(&mut self, pc: u64) -> Option<Instruction> { self.read(pc) }
     fn stubs(&self) -> Stubs { self.stubs }
-    fn pos(&self) -> u8 { self.c.fpu.pos }
+    fn stack(&self) -> u32 { self.c.fpu.stack() }
     fn machine(&self) -> Option<bool> { Some(self.relative) }
 }
 
@@ -137,7 +137,7 @@ impl Cache {
             Key::Shared(p, n) => self.shared.get(&(*p, *n)) == Some(&at) && self.shared.remove(&(*p, *n)).is_some(),
             Key::Kernel(a) => self.kernel.get(a) == Some(&at) && self.kernel.remove(a).is_some(),
         };
-        if live { self.dropped += 1; self.code.patch(at, 0x1400_0000 | b.again as u32 & 0x03ff_ffff) }
+        if live { self.dropped += 1; for n in &b.begins { self.code.patch(at + n, 0x1400_0000 | (b.again - n) as u32 & 0x03ff_ffff) } }
     }
     /// The contents of a physical page have changed.
     fn drop_page(&mut self, page: u64) { for at in self.pages.remove(&page).unwrap_or_default() { self.drop_block(at) } }
@@ -181,7 +181,7 @@ impl Cache {
                 c.nzcv = if n != v { sphyrna_x86::C } else { 0 } | if z || v { sphyrna_x86::Z } else { 0 };
             }
         }
-        if let Some(l) = s.late { l.store(&mut c.fpu) }
+        if let Some(l) = s.late { let v = c.spill.v; l.store(&mut c.fpu, |r| v[r as usize]) }
         for (k, r) in &s.dirt { c.high[*k as usize] = if *r == 0 { 0 } else { c.spill.v[*r as usize] } }
     }
 }

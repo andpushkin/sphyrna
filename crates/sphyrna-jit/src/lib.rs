@@ -16,6 +16,7 @@ mod x87;
 
 pub use cache::decode;
 use cache::Cache;
+pub use x87::INEXACT;
 use sphyrna_x86::iced_x86::{Instruction, Mnemonic};
 use sphyrna_x86::{Cpu, Trap};
 use cache::{page_readable, Special};
@@ -148,7 +149,7 @@ impl Thread {
             let host = {
                 let mut k = cache().lock().unwrap();
                 if !k.can_read(c.rip) { return Exit::Fault(libc::SIGSEGV, 1, c.rip) }
-                k.pos = c.fpu.pos;
+                k.stack = c.fpu.stack();
                 let host = k.find(c.rip, c.ordered != 0);
                 if c.jit[WHY] > 1 { k.code.link(c.jit[WHY], c.jit[COND], host) }
                 host
@@ -300,7 +301,10 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
         if inside {
             let k = k.as_ref().unwrap();
             if let Some(p) = k.guest_pc(m.pc) {
-                if let Some(l) = k.late(m.pc) { l.store(&mut (*(m.regs[28] as *mut Cpu)).fpu) }
+                if let Some(l) = k.late(m.pc) {
+                    let v = vectors(&raw const *m);
+                    l.store(&mut (*(m.regs[28] as *mut Cpu)).fpu, |r| v.add(r as usize).read_unaligned())
+                }
                 let dirt = k.dirt(m.pc);
                 if !dirt.is_empty() {
                     let (cpu, v) = (&mut *(m.regs[28] as *mut Cpu), vectors(&raw const *m));

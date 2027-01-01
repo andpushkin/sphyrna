@@ -1,7 +1,7 @@
 //! From guest code to a block: what belongs to it, which flags are read later,
 //! and its ways out.
 use crate::cache::Special;
-use crate::x87::{self, Late, Stack};
+use crate::x87::{self, Head, Late, Move, Stack};
 use crate::LOOKUP_BITS;
 use sphyrna_x86::sys::{Tables, LUT_BITS, TLB_BITS};
 use sphyrna_a64::{cc, Asm, Fix, Sh, R, SP, ZR};
@@ -48,8 +48,8 @@ pub trait Source {
     fn stubs(&self) -> crate::cache::Stubs;
     /// For a whole machine: is the block valid at any virtual address with the same place in its page?
     fn machine(&self) -> Option<bool> { None }
-    /// Where ST(0) is in `Fpu::r` now, and probably whenever the block runs.
-    fn pos(&self) -> u8;
+    /// `Fpu::stack` now, and probably whenever the block runs.
+    fn stack(&self) -> u32;
 }
 
 
@@ -58,6 +58,8 @@ pub struct Block {
     pub len: usize,
     /// Where code is that leaves the block at once, to be translated again.
     pub again: usize,
+    /// The places where the block begins: the first one, and maybe one for a loop.
+    pub begins: Vec<usize>,
     pub pages: Vec<u64>,
     /// Jumps out of the block: position, position of a condition before it, guest address.
     pub exits: Vec<(usize, Option<usize>, u64)>,
@@ -188,6 +190,17 @@ pub struct Tr {
     pub stack: Option<Stack>,
     pub plan: (u8, u8),
     pub pos: u8,
+    /// What `Fpu::stack` was, as long as x87 has not begun in the block.
+    pub found: u32,
+    pub now_first: Option<()>,
+    /// Places of `Fpu::r`, registers of the host with the number, and if it is only there. And whether x87 may be inexact.
+    pub cached: Vec<(u8, R, bool)>,
+    pub inexact: bool,
+    pub head: Option<Head>,
+    /// Conditions that lead to `head`.
+    loops: Vec<(Fix, Vec<Move>, Dirt)>,
+    /// The beginning of the block.
+    start: u64,
     pub lates: Vec<(u32, Option<Late>)>,
     exits: Vec<(Fix, Option<Fix>, u64, Dirt)>,
     bails: Vec<(Fix, u64, u64, Dirt)>,
@@ -363,7 +376,7 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
     let alone = native.is_some_and(|n| !n.1);
     let (list, end) = if alone { (vec![], End::Other) } else { collect(k, pc) };
     let mut t = Tr { a: Asm::default(), base, ordered, live_in: 0, live_out: 0, flags: Flags::Saved, saved: true, high: High::default(), dirt: vec![],
-        stack: None, plan: (0, 0), pos: k.pos(), lates: vec![],
+        stack: None, plan: (0, 0), pos: k.stack() as u8, found: k.stack(), now_first: Some(()), cached: vec![], inexact: x87::INEXACT.load(std::sync::atomic::Ordering::Relaxed), head: None, loops: vec![], start: pc, lates: vec![],
         exits: vec![], bails: vec![], atomics: vec![], stubs: k.stubs(), decoded: vec![], interpreted: vec![],
         machine: k.machine().is_some(), narrow: list.first().is_some_and(|x| sphyrna_x86::narrow(&x.i)), relative: k.machine() == Some(true), page: pc & !4095, now: pc, misses: vec![] };
     let mut places = Vec::with_capacity(list.len());
@@ -373,7 +386,16 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
         Some(_) => { places.push((0, pc)); pages.push(pc >> 12); t.leave(pc, 1) }
         None => {}
     }
-    let plan = x87::plan(list.iter().map(|x| &x.i), |i| !t.short(i));
+    let plan = x87::plan(list.iter().map(|x| &x.i), |i| !t.short(i) && !(t.inexact && x87::only_exact(i)));
+    if t.inexact && (matches!(end, End::Jump(to) if to == pc) || list.iter().any(|x| x.i.is_jcc_short_or_near() && x.i.near_branch_target() == pc)) {
+        // A loop. The first use of x87 in it is looked at now.
+        if let Some(n) = list.iter().position(|x| x87::is_x87(&x.i)).filter(|n| plan[*n].0.count_ones() < 6 && plan[*n] != (0, 0)) {
+            places.push((0, pc));
+            t.live_in = list[0].live_in;
+            t.plan = plan[n];
+            t.stack_head(pc);
+        }
+    }
     for (n, x) in list.iter().enumerate() {
         t.plan = plan[n];
         places.push((t.a.here() as u32, x.i.ip()));
@@ -392,7 +414,7 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
         t.stack_store();
         if !t.high.dirt().is_empty() { let live = high_live(k, to, 2); t.high_wash(live) }
         if to <= list.last().unwrap().i.ip() { t.poll(to) }
-        t.go(to)
+        match t.stack_back().filter(|_| to == pc) { Some(m) => t.stack_again(&m), None => t.go(to) }
     }
     // Rarely used code comes after the block.
     t.high = High::default();
@@ -417,6 +439,12 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
         t.guest(0, to);
         t.b_abs(t.stubs.exit);
         exits.push((site.0, cond.map(|c| c.0), to));
+    }
+    for (f, moves, dirt) in std::mem::take(&mut t.loops) {
+        t.a.fix(f);
+        if !dirt.is_empty() { let live = high_live(k, pc, 2); wash(&mut t.a, &dirt, live) }
+        t.poll(pc);
+        t.stack_again(&moves)
     }
     for (f, at, why, dirt) in std::mem::take(&mut t.bails) {
         t.a.fix(f);
@@ -448,7 +476,7 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
         t.guest(0, pc);
         t.b_abs(t.stubs.exit)
     } else { t.leave(pc, 0) }
-    (t.a.code, Block { pc, len: 0, again, pages, exits, places, atomics, dirt: t.dirt, lates: t.lates, decoded: t.decoded, interpreted: t.interpreted, sites })
+    (t.a.code, Block { pc, len: 0, again, begins: t.head.iter().map(|h| h.at).chain([0]).collect(), pages, exits, places, atomics, dirt: t.dirt, lates: t.lates, decoded: t.decoded, interpreted: t.interpreted, sites })
 }
 
 impl Tr {
@@ -759,6 +787,7 @@ impl Tr {
             self.save_flags(at_target);
             let f = self.a.b_cond(c);
             let d = self.high.dirt();
+            if let Some(m) = self.stack_back().filter(|_| i.near_branch_target() == self.start) { self.loops.push((f, m, d)); return }
             self.exits.push((f, Some(f), i.near_branch_target(), d));
             return;
         }

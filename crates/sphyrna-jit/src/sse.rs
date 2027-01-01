@@ -15,7 +15,7 @@ const HIGH: i64 = 544;
 
 impl Tr {
     /// Load `1 << size` bytes, the rest of the register becomes zero.
-    fn vload(&mut self, size: u32, v: R, i: &Instruction) {
+    pub fn vload(&mut self, size: u32, v: R, i: &Instruction) {
         if !self.ordered {
             match self.addr(size, i, false) {
                 Addr::Off(b, o) => { self.a.vmem_i(true, size, v, b, o); }
@@ -33,7 +33,7 @@ impl Tr {
         if size == 2 { self.a.fgen(false, false, 7, v, 1) } else { self.a.fgen(true, true, 7, v, 1) }
         if size == 4 { self.a.ins_r(3, v, 1, 2) }
     }
-    fn vstore(&mut self, size: u32, v: R, i: &Instruction) {
+    pub fn vstore(&mut self, size: u32, v: R, i: &Instruction) {
         if !self.ordered {
             match self.addr(size, i, true) {
                 Addr::Off(b, o) => { self.a.vmem_i(false, size, v, b, o); }

@@ -288,6 +288,7 @@ impl Asm {
     pub fn fsqrt(&mut self, dbl: bool, d: R, n: R) { self.w(0x1e21_c000 | (dbl as u32) << 22 | r(n) << 5 | r(d)) }
     pub fn fcvt(&mut self, to_dbl: bool, d: R, n: R) { self.w(if to_dbl { 0x1e22_c000 } else { 0x1e62_4000 } | r(n) << 5 | r(d)) }
     pub fn fcmp(&mut self, dbl: bool, n: R, m: R) { self.w(0x1e20_2000 | (dbl as u32) << 22 | r(m) << 16 | r(n) << 5) }
+    pub fn fcsel(&mut self, dbl: bool, d: R, n: R, m: R, c: u8) { self.w(0x1e20_0c00 | (dbl as u32) << 22 | r(m) << 16 | (c as u32) << 12 | r(n) << 5 | r(d)) }
     pub fn fccmp(&mut self, dbl: bool, n: R, m: R, nzcv: u32, c: u8) { self.w(0x1e20_0400 | (dbl as u32) << 22 | r(m) << 16 | (c as u32) << 12 | r(n) << 5 | nzcv) }
     /// Between general and SIMD registers. op: 2 scvtf, 7/6 fmov to/from SIMD, 24 fcvtzs, 0 fcvtns.
     pub fn fgen(&mut self, wide: bool, dbl: bool, op: u32, d: R, n: R) { self.w(0x1e20_0000 | (wide as u32) << 31 | (dbl as u32) << 22 | op << 16 | r(n) << 5 | r(d)) }

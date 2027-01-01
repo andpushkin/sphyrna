@@ -252,19 +252,22 @@ fn nans(a: u64, b: u64) -> bool {
     f64::from_bits(a).is_nan() && f64::from_bits(b).is_nan() || half(0) && half(32)
 }
 
-/// Some values onto the x87 stack, `len` operations, and everything back to memory.
-fn x87_case(r: &mut Rng, len: usize) -> Case {
+/// Some values onto the x87 stack, `len` operations, and everything back to memory. With `doubles` only what gives the
+/// same with numbers of 64 bits, if the control word asks for that precision.
+fn x87_case(r: &mut Rng, len: usize, doubles: bool) -> Case {
     use Code::*;
     let at = |k: i64| MemoryOperand::with_base_displ(buffer(), k);
     let st = |n: usize| Register::ST0 + n as u32;
     let mut code = vec![Instruction::with(Fninit)];
     // Another way of rounding, or less precision, for which QEMU rounds what it loads as well.
-    let cw = if r.below(3) == 0 { 0x7f | r.pick(&[0u32, 2, 3]) << 8 | (r.below(4) as u32) << 10 } else { 0x37f };
+    let cw = if doubles { 0x27f } else if r.below(3) == 0 { 0x7f | r.pick(&[0u32, 2, 3]) << 8 | (r.below(4) as u32) << 10 } else { 0x37f };
     let turn = [Instruction::with2(Mov_rm16_imm16, at(128), cw).unwrap(), Instruction::with1(Fldcw_m2byte, at(128)).unwrap()];
-    let short = cw & 0x300 != 0x300;
+    let short = cw & 0x300 != 0x300 && !doubles;
     if cw != 0x37f && !short { code.extend(turn) }
-    let mut load = |r: &mut Rng, code: &mut Vec<Instruction>| {
+    let load = |r: &mut Rng, code: &mut Vec<Instruction>| {
         let c = r.pick(&[Fld_m64fp, Fld_m64fp, Fld_m32fp, Fild_m16int, Fild_m32int, Fild_m64int, Fldpi, Fldln2, Fldz, Fld1, Fld_m80fp]);
+        // Nothing that could become too large or too small for 64 bits.
+        let c = if doubles && !matches!(c, Fild_m16int | Fldz | Fld1) { Fild_m32int } else { c };
         code.push(if c.op_code().op_count() == 0 { Instruction::with(c) } else { Instruction::with1(c, at(r.below(12) as i64 * 8)).unwrap() });
     };
     // How many registers are in use.
@@ -299,12 +302,13 @@ fn x87_case(r: &mut Rng, len: usize) -> Case {
             7 if n < 6 => { load(r, &mut code); n += 1 }
             8 => {
                 let c = r.pick(&[Fadd_m64fp, Fsub_m64fp, Fsubr_m64fp, Fmul_m64fp, Fdiv_m64fp, Fdivr_m64fp, Fadd_m32fp, Fmul_m32fp, Fdivr_m32fp, Fiadd_m32int, Fisub_m16int, Fidivr_m32int, Fcom_m64fp, Ficom_m32int]);
-                compared = matches!(c, Fcom_m64fp | Ficom_m32int);
+                let c = if doubles && matches!(c.op_code().memory_size(), MemorySize::Float32 | MemorySize::Float64) { r.pick(&[Fiadd_m32int, Fisubr_m32int, Fimul_m16int, Fidiv_m16int, Ficom_m16int]) } else { c };
+                compared = matches!(c, Fcom_m64fp | Ficom_m32int | Ficom_m16int);
                 code.push(Instruction::with1(c, at(r.below(12) as i64 * 8)).unwrap())
             }
             9 => code.push(match r.below(3) {
                 // Not `fprem`: how far it gets in one step is up to the processor.
-                0 => Instruction::with(r.pick(&[Frndint, Fscale])),
+                0 => Instruction::with(if doubles { Frndint } else { r.pick(&[Frndint, Fscale]) }),
                 1 => Instruction::with2(r.pick(&[Add_r32_rm32, Mov_r32_rm32]), Register::ECX, at(8 * r.below(12) as i64)).unwrap(),
                 _ => Instruction::with1(r.pick(&[Fst_m64fp, Fst_m32fp, Fist_m32int, Fist_m16int]), at(240)).unwrap(),
             }),
@@ -319,9 +323,9 @@ fn x87_case(r: &mut Rng, len: usize) -> Case {
     }
     code.push(Instruction::with1(Fnstsw_AX, Register::AX).unwrap());
     code.push(Instruction::with2(And_AX_imm16, Register::AX, 0x3800u32).unwrap());
-    let big = r.below(2) == 0;
+    let big = r.below(2) == 0 && !doubles;
     code.push(Instruction::with1(if big { Fstp_m80fp } else { r.pick(&[Fstp_m64fp, Fstp_m32fp, Fistp_m64int, Fistp_m32int, Fistp_m16int, Fisttp_m32int, Fisttp_m64int]) }, at(128)).unwrap());
-    for k in 1..n { code.push(Instruction::with1(Fstp_m80fp, at(128 + 16 * k as i64)).unwrap()) }
+    for k in 1..n { code.push(Instruction::with1(if doubles { Fstp_m64fp } else { Fstp_m80fp }, at(128 + 16 * k as i64)).unwrap()) }
     Case { code, undefined: RflagsBits::OF | RflagsBits::SF | RflagsBits::AF }
 }
 
@@ -544,6 +548,7 @@ fn build(cases: &[Case], r: &mut Rng, high: bool) -> (Vec<u8>, Vec<u8>) {
 }
 
 fn main() {
+    let mut doubles = false;
     let (mut list, mut any_nan, mut x87, mut small, mut smaller) = (false, false, false, false, false);
     let (mut level, mut new, mut only_mmx) = (3, false, false);
     let (mut seed, mut count, mut len, mut only, mut engines, mut keep) = (1, 2000, 1, None, vec![], None);
@@ -555,6 +560,7 @@ fn main() {
             "--level" => level = v().parse().unwrap(),
             "--new" => new = true,
             "--x87" => x87 = true,
+            "--doubles" => (x87, doubles) = (true, true),
             "--mmx" => only_mmx = true,
             "--list" => list = true,
             "--narrow" => small = true,
@@ -585,7 +591,7 @@ fn main() {
     }
     if list { for m in all.keys() { println!("{}", format!("{m:?}").to_lowercase()) } return }
     let mut r = Rng(seed);
-    let cases: Vec<_> = (0..count).map(|_| if x87 { x87_case(&mut r, len) } else { case(&mut r, &all, &only, len) }).collect();
+    let cases: Vec<_> = (0..count).map(|_| if x87 { x87_case(&mut r, len, doubles) } else { case(&mut r, &all, &only, len) }).collect();
     let (elf, input) = build(&cases, &mut r, level > 2);
     let path = keep.clone().map(Into::into).unwrap_or(std::env::temp_dir().join(format!("sphyrna-fuzz-{}", std::process::id())));
     std::fs::write(&path, elf).unwrap();

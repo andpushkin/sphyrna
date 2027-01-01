@@ -3,17 +3,25 @@
 //! calculate with whole numbers, and what is not ordinary (no numbers, infinite, tiny, other ways of
 //! rounding) they leave to the interpreter's functions.
 //!
+//! Who prefers speed can have numbers of 64 bits instead, as `INEXACT` says. They are in registers of the host inside
+//! a block, and marked in `Fpu::doubles` outside.
+//!
 //! Where ST(0) is and which registers are in use is known inside a block. One test at the first use makes sure of it.
 use crate::block::{Flags, Tr, AF, CPU, FA, FP, NZCV, PF};
 use crate::int::Addr;
 use sphyrna_a64::{cc, Asm, Fix, Sh, Sh::*, R, SP, ZR};
-use sphyrna_x86::iced_x86::{CpuidFeature, Instruction, MemorySize, Mnemonic, OpKind, Register};
+use sphyrna_x86::iced_x86::{ConditionCode, CpuidFeature, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use sphyrna_x86::{constant, mmx::is_mmx, Cpu, Fpu, Rounding, F80};
 use std::mem::offset_of;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+/// Calculate with the host's numbers of 64 bits. To be set before anything is translated.
+pub static INEXACT: AtomicBool = AtomicBool::new(false);
 
 const fn field(at: usize) -> i64 { (offset_of!(Cpu, fpu) + at) as i64 }
 const POS: i64 = field(offset_of!(Fpu, pos));
 const USED: i64 = field(offset_of!(Fpu, used));
+const DOUBLES: i64 = field(offset_of!(Fpu, doubles));
 const TURN: i64 = field(offset_of!(Fpu, turn));
 const ODD: i64 = field(offset_of!(Fpu, odd));
 const CW: i64 = field(offset_of!(Fpu, cw));
@@ -37,9 +45,13 @@ pub struct Routines {
     add: usize, sub: usize, back_sub: usize, mul: usize, div: usize, back_div: usize, root: usize, round: usize,
     /// A and B to the condition bits of the status word in x0.
     compare: usize,
-    /// x1: where ST(0) should be, and in the next 8 bits the registers in use. x2: which of these bits matter.
-    /// Turns the registers. Not 0 in x0 if it still is not so.
+    /// x1: where ST(0) should be, and in the next bits the registers in use and those with 64 bits, as in `Fpu`.
+    /// x2: which of these bits matter. Turns the registers, and makes them 64 bits. Not 0 in x0 if it still is not so.
     turn: usize,
+    /// v0 to a whole number in x1, as `to_whole`.
+    whole: [[usize; 2]; 3],
+    /// v0 rounded to a whole number, as the control word says.
+    near: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -71,6 +83,8 @@ extern "C" fn rare(op: u64, bm: u64, bse: u64, am: u64, ase: u64, cw: u64) -> Tw
         }
     }
 }
+
+extern "C" fn to_doubles(c: &mut Cpu, which: u64) { c.fpu.to_doubles(which as u8) }
 
 /// Everything that a function of the host may change, except what is free in templates.
 fn keep(a: &mut Asm, load: bool) {
@@ -564,12 +578,14 @@ pub fn routines(a: &mut Asm) -> Routines {
         a.add_i(false, 4, 4, 1);
         a.logic_i(false, 0, 4, 4, 7);
     }
-    a.mem_i(true, 0, 0, CPU, USED);
-    a.orr(false, 0, 0, 0, Lsl, 8);
     a.movz(4, 8, 0);
     a.sub(false, 4, 4, 3, Lsl, 0);
-    a.shift_v(false, Lsr, 0, 0, 4);
-    a.mem_i(false, 0, 0, CPU, USED);
+    for at in [USED, DOUBLES] {
+        a.mem_i(true, 0, 0, CPU, at);
+        a.orr(false, 0, 0, 0, Lsl, 8);
+        a.shift_v(false, Lsr, 0, 0, 4);
+        a.mem_i(false, 0, 0, CPU, at);
+    }
     a.mem_i(true, 0, 0, CPU, TURN);
     a.add(false, 0, 0, 3, Lsl, 0);
     a.logic_i(false, 0, 0, 0, 7);
@@ -577,9 +593,78 @@ pub fn routines(a: &mut Asm) -> Routines {
     a.logic_i(false, 0, 0, 1, 7);
     a.mem_i(false, 0, 0, CPU, POS);
     a.fix(there);
-    a.mem_i(true, 1, 0, CPU, POS);
+    a.mem_i(true, 2, 0, CPU, POS);
     a.eor(false, 0, 0, 1, Lsl, 0);
     a.and(false, 0, 0, 2, Lsl, 0);
+    a.lsr_i(false, 3, 0, 16);
+    let some = a.cbnz(false, 3);
+    a.ret(30);
+    a.fix(some);
+    a.sub_i(true, SP, SP, 512);
+    keep(a, false);
+    a.pair(false, 2, 0, 30, SP, 96);
+    a.mov(true, 0, CPU);
+    a.mov(true, 1, 3);
+    a.imm(6, to_doubles as *const () as u64);
+    a.blr(6);
+    a.pair(true, 2, 0, 30, SP, 96);
+    a.logic_i(false, 0, 0, 0, 0xffff);
+    keep(a, true);
+    a.add_i(true, SP, SP, 512);
+    a.ret(30);
+
+    for size in 0..3 { for to_zero in [false, true] {
+        r.whole[size][to_zero as usize] = a.here();
+        if to_zero { a.fgen(true, true, 0x18, 1, 0) } else {
+            a.mem_i(true, 0, 0, CPU, ODD);
+            a.logic_i(false, 0, 0, 0, 3);
+            let usual = a.cbz(false, 0);
+            a.logic_i(false, 2, 5, 0, 3);
+            a.fgen(true, true, 0x18, 1, 0);
+            let cut = a.cbz(false, 5);
+            a.fgen(true, true, 0x10, 1, 0);
+            let down = a.tbnz(0, 0);
+            a.fgen(true, true, 0x08, 1, 0);
+            let up = a.b();
+            a.fix(usual);
+            a.fgen(true, true, 0x00, 1, 0);
+            for f in [cut, down, up] { a.fix(f) }
+        }
+        // What does not fit becomes the lowest number, and so does what is no number.
+        match size {
+            0 => { a.sbfx(true, 0, 1, 0, 16); a.subs(true, ZR, 1, 0, Lsl, 0) }
+            1 => a.cmp_sxtw(1, 1),
+            _ => { a.logic_i(true, 1, 0, ZR, TOP - 1); a.subs(true, ZR, 1, 0, Lsl, 0) }
+        }
+        a.logic_i(true, 1, 0, ZR, 1 << ((16 << size) - 1));
+        // Of 64 bits only the largest number can mean that it did not fit.
+        a.csel(true, 0, 1, 1, 0, if size == 2 { cc::NE } else { cc::EQ });
+        a.fcmp(true, 0, 0);
+        let none = a.b_cond(cc::VS);
+        a.ret(30);
+        a.fix(none);
+        a.logic_i(true, 1, 1, ZR, 1 << ((16 << size) - 1));
+        a.ret(30);
+    } }
+
+    r.near = a.here();
+    let round = |a: &mut Asm, op: u32| a.w(0x1e64_4000 | op << 15);
+    a.mem_i(true, 0, 0, CPU, ODD);
+    a.logic_i(false, 0, 0, 0, 3);
+    let usual = a.cbz(false, 0);
+    a.logic_i(false, 2, 5, 0, 3);
+    let cut = a.cbz(false, 5);
+    let down = a.tbnz(0, 0);
+    round(a, 1);
+    a.ret(30);
+    a.fix(down);
+    round(a, 2);
+    a.ret(30);
+    a.fix(cut);
+    round(a, 3);
+    a.ret(30);
+    a.fix(usual);
+    round(a, 0);
     a.ret(30);
     r
 }
@@ -622,6 +707,11 @@ fn uses(i: &Instruction) -> Option<Use> {
     }
 }
 
+/// Instructions that only the interpreter knows, which gives numbers of 80 bits.
+pub fn only_exact(i: &Instruction) -> bool {
+    use Mnemonic::*;
+    matches!(i.mnemonic(), Fsin | Fcos | Fsincos | Fptan | Fpatan | F2xm1 | Fyl2x | Fyl2xp1 | Fscale | Fprem | Fprem1 | Fbld | Fbstp)
+}
 pub fn is_x87(i: &Instruction) -> bool { uses(i).is_some() || forgets(i) }
 /// Afterwards nothing is known about the stack.
 fn forgets(i: &Instruction) -> bool {
@@ -647,6 +737,8 @@ pub struct Stack {
     old_empty: u8,
     /// The register that is in A as well.
     held: Option<u8>,
+    /// Registers with a whole number in the other half of their place, from which they were made.
+    whole: u8,
 }
 impl Stack {
     fn at(&self, n: u8) -> u8 { (self.pos + n) & 7 }
@@ -673,17 +765,31 @@ impl Stack {
         if u.push { self.pos = self.at(7); self.mark(self.pos, true) }
         for _ in 0..u.pop { self.mark(self.pos, false); self.pos = self.at(1) }
     }
-    fn late(&self) -> Option<Late> {
-        let l = Late { pos: self.pos, set: self.full & !self.old_full, clear: self.empty & !self.old_empty };
-        (l.pos != self.old || l.set | l.clear != 0).then_some(l)
+    fn late(&self, only: [R; 8]) -> Option<Late> {
+        let l = Late { pos: self.pos, set: self.full & !self.old_full, clear: self.empty & !self.old_empty, only };
+        (l.pos != self.old || l.set | l.clear != 0 || only != [0; 8]).then_some(l)
     }
     fn stored(&mut self) { (self.old, self.old_full, self.old_empty) = (self.pos, self.full, self.empty) }
 }
 
 /// Changes of the stack that a fault must still put into `Cpu`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Late { pos: u8, set: u8, clear: u8 }
-impl Late { pub fn store(&self, f: &mut Fpu) { f.pos = self.pos; f.used = f.used & !self.clear | self.set } }
+pub struct Late {
+    pos: u8,
+    set: u8,
+    clear: u8,
+    /// For each place the register of the host that has the number, or 0.
+    only: [R; 8],
+}
+impl Late {
+    /// `v` gives the host's registers.
+    pub fn store(&self, f: &mut Fpu, v: impl Fn(R) -> u128) {
+        for (k, r) in self.only.iter().enumerate() { if *r != 0 { f.r[k].m = v(*r) as u64 } }
+        f.pos = self.pos;
+        f.used = f.used & !self.clear | self.set;
+        if INEXACT.load(Relaxed) { f.doubles |= self.set }
+    }
+}
 
 /// For each instruction where x87 begins anew: registers that must be in use and that must not, if ST(0) is at 0.
 /// Instructions that are not `mine` go to the interpreter in any case.
@@ -699,11 +805,22 @@ pub fn plan<'a>(list: impl Iterator<Item = &'a Instruction>, mine: impl Fn(&Inst
                 v[*from] = (s.old_full, s.old_empty);
                 if good { s.apply(&u) } else { now = None }
             }
-            None => if forgets(i) { now = None }
+            None => if is_x87(i) { now = None }
         }
     }
     v
 }
+
+fn fcmov(m: Mnemonic) -> ConditionCode {
+    use ConditionCode as G;
+    use Mnemonic::*;
+    match m { Fcmovb => G::b, Fcmove => G::e, Fcmovbe => G::be, Fcmovu => G::p, Fcmovnb => G::ae, Fcmovne => G::ne, Fcmovnbe => G::a, _ => G::np }
+}
+
+/// The place behind the beginning of a loop, and what was known there.
+pub struct Head { pub at: usize, stack: Stack, held: Vec<(u8, R)> }
+#[derive(Clone, Copy, Debug)]
+pub struct Move { to: R, from: Option<R>, place: u8 }
 
 impl Tr {
     fn routine(&mut self, at: usize) {
@@ -715,24 +832,34 @@ impl Tr {
         let l = self.stack_late();
         if self.lates.last().map_or(l.is_some(), |x| x.1 != l) { self.lates.push((self.a.here() as u32, l)) }
     }
-    pub fn stack_late(&self) -> Option<Late> { self.stack.and_then(|s| s.late()) }
+    pub fn stack_late(&self) -> Option<Late> { 
+        let mut only = [0; 8];
+        for c in &self.cached { if c.2 { only[c.0 as usize] = c.1 } }
+        self.stack.and_then(|s| s.late(only))
+    }
     /// Put into `Cpu` what the block knows about the stack. Takes x0 and x1.
     pub fn stack_store(&mut self) {
         let Some(l) = self.stack_late() else { return };
         let s = self.stack.as_mut().unwrap();
         let moved = l.pos != s.old;
         s.stored();
+        for c in &mut self.cached { if std::mem::take(&mut c.2) { self.a.vmem_i(false, 3, c.1, CPU, place(c.0)); } }
         if l.set | l.clear != 0 {
             self.a.mem_i(true, 0, 0, CPU, USED);
             if l.clear != 0 { self.a.movz(1, l.clear as u16, 0); self.a.bic(false, 0, 0, 1) }
             if l.set != 0 { self.a.movz(1, l.set as u16, 0); self.a.orr(false, 0, 0, 1, Lsl, 0) }
             self.a.mem_i(false, 0, 0, CPU, USED);
+            if self.inexact && l.set != 0 {
+                self.a.mem_i(true, 0, 0, CPU, DOUBLES);
+                self.a.orr(false, 0, 0, 1, Lsl, 0);
+                self.a.mem_i(false, 0, 0, CPU, DOUBLES);
+            }
         }
         if moved { self.a.movz(1, l.pos as u16, 0); self.a.mem_i(false, 0, 1, CPU, POS); }
         self.stack_note()
     }
     /// The interpreter does with the stack what it likes.
-    pub fn stack_end(&mut self) { self.stack_store(); self.stack = None }
+    pub fn stack_end(&mut self) { self.stack_store(); self.stack = None; self.cached.clear() }
 
     /// Before an instruction that is not translated here.
     pub fn stack_before(&mut self, i: &Instruction) {
@@ -741,7 +868,7 @@ impl Tr {
         // These can leave the block by a fault only.
         let quiet = matches!(i.mnemonic(), Mov | Lea | Add | Sub | Cmp | Test | Inc | Dec | And | Or | Xor | Movzx | Movsx | Push | Pop | Shl | Shr | Sar | Nop)
             && !i.has_lock_prefix() && !(0..i.op_count()).any(|n| i.op_kind(n) == OpKind::Register && (i.op_register(n).is_cr() || i.op_register(n).is_dr() || i.op_register(n).is_segment_register()));
-        if !quiet { self.stack_store() }
+        if !quiet { self.stack_store(); if !i.is_jcc_short_or_near() { self.cached.clear() } }
         if let Some(s) = &mut self.stack { s.held = None }
     }
 
@@ -750,19 +877,57 @@ impl Tr {
         let (need, free) = self.plan;
         let pos = self.pos;
         let (need, free) = (need.rotate_left(pos as u32), free.rotate_left(pos as u32));
-        self.stack = Some(Stack { pos, full: need, empty: free, old: pos, old_full: need, old_empty: free, held: None });
+        self.stack = Some(Stack { pos, full: need, empty: free, old: pos, old_full: need, old_empty: free, held: None, whole: 0 });
+        self.cached.clear();
         self.clobber();
-        self.a.movz(1, pos as u16 | (need as u16) << 8, 0);
-        self.a.movz(2, 7 | ((need | free) as u16) << 8, 0);
-        self.a.mem_i(true, 1, 0, CPU, POS);
-        self.a.eor(false, 0, 0, 1, Lsl, 0);
-        self.a.and(false, 0, 0, 2, Lsl, 0);
+        let doubles = if self.inexact { need as u32 } else { 0 };
+        let (want, mask) = (pos as u32 | (need as u32) << 8 | doubles << 16, 7 | ((need | free) as u32) << 8 | doubles << 16);
+        // Mostly it is as it was when this was translated, and then one comparison does.
+        let quick = if self.now_first.take().is_some() && (self.found ^ want) & mask == 0 { self.found } else { want };
+        self.a.mem_i(true, if self.inexact { 2 } else { 1 }, 0, CPU, POS);
+        self.a.imm(1, if self.inexact { quick } else { quick & 0xffff } as u64);
+        self.a.sub(false, 0, 0, 1, Lsl, 0);
         let good = self.a.cbz(false, 0);
+        self.a.imm(1, want as u64);
+        self.a.imm(2, mask as u64);
         let at = self.stubs.x87.turn;
         self.routine(at);
         let bad = self.a.cbnz(false, 0);
         self.bail(bad, pc);
         self.a.fix(good);
+    }
+
+    /// For a block that is a loop: have the numbers that it needs in registers of the host, and go on behind that
+    /// the next time.
+    pub fn stack_head(&mut self, pc: u64) {
+        self.stack_begin(pc);
+        let need = self.stack.unwrap().full;
+        for p in 0..8 { if need >> p & 1 != 0 { self.double(p); } }
+        self.head = Some(Head { at: self.a.here(), stack: self.stack.unwrap(), held: self.cached.iter().map(|c| (c.0, c.1)).collect() });
+    }
+    /// On the way back to the beginning of the block: how the numbers get where they were the first time.
+    /// Everything must be stored already.
+    pub fn stack_back(&self) -> Option<Vec<Move>> {
+        let (h, s) = (self.head.as_ref()?, self.stack?);
+        if s.pos != h.stack.pos || h.stack.full & !s.full != 0 || h.stack.empty & !s.empty != 0 { return None }
+        let mut left: Vec<Move> = h.held.iter().map(|(p, to)| Move { to: *to, from: self.cached.iter().find(|c| c.0 == *p).map(|c| c.1), place: *p }).collect();
+        left.retain(|m| m.from != Some(m.to));
+        let mut v = vec![];
+        while !left.is_empty() {
+            match (0..left.len()).find(|k| !left.iter().enumerate().any(|(n, m)| n != *k && m.from == Some(left[*k].to))) {
+                Some(k) => v.push(left.remove(k)),
+                // All wait for each other. One can come from memory.
+                None => left[0].from = None,
+            }
+        }
+        Some(v)
+    }
+    pub fn stack_again(&mut self, moves: &[Move]) {
+        for m in moves {
+            match m.from { Some(r) => self.a.fmov_dd(m.to, r), None => { self.a.vmem_i(true, 3, m.to, CPU, place(m.place)); } }
+        }
+        let at = self.head.as_ref().unwrap().at;
+        self.a.b_to(at)
     }
 
     /// ST(n) to A or B.
@@ -842,8 +1007,8 @@ impl Tr {
             Fnop | Wait => return true,
             _ => {}
         }
-        let Some(u) = uses(i) else {
-            if forgets(i) { self.stack_end() }
+        let Some(u) = uses(i).filter(|_| !(self.inexact && only_exact(i))) else {
+            if is_x87(i) { self.stack_end() }
             return false
         };
         if self.stack.is_none() { self.stack_begin(i.ip()) }
@@ -854,6 +1019,14 @@ impl Tr {
         // For the interpreter, which knows what happens then.
         if !good { self.stack_end(); return false }
         let (top, new) = (s.at(0), s.at(7));
+        if self.inexact && self.inexactly(i, mem, top, new) {
+            let s = self.stack.as_mut().unwrap();
+            s.apply(&u);
+            let empty = s.empty;
+            self.cached.retain(|c| empty >> c.0 & 1 == 0);
+            self.stack_note();
+            return true
+        }
         match m {
             Fld if !mem => { self.take(st(i, 0), true); self.put(new, 3, 4) }
             Fld | Fild => { self.stack_note(); self.clobber(); self.fetch(i); self.a.mov(true, 3, 1); self.a.mov(true, 4, 2); self.put(new, 3, 4) }
@@ -969,8 +1142,7 @@ impl Tr {
                 }
             }
             Fcmovb | Fcmove | Fcmovbe | Fcmovu | Fcmovnb | Fcmovne | Fcmovnbe | Fcmovnu => {
-                use sphyrna_x86::iced_x86::ConditionCode as G;
-                let c = self.cond(match m { Fcmovb => G::b, Fcmove => G::e, Fcmovbe => G::be, Fcmovu => G::p, Fcmovnb => G::ae, Fcmovne => G::ne, Fcmovnbe => G::a, _ => G::np });
+                let c = self.cond(fcmov(m));
                 // That took x3 and x4.
                 self.stack.as_mut().unwrap().held = None;
                 self.take(0, true);
@@ -994,6 +1166,186 @@ impl Tr {
         self.stack_note();
         true
     }
+    /// A register of the host with what is at a place.
+    fn double(&mut self, p: u8) -> R {
+        // The last ones used are at the end.
+        if let Some(k) = self.cached.iter().position(|c| c.0 == p) { let c = self.cached.remove(k); self.cached.push(c); return c.1 }
+        let r = self.fresh();
+        self.a.vmem_i(true, 3, r, CPU, place(p));
+        self.cached.push((p, r, false));
+        r
+    }
+    /// A register for a new number. The last ones that were asked for stay.
+    fn fresh(&mut self) -> R {
+        if let Some(r) = (2..8).find(|r| !self.cached.iter().any(|c| c.1 == *r)) { return r }
+        let c = self.cached.remove(0);
+        if c.2 { self.a.vmem_i(false, 3, c.1, CPU, place(c.0)); self.stack_note() }
+        c.1
+    }
+    /// The number at a place is now in a register, and nowhere else.
+    fn keep_double(&mut self, p: u8, r: R) {
+        self.cached.retain(|c| c.0 != p && c.1 != r);
+        self.cached.push((p, r, true));
+        self.stack.as_mut().unwrap().whole &= !(1 << p);
+    }
+    /// The number in memory to a register of the host.
+    fn fetch_double(&mut self, i: &Instruction, r: R) {
+        match i.memory_size() {
+            MemorySize::Float32 => { self.vload(2, r, i); self.a.fcvt(true, r, r) }
+            MemorySize::Float64 => self.vload(3, r, i),
+            MemorySize::Int16 => { self.load(1, 1, i); self.a.sbfx(true, 1, 1, 0, 16); self.a.fgen(true, true, 2, r, 1) }
+            MemorySize::Int32 => { self.load(2, 1, i); self.a.fgen(false, true, 2, r, 1) }
+            MemorySize::Int64 => { self.load(3, 1, i); self.a.fgen(true, true, 2, r, 1) }
+            _ => {
+                let b = self.ten(i, false);
+                self.load_at(3, 3, Addr::Off(b, 0));
+                self.load_at(1, 4, Addr::Off(b, 8));
+                let at = self.stubs.x87.to_double;
+                self.routine(at);
+                self.a.fgen(true, true, 7, r, 1)
+            }
+        }
+    }
+    /// The same with numbers of 64 bits. Nothing of the stack is known to have changed yet.
+    fn inexactly(&mut self, i: &Instruction, mem: bool, top: u8, new: u8) -> bool {
+        use Mnemonic::*;
+        let m = i.mnemonic();
+        let x = self.stubs.x87;
+        let p = |t: &Self, n: u32| t.stack.unwrap().at(st(i, n));
+        match m {
+            Fld if !mem => { let a = self.double(p(self, 0)); let r = self.fresh(); self.a.fmov_dd(r, a); self.keep_double(new, r) }
+            Fld | Fild => {
+                self.clobber();
+                let r = self.fresh();
+                self.fetch_double(i, r);
+                self.keep_double(new, r);
+                // Some programs copy memory that way, and no bit may get lost.
+                if i.memory_size() == MemorySize::Int64 { self.a.mem_i(false, 3, 1, CPU, place(new) + 8); self.stack.as_mut().unwrap().whole |= 1 << new }
+            }
+            Fld1 | Fldz | Fldpi | Fldl2e | Fldl2t | Fldlg2 | Fldln2 => {
+                let v = match m { Fld1 => 1.0, Fldz => 0.0, _ => constant(m, 0).to_f64() };
+                let r = self.fresh();
+                self.a.imm(1, v.to_bits());
+                self.a.fgen(true, true, 7, r, 1);
+                self.keep_double(new, r)
+            }
+            Fst | Fstp if !mem => {
+                let to = p(self, 0);
+                if to == top { return true }
+                let a = self.double(top);
+                if m == Fstp { self.cached.retain(|c| c.0 != top); self.keep_double(to, a) }
+                else { let r = self.fresh(); self.a.fmov_dd(r, a); self.keep_double(to, r) }
+            }
+            Fst | Fstp => match i.memory_size() {
+                MemorySize::Float32 => { let a = self.double(top); self.a.fcvt(false, 0, a); self.vstore(2, 0, i) }
+                MemorySize::Float64 => { let a = self.double(top); self.vstore(3, a, i) }
+                _ => {
+                    self.clobber();
+                    let a = self.double(top);
+                    self.a.fgen(true, true, 6, 1, a);
+                    self.routine(x.from_double);
+                    self.a.mov(true, 3, 1);
+                    let b = self.ten(i, true);
+                    self.store_at(3, 3, Addr::Off(b, 0));
+                    self.store_at(1, 2, Addr::Off(b, 8))
+                }
+            },
+            Fist | Fistp | Fisttp => {
+                self.clobber();
+                let size = match i.memory_size() { MemorySize::Int16 => 0, MemorySize::Int32 => 1, _ => 2 };
+                if size == 2 && self.stack.unwrap().whole >> top & 1 != 0 { self.a.mem_i(true, 3, 1, CPU, place(top) + 8); }
+                else {
+                    let a = self.double(top);
+                    self.a.fmov_dd(0, a);
+                    self.routine(x.whole[size][(m == Fisttp) as usize]);
+                }
+                self.store(size as u32 + 1, 1, i)
+            }
+            Fadd | Faddp | Fiadd | Fmul | Fmulp | Fimul | Fsub | Fsubp | Fisub | Fsubr | Fsubrp | Fisubr
+            | Fdiv | Fdivp | Fidiv | Fdivr | Fdivrp | Fidivr => {
+                if mem && !matches!(i.memory_size(), MemorySize::Float32 | MemorySize::Float64) { self.clobber() }
+                let (to, b) = if mem { self.fetch_double(i, 0); (top, 0) } else { let s = p(self, 1); (p(self, 0), self.double(s)) };
+                let a = self.double(to);
+                let (op, back) = match m {
+                    Fadd | Faddp | Fiadd => (2, false),
+                    Fmul | Fmulp | Fimul => (0, false),
+                    Fsub | Fsubp | Fisub => (3, false),
+                    Fsubr | Fsubrp | Fisubr => (3, true),
+                    Fdiv | Fdivp | Fidiv => (1, false),
+                    _ => (1, true),
+                };
+                if back { self.a.sf(op, true, a, b, a) } else { self.a.sf(op, true, a, a, b) }
+                self.keep_double(to, a)
+            }
+            Fchs | Fabs | Fsqrt => {
+                let a = self.double(top);
+                // fneg, fabs
+                match m { Fsqrt => self.a.fsqrt(true, a, a), _ => self.a.w(if m == Fchs { 0x1e61_4000 } else { 0x1e60_c000 } | (a as u32) << 5 | a as u32) }
+                self.keep_double(top, a)
+            }
+            Frndint => {
+                self.clobber();
+                let a = self.double(top);
+                self.a.fmov_dd(0, a);
+                self.routine(x.near);
+                self.a.fmov_dd(a, 0);
+                self.keep_double(top, a)
+            }
+            Fxch => {
+                let o = p(self, 1);
+                if o == top { return true }
+                let (a, b) = (self.double(top), self.double(o));
+                let whole = self.stack.unwrap().whole;
+                self.cached.retain(|c| c.0 != o && c.0 != top);
+                self.keep_double(o, a);
+                self.keep_double(top, b);
+                if (whole >> o | whole >> top) & 1 != 0 {
+                    for (r, at) in [(1, top), (2, o)] { self.a.mem_i(true, 3, r, CPU, place(at) + 8); }
+                    for (r, at) in [(1, o), (2, top)] { self.a.mem_i(false, 3, r, CPU, place(at) + 8); }
+                    self.stack.as_mut().unwrap().whole = whole & !(1 << o | 1 << top) | (whole >> o & 1) << top | (whole >> top & 1) << o
+                }
+            }
+            Fcom | Fcomp | Fcompp | Fucom | Fucomp | Fucompp | Ficom | Ficomp | Ftst | Fcomi | Fucomi | Fcomip | Fucomip => {
+                self.clobber();
+                let b = match m {
+                    Ftst => { self.a.vzero(0); 0 }
+                    Fcompp | Fucompp => { let o = self.stack.unwrap().at(1); self.double(o) }
+                    _ if mem => { self.fetch_double(i, 0); 0 }
+                    _ => { let o = p(self, 1); self.double(o) }
+                };
+                let a = self.double(top);
+                self.a.fcmp(true, a, b);
+                if matches!(m, Fcomi | Fucomi | Fcomip | Fucomip) {
+                    self.set(Flags::Float);
+                    if self.need(FP) { self.a.cset(PF, cc::VC) }
+                    if self.need(FA) { self.a.movz(AF, 0, 0) }
+                } else {
+                    // Less, equal, unordered: C0, C3, all three.
+                    self.a.cset(0, cc::LT);
+                    self.a.cset(1, cc::EQ);
+                    self.a.csel(true, 1, 1, 1, ZR, cc::VC);
+                    self.a.cset(2, cc::VS);
+                    self.a.orr(false, 0, 0, 1, Sh::Lsl, 6);
+                    self.a.orr(false, 0, 0, 2, Sh::Lsl, 2);
+                    self.a.mem_i(true, 1, 1, CPU, SW);
+                    self.a.movz(2, 0x4700, 0);
+                    self.a.bic(false, 1, 1, 2);
+                    self.a.orr(false, 1, 1, 0, Sh::Lsl, 8);
+                    self.a.mem_i(false, 1, 1, CPU, SW);
+                }
+            }
+            Fcmovb | Fcmove | Fcmovbe | Fcmovu | Fcmovnb | Fcmovne | Fcmovnbe | Fcmovnu => {
+                let c = self.cond(fcmov(m));
+                let (a, o) = (self.double(top), p(self, 1));
+                let b = self.double(o);
+                self.a.fcsel(true, a, b, a, c);
+                self.keep_double(top, a)
+            }
+            _ => return false
+        }
+        true
+    }
+
     /// The two operands of an instruction to A and B, whichever way is shorter. Gives where the result goes.
     fn operands(&mut self, d: u8, s: u8) -> u8 {
         let k = self.stack.unwrap();
