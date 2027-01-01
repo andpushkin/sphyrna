@@ -489,7 +489,7 @@ impl Firmware {
                 Ok(())
             }
             9 => {
-                let all: Vec<u64> = (0..a[0].min(64)).map(|k| self.long(a[1] + 8 * k)).collect();
+                let all: Vec<u64> = (0..a[0].min(64)).map(|k| self.long(a[1].wrapping_add(8 * k))).collect();
                 if all.is_empty() { return Err(INVALID) }
                 serial.flush();
                 loop {
@@ -787,8 +787,8 @@ impl Firmware {
         self.put(self.argument(4), &1u32.to_le_bytes());
         if room < n { return Err(TOO_SMALL) }
         for (k, r) in self.memory.iter().enumerate() {
-            let at = a[1] + 48 * k as u64;
-            for (o, v) in [r.kind as u64, r.at, 0, r.pages, 0xf, 0].into_iter().enumerate() { self.put64(at + 8 * o as u64, v) }
+            let at = a[1].wrapping_add(48 * k as u64);
+            for (o, v) in [r.kind as u64, r.at, 0, r.pages, 0xf, 0].into_iter().enumerate() { self.put64(at.wrapping_add(8 * o as u64), v) }
         }
         self.put64(a[2], self.key);
         Ok(())
@@ -833,7 +833,8 @@ impl Firmware {
     fn path(&self, at: u64) -> Vec<u8> {
         let mut n = 0;
         while n < 0x1_0000 {
-            let (kind, len) = (self.ram.read::<u8>(at + n), self.half(at + n + 2) as u64);
+            let here = at.wrapping_add(n);
+            let (kind, len) = (self.ram.read::<u8>(here), self.half(here.wrapping_add(2)) as u64);
             n += len.max(4);
             if kind == 0x7f || kind == 0xff { break }
         }
@@ -961,7 +962,7 @@ impl Firmware {
             }
             7 => {
                 if a[1] >= COLUMNS as u64 || a[2] >= ROWS as u64 { return Err(UNSUPPORTED) }
-                serial.print(format!("\x1b[{};{}H", a[2] + 1, a[1] + 1).as_bytes());
+                serial.print(format!("\x1b[{};{}H", a[2].wrapping_add(1), a[1].wrapping_add(1)).as_bytes());
                 set(self, 3, a[1] as i32);
                 set(self, 4, a[2] as i32)
             }
