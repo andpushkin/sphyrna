@@ -109,6 +109,17 @@ command line, `-cpu Haswell`, and its devices on PCI.
 | kernel, to the first program | 2.6–2.9 s | 9.6–9.7 s | 3.5× |
 | login prompt | 51–58 s (3 runs) | 246 and 251 s | 4.5× |
 
+The same image as a whole, `sphyrna boot ubuntu.raw,temporary --net`: firmware, shim, GRUB, and then the same. QEMU had OVMF 2025.11 as its firmware.
+One run each:
+
+| | sphyrna | QEMU | |
+|---|---|---|---|
+| power on, to the first program | 3.0 s | 17.8 s | 5.9× |
+| login prompt | 54 s | not in 500 s | |
+
+QEMU's guest lost 129 s of that in a timeout of `udevadm settle`, so its login says little about speed.
+Ubuntu Server's live CD (26.04.1) gets to the first screen of its installer in 227 s by sphyrna; QEMU was not tried.
+
 Then the same machine with nothing but a shell, so that no other program disturbs. One run each:
 
 - **Measured with:** the same
