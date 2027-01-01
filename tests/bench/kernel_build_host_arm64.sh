@@ -11,7 +11,9 @@
 #   qemu-system       the same machine from the same disk in qemu-system-x86_64 (TCG). One processor, make -j1
 #   qemu-system-smp   the same with $CPUS processors and make -j$CPUS. A machine of sphyrna has only one
 #   cross             nothing is emulated: an arm64 container with a cross compiler and an arm64 7-Zip. make -j1. Needs Docker
+#   cross-smp         the same with $CPUS processors and make -j$CPUS
 #   native            the same container with its own compiler, which builds the kernel for arm64: what this computer does without x86-64
+#   native-smp        the same with $CPUS processors and make -j$CPUS
 #
 # All is timed by the clock of this computer. What comes before, such as the boot of the machine with the compiler, is not timed.
 # Sources are on a disk and what is built goes to memory. The sum of the kernel is shown: the same compiler must make the same kernel
@@ -19,10 +21,10 @@
 #
 #   PART     what to build: `all` for the whole kernel, or directories of it, by default kernel/sched/, five large files. Only `all` can boot
 #   SPHYRNA  the program, by default target/release/sphyrna     QEMU   by default qemu-system-x86_64, with its options if it needs some
-#   WORK     where files are kept, by default target/bench      CPUS   for qemu-system-smp, by default 4
+#   WORK     where files are kept, by default target/bench      CPUS   for the cases with -smp, by default 4
 #   KERNEL   the version to build, by default 6.18.71           LIMIT  seconds for one case, by default 14400
 #   RUNS     how often each case runs, by default 1
-#   FAST     the processors to use, by default the fastest one, and for qemu-system-smp the $CPUS fastest
+#   FAST     the processors to use, by default the fastest one, and for the cases with -smp the $CPUS fastest
 #
 # Needs curl, 8 GB of disk and 3 GB of free memory. No root. The first time it makes the disk of the machine, with sphyrna:
 # Ubuntu 26.04 for x86-64 with GCC and 7-Zip. "GHz" is the clock of the fastest processor, on average during the build: if it
@@ -36,7 +38,7 @@ fastest() {
     for f in /sys/devices/system/cpu/cpu[0-9]*; do echo "$(cat "$f/cpufreq/cpuinfo_max_freq" 2>/dev/null || echo 0) ${f##*cpu}"; done |
         sort -k1,1rn -k2,2n | awk -v n="$1" 'NR <= n { printf "%s%s", sep, $2; sep = "," }'
 }
-ALL="sphyrna qemu-system qemu-system-smp cross native"
+ALL="sphyrna qemu-system qemu-system-smp cross cross-smp native native-smp"
 for c in "$@"; do [[ " $ALL " == *" $c "* ]] || { sed -n '2,/^set /{s/^# \{0,1\}//p}' "$0"; exit 2; }; done
 [ "$(uname -m)" = aarch64 ] || { echo "this is for arm64 computers" >&2; exit 1; }
 mkdir -p "$WORK"; cd "$WORK"
@@ -191,14 +193,17 @@ work() {
         sphyrna) "$SPHYRNA" boot --memory 2560 --kernel $BASE-vmlinuz-generic --append "$(machine 1)" --disk "$DISK,temporary" --disk result.tar ;;
         qemu-system) qemu_work 1 ;;
         qemu-system-smp) qemu_work "$CPUS" ;;
-        cross) here x86_64 CROSS_COMPILE=x86_64-linux-gnu- ;;
-        native) here arm64 ;;
+        cross) here 1 x86_64 CROSS_COMPILE=x86_64-linux-gnu- ;;
+        cross-smp) here "$CPUS" x86_64 CROSS_COMPILE=x86_64-linux-gnu- ;;
+        native) here 1 arm64 ;;
+        native-smp) here "$CPUS" arm64 ;;
     esac </dev/null 2>&1
 }
 here() {
+    local jobs=$1; shift
     docker run --rm --name sphyrna-bench --cpuset-cpus "$USE" --user "$(id -u):$(id -g)" --network none --tmpfs /out:exec,mode=1777 \
         -v "$PWD/linux-$KERNEL:/src:ro" -v "$PWD/work-x86-64.sh:/work.sh:ro" -v "$PWD/result:/result" sphyrna-bench:x86-64-cross \
-        bash /work.sh 1 "$PART" "$@"
+        bash /work.sh "$jobs" "$PART" "$@"
 }
 # boot CASE: the third. The kernel ends with a reset, which ends the machine too
 boot() {
@@ -215,7 +220,7 @@ clock() { while sleep 1; do cat /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scalin
 since() { awk "BEGIN { printf \"%.$2f\", $EPOCHREALTIME - $1 }"; }
 measure() {
     local begin=0 l sum=- compiler="" boots="" at watch=; local -A time=([build]=- [7-Zip]=- [boot]=-)
-    USE=${FAST:-$(fastest "$([ "$1" = qemu-system-smp ] && echo "$CPUS" || echo 1)")}
+    USE=${FAST:-$(fastest "$([[ "$1" = *-smp ]] && echo "$CPUS" || echo 1)")}
     rm -rf result; mkdir result; rm -f result.tar; truncate -s 64M result.tar
     while IFS= read -r l; do
         l=${l%$'\r'}; echo "$l" >&3
@@ -228,9 +233,9 @@ measure() {
     done 3>"$1.log" < <(limited work "$1")
     [ -z "$watch" ] || kill "$watch" 2>/dev/null || true
     # What a container leaves behind that ran out of time.
-    [[ "$1" != cross && "$1" != native ]] || docker rm -f sphyrna-bench >/dev/null 2>&1 || true
+    [[ "$1" != cross* && "$1" != native* ]] || docker rm -f sphyrna-bench >/dev/null 2>&1 || true
     if [ "$sum" = - ] || [ "${time[7-Zip]}" = - ]; then printf '%-16s failed: %s\n' "$1" "$(grep . "$1.log" | tail -n 1)" | tee -a results-arm64.txt; return; fi
-    if [ "$PART" = all ] && [[ "$1" != cross && "$1" != native ]]; then
+    if [ "$PART" = all ] && [[ "$1" != cross* && "$1" != native* ]]; then
         tar xf result.tar -C result
         [ "$(sha256sum <result/kernel | cut -c1-16)" = "$sum" ] || { echo "the kernel arrived damaged" >&2; exit 1; }
         say "$1: boot"
@@ -246,7 +251,7 @@ measure() {
 [ $# -gt 0 ] || set -- sphyrna qemu-system cross native
 for c; do case $c in
     sphyrna | qemu-system*) need_disk ;;
-    cross | native)
+    cross* | native*)
         fetch_sources
         [ -d "linux-$KERNEL" ] || { say "unpacking the sources"; mkdir -p unpack; tar xf "linux-$KERNEL.tar.xz" -C unpack; mv "unpack/linux-$KERNEL" .; rmdir unpack; }
         say "making the image with a cross compiler"
