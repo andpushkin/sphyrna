@@ -468,7 +468,9 @@ impl Vm {
             std::ptr::copy_nonoverlapping(&raw const sphyrna_gate, base, 0x1000);
             base
         };
-        s.ram = (ram.host(0, ram.size()).unwrap(), ram.size());
+        // With the gap for the devices, which is ours too, and which nobody tells the guest of.
+        if ram.size() > ARENA_AT - RAM_AT { return Err(Error::other("too much memory")) }
+        s.ram = (ram.host(0, ram.low()).unwrap(), ram.size());
         memory(vm, 0, RAM_AT, s.ram.0 as u64, s.ram.1)?;
         memory(vm, 1, ARENA_AT, s.arena as u64, SIZE as u64)?;
         s.free = (0..POOL_SIZE as u64 >> 12).rev().map(|k| ARENA_AT + POOL as u64 + (k << 12)).collect();

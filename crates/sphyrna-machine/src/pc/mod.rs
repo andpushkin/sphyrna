@@ -15,6 +15,9 @@ use std::time::Duration;
 const LOCAL: u64 = 0xfee0_0000;
 const BOARD: u64 = 0xfec0_0000;
 const COM1: u16 = 0x3f8;
+/// PCI: where to say what is wanted, and where that is then.
+const PCI_ADDRESS: u16 = 0xcf8;
+const PCI_DATA: u16 = 0xcfc;
 /// virtio devices: one page and one interrupt each.
 const WINDOWS: u64 = 0xd000_0000;
 const PINS: usize = 5;
@@ -33,6 +36,8 @@ pub struct Machine {
     firmware: Option<Box<uefi::Firmware>>,
     /// Only with the firmware, which tells the guest of them.
     screen: Option<(screen::Screen, keyboard::Keyboard)>,
+    /// What was asked for last of the PCI bus.
+    pci: u32,
     processors: usize,
     /// Whoever brings interrupts to the processors, if that is not done here: it gets the pin of the I/O APIC.
     other: Option<Box<dyn FnMut(u32) + Send>>,
@@ -43,11 +48,11 @@ impl Machine {
     /// A machine whose APICs are somebody else's work.
     pub fn native(memory: u64, processors: usize, raise: Box<dyn FnMut(u32) + Send>) -> std::io::Result<Machine> { Machine::with(memory, processors, Some(raise)) }
     fn with(memory: u64, processors: usize, other: Option<Box<dyn FnMut(u32) + Send>>) -> std::io::Result<Machine> {
-        if memory > 64 << 30 { return Err(std::io::Error::other("no more than 64 GiB of memory")) }
+        if memory > crate::MOST_MEMORY { return Err(std::io::Error::other("no more than 63 GiB of memory")) }
         let ram = Arc::new(Ram::new(memory)?);
         let kick = Arc::new(Kick::default());
         Ok(Machine { ram, alarm: Alarm::new(kick.clone(), sphyrna_mem::clock::until), local: apic::Local::new(), board: apic::Board::new(), serial: serial::Serial::new(kick.clone()),
-            kick, clock: 0, over: None, windows: vec![], disks: vec![], firmware: None, screen: None, processors, other })
+            kick, clock: 0, over: None, windows: vec![], disks: vec![], firmware: None, screen: None, pci: 0, processors, other })
     }
     /// Describe the machine to the guest. After all devices are there.
     pub fn describe(&self) {
@@ -126,6 +131,8 @@ impl PcBus for Machine {
             match port {
                 keyboard::DATA | keyboard::COMMAND => { let (b, more) = k.read(port); if more { self.raise(1) } return b as u32 }
                 screen::FIRST..=screen::LAST => return s.read(port) as u32,
+                PCI_ADDRESS => return self.pci,
+                PCI_DATA..=0xcff => return bridge(self.pci) >> (8 * (port - PCI_DATA)),
                 _ => {}
             }
         }
@@ -141,6 +148,7 @@ impl PcBus for Machine {
             match port {
                 keyboard::DATA | keyboard::COMMAND => { if k.write(port, v as u8) { self.raise(1) } return }
                 screen::FIRST..=screen::LAST => return s.write(port, size, v),
+                PCI_ADDRESS if size == 4 => return self.pci = v,
                 _ => {}
             }
         }
@@ -165,6 +173,18 @@ impl PcBus for Machine {
     fn interrupt(&mut self) -> Option<u8> { self.local.accept() }
 }
 
+/// The PCI bus has nothing but the bridge that leads to it. Without one, Linux does not finish its list of what is where in memory,
+/// and does not find memory that was set aside.
+fn bridge(asked: u32) -> u32 {
+    match asked & !3 {
+        0x8000_0000 => 0x0008_1b36,
+        // Its kind: a host bridge.
+        0x8000_0008 => 0x0600_0000,
+        0x8000_0001..0x8000_0100 => 0,
+        _ => u32::MAX,
+    }
+}
+
 /// The battery-backed clock, in UTC, as binary-coded decimals. `t`: seconds since 1970.
 pub(crate) fn calendar(n: u8, t: u64) -> u8 {
     // Days since 0000-03-01, so that leap days come last in a year.
@@ -185,7 +205,12 @@ pub(crate) fn calendar(n: u8, t: u64) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::calendar;
+    use super::{bridge, calendar};
+
+    #[test]
+    fn one_bridge() {
+        assert_eq!([0x8000_0000, 0x8000_0008, 0x8000_0010, 0x8000_0100, 0x8000_0800, 0x8001_0000, 0].map(bridge), [0x0008_1b36, 0x0600_0000, 0, u32::MAX, u32::MAX, u32::MAX, u32::MAX]);
+    }
 
     /// Second, minute, hour, day of the week from Sunday, day, month, year and century.
     fn date(t: u64) -> [u8; 8] { [0, 2, 4, 6, 7, 8, 9, 0x32].map(|n| calendar(n, t)) }

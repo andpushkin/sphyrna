@@ -15,5 +15,8 @@ pub mod virtio;
 
 pub use kick::Kick;
 
+/// With the gap for the devices, all is below 64 GiB then.
+pub const MOST_MEMORY: u64 = 63 << 30;
+
 /// The time, in seconds since 1970.
 fn seconds() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }

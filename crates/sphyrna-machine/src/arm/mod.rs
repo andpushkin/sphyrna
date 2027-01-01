@@ -63,8 +63,7 @@ impl Machine {
     pub fn native(memory: u64, processors: usize, kind: Interrupts, raise: Box<dyn FnMut(u32) + Send>) -> std::io::Result<Machine> { Machine::with(memory, processors, Controller::Other(raise), kind) }
 
     fn with(memory: u64, processors: usize, controller: Controller, kind: Interrupts) -> std::io::Result<Machine> {
-        // Devices begin above 3 GiB, and nothing is above them yet.
-        if memory > 3 << 30 { return Err(std::io::Error::other("no more than 3 GiB of memory yet")) }
+        if memory > crate::MOST_MEMORY { return Err(std::io::Error::other("no more than 63 GiB of memory")) }
         let kick = Arc::new(Kick::default());
         Ok(Machine { ram: Arc::new(Ram::new(memory)?), alarm: Alarm::new(kick.clone(), clock::until_host), processors, controller, kind, timers: Default::default(), due: u64::MAX,
             serial: serial::Serial::new(kick.clone()), kick, over: None, windows: vec![] })
@@ -96,7 +95,7 @@ impl Machine {
                 t.bytes("rng-seed", &seed);
                 if let Some((from, to)) = initrd { t.cells("linux,initrd-start", &pair(from)); t.cells("linux,initrd-end", &pair(to)) }
             });
-            t.node(&format!("memory@{FIRST:x}"), |t| { t.text("device_type", &["memory"]); t.cells("reg", &place(FIRST, self.ram.size() - FIRST)) });
+            t.node(&format!("memory@{FIRST:x}"), |t| { t.text("device_type", &["memory"]); t.cells("reg", &self.ram.pieces().into_iter().flat_map(|(at, len)| { let from = at.max(FIRST); place(from, at + len - from) }).collect::<Vec<_>>()) });
             t.node("cpus", |t| {
                 t.cells("#address-cells", &[1]);
                 t.cells("#size-cells", &[0]);

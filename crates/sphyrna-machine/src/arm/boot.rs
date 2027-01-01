@@ -84,13 +84,13 @@ pub fn linux(ram: &Ram, mut kernel: &File, initrd: Option<&File>, describe: impl
     if word(&b, 24) & 1 != 0 { return Err(bad("this kernel is big-endian")) }
     let at = KERNEL + quad(8);
     let end = at + quad(16).max(b.len() as u64);
-    if end > ram.size() { return Err(bad("not enough memory for this kernel")) }
+    if end > ram.low() { return Err(bad("not enough memory for this kernel")) }
     ram.write_bytes(at, &b);
     let mut place = None;
     if let Some(mut f) = initrd {
         let mut b = vec![];
         f.read_to_end(&mut b)?;
-        let to = ram.size().checked_sub(b.len() as u64).map(|a| a & !0xfff).filter(|a| *a > end).ok_or_else(|| bad("not enough memory for the initrd"))?;
+        let to = ram.low().checked_sub(b.len() as u64).map(|a| a & !0xfff).filter(|a| *a > end).ok_or_else(|| bad("not enough memory for the initrd"))?;
         ram.write_bytes(to, &b);
         place = Some((to, to + b.len() as u64));
     }

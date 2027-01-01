@@ -51,8 +51,8 @@ pub struct Vm { vm: OwnedFd, kvm: File, interrupts: OwnedFd, processors: Vec<Pro
 impl Vm {
     pub fn new(processors: usize) -> Result<Vm> {
         let kvm = File::options().read(true).write(true).open("/dev/kvm").map_err(|e| Error::new(e.kind(), format!("/dev/kvm: {e}")))?;
-        // Everything is below 4 GiB. Some processors cannot do the 40 bits that are usual.
-        let bits = if ioctl(kvm.as_raw_fd(), HAS, ADDRESS_BITS).unwrap_or(0) > 0 { 32 } else { 0 };
+        // Everything is below 64 GiB. Some processors cannot do the 40 bits that are usual.
+        let bits = ioctl(kvm.as_raw_fd(), HAS, ADDRESS_BITS).unwrap_or(0).clamp(0, 36) as u64;
         // SAFETY: a new file that is ours.
         let vm = unsafe { OwnedFd::from_raw_fd(ioctl(kvm.as_raw_fd(), CREATE_VM, bits)?) };
         let (interrupts, kind) = controller(vm.as_raw_fd())?;
@@ -78,8 +78,10 @@ impl Vm {
         set(g, 0, match self.kind { Interrupts::V3 => 3, Interrupts::V2 => 1 }, LOCAL)?;
         set(g, 4, 0, 0)?;
         let ram = m.ram.clone();
-        let slot = [0, 0, ram.size(), ram.host(0, ram.size()).unwrap() as u64];
-        ioctl(self.vm.as_raw_fd(), SET_MEMORY, slot.as_ptr() as u64)?;
+        for (n, (at, len)) in ram.pieces().into_iter().enumerate() {
+            let slot = [n as u64, at, len, ram.host(at, len).unwrap() as u64];
+            ioctl(self.vm.as_raw_fd(), SET_MEMORY, slot.as_ptr() as u64)?;
+        }
         for (n, p) in self.processors.iter().enumerate() {
             p.init(self.vm.as_raw_fd(), n > 0)?;
             if n == 0 { p.set(register(0), start.x0)?; p.set(register(256), start.pc)? }
