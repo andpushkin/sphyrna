@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// Jumps reach 128 MiB, so the cache is not larger.
 pub const SIZE: usize = 128 << 20;
 
-thread_local! { static RETRY: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+// An address where a write was tried again, and how often in a row.
+thread_local! { static RETRY: std::cell::Cell<(u64, u32)> = const { std::cell::Cell::new((0, 0)) }; }
 
 /// Memory for translated code, and the pieces around all blocks.
 pub struct Memory {
@@ -223,6 +224,7 @@ impl Cache {
         self.patches.retain(|a, _| !(from..to).contains(a));
         self.writable = self.writable.iter().flat_map(|&(a, b)| [(a, b.min(from)), (a.max(to), b)]).filter(|(a, b)| a < b).collect();
         if yes { self.writable.push((from, to)) }
+        WRITABLE.store(self.writable.len() as u64, Relaxed);
         // The system call that brought us here has set the protection anew.
         self.guarded.retain(|p| !(from..to).contains(&(p << 12)));
         GUARDED.store(self.guarded.len() as u64, Relaxed);
@@ -240,10 +242,13 @@ impl Cache {
     }
     pub fn unguard(&mut self, a: u64) -> bool {
         if !self.guarded.remove(&(a >> 12)) {
-            // Another thread can have lifted it since the fault. If not, the next fault finds this.
-            return self.is_writable(a) && RETRY.replace(a) != a;
+            // Another thread can have lifted it since the fault, and a third one can guard it again before the next try. That can happen many
+            // times in a row if all of them write to code that they run. But not for ever: then it is a fault of the guest.
+            let n = match RETRY.get() { (at, n) if at == a => n + 1, _ => 0 };
+            RETRY.set((a, n));
+            return self.is_writable(a) && n < 1000;
         }
-        RETRY.set(0);
+        RETRY.set((0, 0));
         self.invalidate(a & !4095, 4096);
         GUARDED.store(self.guarded.len() as u64, Relaxed);
         unsafe { libc::mprotect((a & !4095) as _, 4096, libc::PROT_READ | libc::PROT_WRITE) };

@@ -51,6 +51,8 @@ const SHADOW_SIZE: usize = 1 << 20;
 static RX: AtomicU64 = AtomicU64::new(u64::MAX);
 /// How many pages are protected because there is translated code.
 static GUARDED: AtomicU64 = AtomicU64::new(0);
+/// How many ranges there are that the guest can both write and run. Without any, a fault is nothing for the cache.
+static WRITABLE: AtomicU64 = AtomicU64::new(0);
 /// Counts changes of the memory map and of what is special in it. Counted after the change.
 static CHANGES: AtomicU64 = AtomicU64::new(0);
 /// What code the program has, 64 or 32 bits.
@@ -283,7 +285,7 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
         let addr = (*info).si_addr() as u64;
         // Translated code never runs under the lock, so waiting for it is safe there.
         let inside = m.pc.wrapping_sub(RX.load(Relaxed)) < cache::SIZE as u64;
-        let mut k = if inside || sig == libc::SIGSEGV && GUARDED.load(Relaxed) != 0 { cache().lock().ok() } else { None };
+        let mut k = if inside || sig == libc::SIGSEGV && WRITABLE.load(Relaxed) != 0 { cache().lock().ok() } else { None };
         // The guest writes over its code.
         if sig == libc::SIGSEGV && k.as_mut().is_some_and(|k| k.unguard(addr)) { return }
         if inside {
