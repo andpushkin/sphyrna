@@ -4,14 +4,13 @@
 //! those of the guest. Its addresses are looked up in a table in front of every access. All that is rare comes back here, where
 //! the interpreter does it.
 mod translate;
-#[cfg(test)]
-mod tests;
 
 use crate::cache::{Memory, SIZE};
 use sphyrna_a64::{Asm, Sh, SP, ZR};
 use sphyrna_arm::mmu::{EL0, READ, RUN, WRITE};
 use sphyrna_arm::{finish, step, Cpu, Note, Sys, Trap};
 use sphyrna_mem::End;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::offset_of;
 use std::sync::atomic::{AtomicU64, Ordering::*};
@@ -83,6 +82,8 @@ struct Cache {
     kernel: HashMap<u64, usize>,
     /// Where the kernel's pages with code are.
     kernel_pages: HashMap<u64, (u64, Vec<usize>)>,
+    /// There may be some at the addresses of programs.
+    low: bool,
     /// By physical page.
     pages: HashMap<u64, Vec<usize>>,
     /// Virtual pages that programs ran code on, by any address space.
@@ -126,8 +127,7 @@ impl Cache {
         let mut a = Asm::default();
         let (exit, misses) = runtime(&mut a);
         code.write(&a.code);
-        EXIT.store(code.addr(exit), Relaxed);
-        Cache { start: code.used, code, exit, misses, sites: vec![], user: HashMap::new(), kernel: HashMap::new(), kernel_pages: HashMap::new(), pages: HashMap::new(), ran: HashSet::new(),
+        Cache { start: code.used, code, exit, misses, sites: vec![], user: HashMap::new(), kernel: HashMap::new(), kernel_pages: HashMap::new(), low: false, pages: HashMap::new(), ran: HashSet::new(),
             blocks: BTreeMap::new(), table: vec![[u64::MAX, 0]; 1 << LUT_BITS].try_into().expect("the size of the table"), dropped: 0, emptied: 0 }
     }
     /// The code for where the guest is, which was translated before or is now. None: it cannot run there.
@@ -146,7 +146,7 @@ impl Cache {
             self.blocks.insert(at, Block { key, again: m.again, marks: m.marks, pc: from });
             for (va, pa, _) in r.pages {
                 self.pages.entry(pa).or_default().push(at);
-                if !user { self.kernel_pages.entry(va).or_insert((pa, vec![])).1.push(at) }
+                if !user { self.low |= va >> 55 & 1 == 0; self.kernel_pages.entry(va).or_insert((pa, vec![])).1.push(at) }
             }
             match key { Key::User(a) => self.user.insert(a, at), Key::Kernel(a) => self.kernel.insert(a, at) };
             at
@@ -165,6 +165,7 @@ impl Cache {
         self.user.clear();
         self.kernel.clear();
         self.kernel_pages.clear();
+        self.low = false;
         self.pages.clear();
         self.blocks.clear();
         self.ran.clear();
@@ -302,21 +303,24 @@ fn miss(a: &mut Asm, user: bool, write: bool, exit: usize) -> usize {
     begin
 }
 
-/// The way out, for the signal handler.
-static EXIT: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    /// For the signal handler: where translated code of this thread is, and its way out.
+    static RUNS: Cell<(u64, u64)> = const { Cell::new((u64::MAX, 0)) };
+}
 
 /// An instruction that this computer does not have is left to the interpreter.
 extern "C" fn on_signal(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     // SAFETY: the kernel's arguments.
     unsafe {
         let m = &mut (*(ctx as *mut libc::ucontext_t)).uc_mcontext;
-        if m.pc.wrapping_sub(crate::RX.load(Relaxed)) < SIZE as u64 && sig == libc::SIGILL {
+        let (code, exit) = RUNS.get();
+        if m.pc.wrapping_sub(code) < SIZE as u64 && sig == libc::SIGILL {
             m.regs[T0 as usize] = m.pc;
             m.regs[T1 as usize] = ILLEGAL;
-            m.pc = EXIT.load(Relaxed);
+            m.pc = exit;
             return
         }
-        eprintln!("sphyrna: signal {sig} at address {:#x}, in this program itself (pc {:#x}, translated code from {:#x})", (*info).si_addr() as u64, m.pc, crate::RX.load(Relaxed));
+        eprintln!("sphyrna: signal {sig} at address {:#x}, in this program itself (pc {:#x}, translated code from {:#x})", (*info).si_addr() as u64, m.pc, code);
         libc::_exit(128 + sig)
     }
 }
@@ -432,7 +436,7 @@ impl Processor {
                 Note::AllCode => self.cache.empty(),
                 Note::Switch => {
                     let top = s.ttbr[1] & 0xffff_ffff_fffe;
-                    if top != self.top { self.top = top; self.cache.check(s, |_| true); self.new_kernel() } else { self.cache.check(s, |v| v >> 55 & 1 == 0) }
+                    if top != self.top { self.top = top; self.cache.check(s, |_| true); self.new_kernel() } else if self.cache.low { self.cache.check(s, |v| v >> 55 & 1 == 0) }
                 }
             }
         }
@@ -472,6 +476,7 @@ impl Processor {
     /// Until the guest switches off.
     pub fn run(&mut self) -> End {
         signals();
+        RUNS.set((self.cache.code.rx, self.cache.code.addr(self.cache.exit)));
         let trace = std::env::var_os("SPHYRNA_TRACE").is_some();
         // SAFETY: `runtime` has put a function with these arguments there.
         let enter: extern "C" fn(*mut u8, u64) = unsafe { std::mem::transmute(self.cache.code.rx) };

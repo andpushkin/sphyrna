@@ -251,6 +251,8 @@ impl Maker<'_> {
             5 => {
                 let (u, size, load, mode) = (bits(i, 10, 5), bits(i, 30, 2), bit(i, 22), bits(i, 23, 3));
                 if size == 3 || !vector && size == 1 && (!load || mode == 0) || mode > 3 { return false }
+                // What these do is not defined. Let the interpreter say it.
+                if !vector && (mode & 1 != 0 && n != 31 && (t == n || u == n) || load && t == u) { return false }
                 let scale = if vector { 2 + size } else { 2 + (size >> 1) };
                 let off = signed(bits(i, 15, 7) as u64, 7) as i64 * (1 << scale);
                 let at = self.base(n, if mode == 1 { 0 } else { off });
@@ -273,6 +275,8 @@ impl Maker<'_> {
                 let short = signed(bits(i, 12, 9) as u64, 9) as i64;
                 // A hint to load ahead.
                 let hint = !vector && size == 3 && op == 2;
+                // As above.
+                if !vector && !bit(i, 24) && !bit(i, 21) && bit(i, 10) && t == n && n != 31 { return false }
                 let mut user = user;
                 let (at, back) = if bit(i, 24) {
                     if hint { return true }
