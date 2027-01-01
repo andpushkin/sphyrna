@@ -27,8 +27,8 @@ sphyrna boot --kernel arm64-Image --disk arm64.raw,temporary --append "console=t
 
 **Status:** a young program with [known gaps](docs/STATUS.md#known-gaps). These work: `app` for single programs,
 `full` for a whole x86-64 machine, which boots images of Ubuntu as they are and carries `sphyrna docker`, `full` for a whole arm64 machine
-on an x86-64 computer, which does the same with Alpine's CD, and `native` for machines that KVM runs on a computer of their own kind. The mode `hybrid`, and KVM for x86-64
-machines on arm64, are only a [design](docs/DESIGN.md).
+on an x86-64 computer, which does the same with Alpine's CD, and `native` for machines that KVM runs on a computer of their own kind.
+The mode `hybrid`, and KVM for x86-64 machines on arm64, are only a [design](docs/DESIGN.md).
 
 *Sphyrna* is the genus of the hammerhead sharks.
 
@@ -176,9 +176,20 @@ one for x86-64 or for arm64:
 ```sh
 sphyrna boot ubuntu-26.04.1-live-server-amd64.iso --memory 3072 --net
 sphyrna boot resolute-mini-iso-amd64.iso --memory 5120 --net    # Ubuntu's small CD, which gets the version you choose from the network
-sphyrna boot alpine-virt-3.25.1-aarch64.iso --net               # arm64
+sphyrna boot alpine-virt-3.25.1-aarch64.iso --net               # arm64; with --interp on an arm64 computer without KVM
 sphyrna boot ubuntu.raw,temporary --net
 ```
+
+These were tested, as they come from their makers:
+
+| Image | For | What works |
+|---|---|---|
+| [Ubuntu's small CD](https://cdimage.ubuntu.com/ubuntu-mini-iso/resolute/daily-live/current/) | x86-64 | its menu, the network, and the installer of the Ubuntu Server 22.04.5 that it gets |
+| [Ubuntu Server 26.04.1](https://releases.ubuntu.com/26.04/), live CD | x86-64 | up to its installer |
+| Ubuntu 26.04, minimal cloud image, made a raw one | x86-64 | a login, the network |
+| [Alpine 3.25.1](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/), `virt` | arm64 | a login, the network |
+
+No installation has been done to its end yet.
 
 The image needs a boot loader for UEFI, which those for today's computers have. All of it is in your terminal: an x86-64
 machine has a text screen and a keyboard there, and Ctrl-A s changes between them and the serial port. An image that wants the serial port
@@ -200,8 +211,8 @@ sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubu
 - `--cpus N`: for machines that KVM runs on a computer of their own kind. All others have one processor
 - Ctrl-A x stops the machine. The exit code is 0 after a power off and 3 after a reset
 
-With `--kernel` it is the kernel that decides about the kind of the machine: a bzImage makes one for x86-64, an arm64 `Image` (also packed with gzip or zstd, as Ubuntu does) one for
-arm64. Only x86-64 machines on arm64 do without `/dev/kvm`. All others need it, or `--interp`, which is slow. Arm64 machines with KVM on x86-64
+With `--kernel` it is the kernel that decides about the kind of the machine: a bzImage makes one for x86-64, an arm64 `Image` (also packed with
+gzip or zstd, as Ubuntu does) one for arm64. Only x86-64 machines on arm64 do without `/dev/kvm`. All others need it, or `--interp`, which is slow. Arm64 machines with KVM on x86-64
 also need a processor with AVX2, BMI2, FMA, F16C and AES.
 
 On x86-64 the options of `sphyrna PROGRAM` do not exist, since the program just runs.
