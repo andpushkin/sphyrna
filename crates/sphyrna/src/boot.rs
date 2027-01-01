@@ -42,6 +42,7 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
             "--interp" => o.interpret = true,
             #[cfg(target_arch = "aarch64")]
             "--x87" => crate::app::x87(value().to_str()),
+            #[cfg(target_arch = "aarch64")]
             "--cpu" => sphyrna_x86::limit(crate::app::cpu_level(value().to_str())),
             _ if !a.starts_with('-') => disks.insert(0, a),
             _ => { eprintln!("{USAGE}"); std::process::exit(if a == "--help" || a == "-h" { 0 } else { 127 }) }
