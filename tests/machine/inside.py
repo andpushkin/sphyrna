@@ -1,5 +1,5 @@
 """The first program of the machine that `run.py` boots, which puts `SETTINGS` in front of it. Everything runs as root in here."""
-import ctypes, hashlib, mmap, os, platform, random, signal, socket, subprocess, sys, threading, time, traceback, urllib.request
+import ctypes, hashlib, mmap, os, platform, random, signal, socket, struct, subprocess, sys, threading, time, traceback, urllib.request
 MIB = 1 << 20
 os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
 def run(*command): subprocess.run(command, check=True)
@@ -57,6 +57,28 @@ def a_signal_ends_every_loop():
             ctypes.CFUNCTYPE(None)(ctypes.addressof(ctypes.c_char.from_buffer(m)))()
             os._exit(1)
         equal((name, os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])), (name, -signal.SIGALRM))
+
+# A 32-bit program, for the address 0x10054. It ends with 0, or with the number of what went wrong, xor 99:
+#   1. `getpid` by the way in that the kernel's auxiliary vector has is the same as by `int 0x80`;
+#   2. a segment with a base, from `set_thread_area`, leads to its place;
+#   3. the handler of a signal changes the stack where the signal came;
+#   4. 64-bit code, after a far jump, sets eax and returns;
+#   5. `daa` adds decimal digits;
+#   6. an address goes around at 32 bits.
+NARROW = bytes.fromhex("""
+    89e6ad8d748604ad85c075fbad89c1ad85c90f84e300000083f92075ef89c5b814000000ffd589c7b814000000cd804339c70f85c300000083ec4089
+    e3c703ffffffff8d442420894304c743080f000000c7430c51000000b8f3000000cd808b038d04c5030000008ee8c744242434120000bb0200000065
+    813d040000003412000075776a006a006a00685901010089e1bb0a00000031d2b843000000cd8089fbb90a000000b825000000cd80bb03000000837c
+    24040a754231c0ea650101003300bb040000003defcdab89752db058046727433c2575238db42400010000b8c0ffffff43c704244d00000083bc0640
+    ffffff4d7505bb6300000083f363b801000000cd808b4424048b4c2424894104c348b8efcdab8967452301488d0da0ffffff6a235148cb
+""")
+def a_32_bit_program():
+    size = 84 + len(NARROW)
+    header = b"\x7fELF\1\1\1" + bytes(9) + struct.pack("<HHIIIIIHHHHHH", 2, 3, 1, 0x10054, 52, 0, 0, 52, 32, 1, 0, 0, 0)
+    with open("/tmp/narrow", "wb") as f: f.write(header + struct.pack("<8I", 1, 0, 0x10000, 0x10000, size, size, 7, 4096) + NARROW)
+    os.chmod("/tmp/narrow", 0o755)
+    for _ in range(20): equal(subprocess.run(["/tmp/narrow"]).returncode, 0)
+if platform.machine() == "x86_64": check(a_32_bit_program)
 
 @check
 def sleeping_and_waking():

@@ -8,6 +8,10 @@
 //!
 //! `--level` is that of x86-64-v1 to v3, `--new` leaves out what v1 has.
 //!
+//! `--narrow` makes a 32-bit program. `tests/machine/narrow.py` runs one in a machine:
+//!
+//!     sphyrna-fuzz --narrow --cases 20000 "qemu-i386" "tests/machine/narrow.py --interp" "tests/machine/narrow.py"
+//!
 //! The first engine is the reference. Flags that x86 leaves undefined are ignored.
 use iced_x86::*;
 use std::collections::BTreeMap;
@@ -19,6 +23,12 @@ const BUF: i64 = 416;
 const HIGH: i64 = BUF + 256;
 const CODE_AT: u64 = 0x1000_0000;
 const DATA_AT: u64 = 0x2000_0000;
+
+/// Whether the program is one of 32 bits.
+static NARROW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn narrow() -> bool { *NARROW.get().unwrap() }
+/// The register that holds the address of the buffer.
+fn buffer() -> Register { if narrow() { Register::EBP } else { Register::R15 } }
 
 struct Rng(u64);
 impl Rng {
@@ -63,7 +73,7 @@ fn codes(level: u32, new: bool) -> Vec<Code> {
     use Mnemonic::*;
     Code::values().filter(|c| {
         let o = c.op_code();
-        if !o.is_instruction() || !o.mode64() || !matches!(c.encoding(), EncodingKind::Legacy | EncodingKind::VEX) || o.must_be_cpl0() { return false }
+        if !o.is_instruction() || !(if narrow() { o.mode32() } else { o.mode64() }) || !matches!(c.encoding(), EncodingKind::Legacy | EncodingKind::VEX) || o.must_be_cpl0() { return false }
         if c.op_code().is_fpu_like() { return false }
         let needs = c.cpuid_features().iter().map(|f| match f {
             CpuidFeature::INTEL8086 | CpuidFeature::INTEL186 | CpuidFeature::INTEL386 | CpuidFeature::INTEL486 | CpuidFeature::X64
@@ -83,9 +93,12 @@ fn codes(level: u32, new: bool) -> Vec<Code> {
             | Pcmpestri64 | Pcmpestrm64 | Vpcmpestri64 | Vpcmpestrm64
             | Vrsqrtps | Vrsqrtss
             | Loop | Loope | Loopne | Jrcxz | Jecxz | Call | Jmp | Insb | Outsb | Smsw | Lar | Lsl | Verr | Verw | Sldt | Str | Sgdt | Sidt
-            | In | Out | Cmpxchg8b | Bound);
+            | In | Out | Cmpxchg8b | Bound
+            // Only in 32-bit code. Popad would load the address of the buffer; the others are not supported.
+            | Popa | Popad | Popfd | Pushfd | Les | Lds | Arpl | Salc);
         let mov = c.mnemonic() == Mov && !(0..c.op_code().op_count()).any(|k| matches!(c.op_code().op_kind(k),
-            OpCodeOperandKind::seg_reg | OpCodeOperandKind::cr_reg | OpCodeOperandKind::dr_reg | OpCodeOperandKind::mem_offs));
+            OpCodeOperandKind::seg_reg | OpCodeOperandKind::cr_reg | OpCodeOperandKind::dr_reg)
+            || !narrow() && c.op_code().op_kind(k) == OpCodeOperandKind::mem_offs);
         // What these do is undefined, or they are second encodings that some engines refuse.
         let odd = matches!(c, Code::Bswap_r16) || matches!(c.mnemonic(), Shld | Shrd) && o.operand_size() == 16
             || format!("{c:?}").contains("_F6r1") || format!("{c:?}").contains("_F7r1") || matches!(c.mnemonic(), Lfs | Lgs | Lss);
@@ -93,8 +106,14 @@ fn codes(level: u32, new: bool) -> Vec<Code> {
     }).collect()
 }
 
+fn vectors() -> usize { if narrow() { 8 } else { 16 } }
+
 fn gpr(r: &mut Rng, base: Register) -> Register {
     // R13 is an index, R14 and R15 hold addresses, RSP is the stack.
+    // In 32-bit code ESI is the index, set before every use, and EBP holds the address.
+    if narrow() {
+        return if base == Register::AL { base + r.below(8) as u32 } else { base + r.pick(&[0u32, 1, 2, 3, 6, 7]) };
+    }
     let n = r.pick(&[0u32, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12]);
     if base == Register::AL {
         if n < 4 && r.below(6) == 0 { return Register::AH + n }
@@ -103,10 +122,21 @@ fn gpr(r: &mut Rng, base: Register) -> Register {
     base + n
 }
 
+/// What ESI holds when it is an index.
+const INDEX: i64 = -0x1234_5670;
+
 fn memory(r: &mut Rng, size: usize, push: bool) -> MemoryOperand {
     let slot = r.below(if push { 64 } else if size > 16 { 160 } else { 192 }) as i64;
     let mut disp = slot & if size > 16 { !31 } else { !15 };
     if size < 16 && r.below(4) != 0 { disp = slot & !(size.max(1) as i64 - 1) } else if size < 16 { disp = slot }
+    if narrow() {
+        // The sum of these goes around at 32 bits, or does not.
+        let scale = r.pick(&[1, 2, 4, 8]);
+        return match r.below(3) {
+            0 => MemoryOperand::with_base_index_scale_displ_size(Register::EBP, Register::ESI, scale, (disp - INDEX * scale as i64) as u32 as i64, 4),
+            _ => MemoryOperand::with_base_displ(Register::EBP, disp),
+        }
+    }
     if r.below(3) == 0 {
         MemoryOperand::with_base_index_scale_displ_size(Register::R15, Register::R13, 1, disp, 8)
     } else { MemoryOperand::with_base_displ(Register::R15, disp) }
@@ -139,7 +169,9 @@ fn random(r: &mut Rng, code: Code) -> Option<Instruction> {
             r64_or_mem => (Some(Register::RAX), true),
             xmm_reg | xmm_rm | xmm_vvvv | xmm_is4 => (Some(Register::XMM0), false),
             xmm_or_mem => (Some(Register::XMM0), true),
-            OpCodeOperandKind::mem => (None, true),
+            OpCodeOperandKind::mem | mem_offs => (None, true),
+            seg_rSI => { i.set_op_kind(k, if narrow() { OpKind::MemorySegESI } else { OpKind::MemorySegRSI }); continue }
+            es_rDI => { i.set_op_kind(k, if narrow() { OpKind::MemoryESEDI } else { OpKind::MemoryESRDI }); continue }
             _ => (None, false),
         };
         if let (true, true) = (may_mem, reg.is_none() || r.below(3) == 0) {
@@ -150,20 +182,22 @@ fn random(r: &mut Rng, code: Code) -> Option<Instruction> {
             if size > 32 || size == 0 && code.mnemonic() != Mnemonic::Lea { return None }
             // `bt [mem], reg` can point anywhere.
             if matches!(code.mnemonic(), Mnemonic::Bt | Mnemonic::Bts | Mnemonic::Btr | Mnemonic::Btc) && !matches!(o.op_kind(1), imm8) { return None }
-            let m = memory(r, size, false);
+            let mut m = memory(r, size, false);
+            if kind == mem_offs { m = MemoryOperand::with_displ(r.below(192 - size) as u64, 4) }
             i.set_memory_base(m.base);
             i.set_memory_index(m.index);
             i.set_memory_index_scale(m.scale);
             i.set_memory_displacement64(m.displacement as u64);
-            i.set_memory_displ_size(8);
+            i.set_memory_displ_size(if narrow() { 4 } else { 8 });
             if matches!(kind, mem_vsib32x | mem_vsib64x | mem_vsib32y | mem_vsib64y) {
-                i.set_memory_base(Register::R15);
-                i.set_memory_index((if matches!(kind, mem_vsib32x | mem_vsib64x) { Register::XMM0 } else { Register::YMM0 }) + r.below(16) as u32);
+                i.set_memory_base(buffer());
+                if narrow() { i.set_memory_displacement64(r.below(8) as u64 * 16) }
+                i.set_memory_index((if matches!(kind, mem_vsib32x | mem_vsib64x) { Register::XMM0 } else { Register::YMM0 }) + r.below(vectors()) as u32);
                 i.set_memory_index_scale(r.pick(&[1, 2]));
             }
         } else if let Some(b) = reg {
             i.set_op_kind(k, OpKind::Register);
-            i.set_op_register(k, if matches!(b, Register::XMM0 | Register::YMM0) { b + r.below(16) as u32 } else { gpr(r, b) });
+            i.set_op_register(k, if matches!(b, Register::XMM0 | Register::YMM0) { b + r.below(vectors()) as u32 } else { gpr(r, b) });
         } else {
             let v = r.int();
             match kind {
@@ -199,7 +233,7 @@ fn nans(a: u64, b: u64) -> bool {
 /// Two values onto the x87 stack, one operation, everything back to memory.
 fn x87_case(r: &mut Rng) -> Case {
     use Code::*;
-    let at = |k: i64| MemoryOperand::with_base_displ(Register::R15, k);
+    let at = |k: i64| MemoryOperand::with_base_displ(buffer(), k);
     let mut code = vec![Instruction::with(Fninit)];
     for _ in 0..2 {
         let c = r.pick(&[Fld_m64fp, Fld_m64fp, Fld_m32fp, Fild_m16int, Fild_m32int, Fild_m64int, Fldpi, Fldln2]);
@@ -226,6 +260,8 @@ fn x87_case(r: &mut Rng) -> Case {
     Case { code, undefined: RflagsBits::OF | RflagsBits::SF | RflagsBits::AF }
 }
 
+fn bits() -> u32 { if narrow() { 32 } else { 64 } }
+
 struct Case { code: Vec<Instruction>, undefined: u32 }
 
 fn case(r: &mut Rng, all: &BTreeMap<Mnemonic, Vec<Code>>, only: &Option<String>, len: usize) -> Case {
@@ -239,18 +275,20 @@ fn case(r: &mut Rng, all: &BTreeMap<Mnemonic, Vec<Code>>, only: &Option<String>,
         if tries > 10_000 { eprintln!("cannot make that instruction"); exit(2) }
         let m = r.pick(&names);
         let code = r.pick(&all[&m]);
-        let mut enc = Encoder::new(64);
+        let mut enc = Encoder::new(bits());
         let mut push = |c: &mut Case, i: Instruction| -> bool {
             if i.rflags_read() & c.undefined != 0 { return false }
             let n = match enc.encode(&i, CODE_AT) { Ok(n) => n, Err(e) => { if tries > 9_990 { eprintln!("{i}: {e}") } return false } };
             let b = enc.take_buffer();
             // What the bytes mean is what counts.
-            let d = Decoder::with_ip(64, &b, CODE_AT, 0).decode();
+            let d = Decoder::with_ip(bits(), &b, CODE_AT, 0).decode();
             if d.is_invalid() || d.len() != n || d.mnemonic() != i.mnemonic() { return false }
-            // A shift by zero leaves undefined flags as they are.
+            // A shift by zero leaves undefined flags as they are, and so does a repetition that does not begin.
             c.undefined = c.undefined & !(if matches!(i.mnemonic(), Mnemonic::Shl | Mnemonic::Sal | Mnemonic::Shr | Mnemonic::Sar | Mnemonic::Shld | Mnemonic::Shrd
-                | Mnemonic::Rol | Mnemonic::Ror | Mnemonic::Rcl | Mnemonic::Rcr)
+                | Mnemonic::Rol | Mnemonic::Ror | Mnemonic::Rcl | Mnemonic::Rcr) || i.has_rep_prefix() || i.has_repne_prefix()
                 { 0 } else { i.rflags_written() | i.rflags_cleared() | i.rflags_set() }) | i.rflags_undefined();
+            // What a shift of all bits and more puts there.
+            if matches!(i.mnemonic(), Mnemonic::Shl | Mnemonic::Sal | Mnemonic::Shr) && i.code().op_code().operand_size() < 32 { c.undefined |= RflagsBits::CF }
             c.code.push(i);
             true
         };
@@ -282,9 +320,10 @@ fn case(r: &mut Rng, all: &BTreeMap<Mnemonic, Vec<Code>>, only: &Option<String>,
             push(&mut c, Instruction::with3(shift, x, x, if long { 58 } else { 26 }).unwrap());
         }
         if i.is_string_instruction() {
-            let lea = |d, off| Instruction::with2(Code::Lea_r64_m, d, MemoryOperand::with_base_displ(Register::R15, off)).unwrap();
-            push(&mut c, lea(Register::RSI, r.below(64) as i64));
-            push(&mut c, lea(Register::RDI, 64 + r.below(64) as i64));
+            let (lea, si, di) = if narrow() { (Code::Lea_r32_m, Register::ESI, Register::EDI) } else { (Code::Lea_r64_m, Register::RSI, Register::RDI) };
+            let lea = |d, off| Instruction::with2(lea, d, MemoryOperand::with_base_displ(buffer(), off)).unwrap();
+            push(&mut c, lea(si, r.below(64) as i64));
+            push(&mut c, lea(di, 64 + r.below(64) as i64));
             push(&mut c, Instruction::with2(Code::Mov_r32_imm32, Register::ECX, r.below(8) as u32).unwrap());
             match r.below(3) {
                 0 => {}
@@ -293,6 +332,14 @@ fn case(r: &mut Rng, all: &BTreeMap<Mnemonic, Vec<Code>>, only: &Option<String>,
                 _ => {}
             }
             // With a count of zero nothing changes, and undefined flags stay so.
+        }
+        if i.memory_index() == Register::ESI { push(&mut c, Instruction::with2(Code::Mov_r32_imm32, Register::ESI, INDEX as i32).unwrap()); }
+        // `aam` divides by this. QEMU 10.2 takes it for a signed number.
+        if m == Mnemonic::Aam { i.set_immediate8(1 + i.immediate8() % 127) }
+        // All the way around: nothing moves, but QEMU 10.2 makes it zero in the middle of other instructions.
+        if matches!(m, Mnemonic::Rcl | Mnemonic::Rcr) && len > 1 && i.op1_kind() == OpKind::Immediate8 {
+            let bits = code.op_code().operand_size().max(8);
+            if bits < 32 && (i.immediate8() as u32 & 31) % (bits + 1) == 0 { continue }
         }
         // `lock` only with memory and where it is allowed.
         if i.op_count() > 0 && i.op0_kind() == OpKind::Memory && code.op_code().can_use_lock_prefix() && r.below(3) == 0 { i.set_has_lock_prefix(true) }
@@ -304,11 +351,20 @@ fn case(r: &mut Rng, all: &BTreeMap<Mnemonic, Vec<Code>>, only: &Option<String>,
 fn build(cases: &[Case], r: &mut Rng, high: bool) -> (Vec<u8>, Vec<u8>) {
     let mut list = Vec::new();
     let mut data = Vec::new();
-    let at = |d: i64| MemoryOperand::with_base_displ(Register::R14, d);
+    // 32-bit code has no register left for the address of the state.
+    let (regs, load, store, lea, pop, push) = if narrow() { (Register::EAX, Code::Mov_r32_rm32, Code::Mov_rm32_r32, Code::Lea_r32_m, Code::Popfd, Code::Pushfd) }
+        else { (Register::RAX, Code::Mov_r64_rm64, Code::Mov_rm64_r64, Code::Lea_r64_m, Code::Popfq, Code::Pushfq) };
+    let (sp, word, count) = if narrow() { (Register::ESP, 4, 8) } else { (Register::RSP, 8, 16) };
     for (n, c) in cases.iter().enumerate() {
         let base = DATA_AT + (n * CASE) as u64;
+        let at = |d: i64| if narrow() { MemoryOperand::with_displ(base + d as u64, 4) } else { MemoryOperand::with_base_displ(Register::R14, d) };
         for g in 0..16 {
-            let v = match g { 4 => base + BUF as u64 + 128, 13 => r.below(3) as u64 * 32, 14 => base, 15 => base + BUF as u64, _ => r.int() };
+            let v = match g {
+                4 => base + BUF as u64 + 128,
+                5 if narrow() => base + BUF as u64,
+                _ if narrow() => if g < 8 { r.int() as u32 as u64 } else { 0 },
+                13 => r.below(3) as u64 * 32, 14 => base, 15 => base + BUF as u64, _ => r.int(),
+            };
             data.extend(v.to_le_bytes());
         }
         data.extend((r.next() & 0x8d5 | 0x202).to_le_bytes());
@@ -317,44 +373,67 @@ fn build(cases: &[Case], r: &mut Rng, high: bool) -> (Vec<u8>, Vec<u8>) {
         data.extend([0; 16]);
         for _ in 0..32 { data.extend(r.vector().to_le_bytes()) }
 
-        list.push(Instruction::with2(Code::Mov_r32_imm32, Register::R14D, base as u32).unwrap());
-        list.push(Instruction::with2(Code::Lea_r64_m, Register::RSP, at(128)).unwrap());
-        list.push(Instruction::with(Code::Popfq));
-        for x in 0..16u32 { list.push(Instruction::with2(Code::Movups_xmm_xmmm128, Register::XMM0 + x, at(144 + 16 * x as i64)).unwrap()) }
-        if high { for x in 0..16u32 {
+        if !narrow() { list.push(Instruction::with2(Code::Mov_r32_imm32, Register::R14D, base as u32).unwrap()) }
+        list.push(Instruction::with2(lea, sp, at(128)).unwrap());
+        list.push(Instruction::with(pop));
+        for x in 0..vectors() as u32 { list.push(Instruction::with2(Code::Movups_xmm_xmmm128, Register::XMM0 + x, at(144 + 16 * x as i64)).unwrap()) }
+        if high { for x in 0..vectors() as u32 {
             let y = Register::YMM0 + x;
             list.push(Instruction::with4(Code::VEX_Vinsertf128_ymm_ymm_xmmm128_imm8, y, y, at(HIGH + 16 * x as i64), 1).unwrap())
         } }
-        for g in 0..16u32 { if g != 14 { list.push(Instruction::with2(Code::Mov_r64_rm64, Register::RAX + g, at(8 * g as i64)).unwrap()) } }
-        list.extend(&c.code);
-        for g in 0..16u32 { list.push(Instruction::with2(Code::Mov_rm64_r64, at(8 * g as i64), Register::RAX + g).unwrap()) }
-        list.push(Instruction::with2(Code::Lea_r64_m, Register::RSP, at(136)).unwrap());
-        list.push(Instruction::with(Code::Pushfq));
-        for x in 0..16u32 { list.push(Instruction::with2(Code::Movups_xmmm128_xmm, at(144 + 16 * x as i64), Register::XMM0 + x).unwrap()) }
-        if high { for x in 0..16u32 { list.push(Instruction::with3(Code::VEX_Vextractf128_xmmm128_ymm_imm8, at(HIGH + 16 * x as i64), Register::YMM0 + x, 1).unwrap()) } }
+        for g in 0..count { if g != 14 { list.push(Instruction::with2(load, regs + g, at(8 * g as i64)).unwrap()) } }
+        list.extend(c.code.iter().map(|i| {
+            let mut i = *i;
+            // An address without registers is that of the buffer.
+            if (0..i.op_count()).any(|k| i.op_kind(k) == OpKind::Memory && i.op_code().op_kind(k) == OpCodeOperandKind::mem_offs) {
+                i.set_memory_displacement64(i.memory_displacement64() + base + BUF as u64)
+            }
+            i
+        }));
+        for g in 0..count { list.push(Instruction::with2(store, at(8 * g as i64), regs + g).unwrap()) }
+        list.push(Instruction::with2(lea, sp, at(128 + word)).unwrap());
+        list.push(Instruction::with(push));
+        for x in 0..vectors() as u32 { list.push(Instruction::with2(Code::Movups_xmmm128_xmm, at(144 + 16 * x as i64), Register::XMM0 + x).unwrap()) }
+        if high { for x in 0..vectors() as u32 { list.push(Instruction::with3(Code::VEX_Vextractf128_xmmm128_ymm_imm8, at(HIGH + 16 * x as i64), Register::YMM0 + x, 1).unwrap()) } }
     }
     // write(1, data, len) until all is written, then exit(0).
     let mov = |r, v: u32| Instruction::with2(Code::Mov_r32_imm32, r, v).unwrap();
-    list.extend([mov(Register::ESI, DATA_AT as u32), mov(Register::EDX, data.len() as u32), mov(Register::EDI, 1), mov(Register::EAX, 1),
-        Instruction::with(Code::Syscall), mov(Register::EDI, 0), mov(Register::EAX, 231), Instruction::with(Code::Syscall)]);
-    let mut enc = Encoder::new(64);
+    if narrow() {
+        let call = Instruction::with1(Code::Int_imm8, 0x80).unwrap();
+        list.extend([mov(Register::ECX, DATA_AT as u32), mov(Register::EDX, data.len() as u32), mov(Register::EBX, 1), mov(Register::EAX, 4),
+            call, mov(Register::EBX, 0), mov(Register::EAX, 252), call]);
+    } else {
+        list.extend([mov(Register::ESI, DATA_AT as u32), mov(Register::EDX, data.len() as u32), mov(Register::EDI, 1), mov(Register::EAX, 1),
+            Instruction::with(Code::Syscall), mov(Register::EDI, 0), mov(Register::EAX, 231), Instruction::with(Code::Syscall)]);
+    }
+    let mut enc = Encoder::new(bits());
     let mut ip = CODE_AT;
     for i in &list { ip += enc.encode(i, ip).unwrap_or_else(|e| panic!("{i}: {e}")) as u64 }
     let code = enc.take_buffer();
 
     let mut elf = vec![0u8; 0x1000];
     let mut put = |at: usize, b: &[u8]| elf[at..at + b.len()].copy_from_slice(b);
-    put(0, b"\x7fELF\x02\x01\x01");
-    for (at, v) in [(16, 2u16), (18, 62), (52, 64), (54, 56), (56, 2)] { put(at, &v.to_le_bytes()) }
-    put(20, &1u32.to_le_bytes());
-    put(24, &CODE_AT.to_le_bytes());
-    put(32, &64u64.to_le_bytes());
     let data_off = 0x1000 + code.len().next_multiple_of(0x1000);
-    for (k, (flags, off, va, len)) in [(5u32, 0x1000, CODE_AT, code.len()), (6, data_off, DATA_AT, data.len())].into_iter().enumerate() {
-        let p = 64 + 56 * k;
-        put(p, &1u32.to_le_bytes());
-        put(p + 4, &flags.to_le_bytes());
-        for (j, v) in [off as u64, va, va, len as u64, len as u64, 0x1000].into_iter().enumerate() { put(p + 8 + 8 * j, &v.to_le_bytes()) }
+    let parts = [(5u32, 0x1000, CODE_AT, code.len()), (6, data_off, DATA_AT, data.len())];
+    if narrow() {
+        put(0, b"\x7fELF\x01\x01\x01");
+        for (at, v) in [(16, 2u16), (18, 3), (40, 52), (42, 32), (44, 2)] { put(at, &v.to_le_bytes()) }
+        for (at, v) in [(20, 1u32), (24, CODE_AT as u32), (28, 52)] { put(at, &v.to_le_bytes()) }
+        for (k, (flags, off, va, len)) in parts.into_iter().enumerate() {
+            for (j, v) in [1, off as u32, va as u32, va as u32, len as u32, len as u32, flags, 0x1000].into_iter().enumerate() { put(52 + 32 * k + 4 * j, &v.to_le_bytes()) }
+        }
+    } else {
+        put(0, b"\x7fELF\x02\x01\x01");
+        for (at, v) in [(16, 2u16), (18, 62), (52, 64), (54, 56), (56, 2)] { put(at, &v.to_le_bytes()) }
+        put(20, &1u32.to_le_bytes());
+        put(24, &CODE_AT.to_le_bytes());
+        put(32, &64u64.to_le_bytes());
+        for (k, (flags, off, va, len)) in parts.into_iter().enumerate() {
+            let p = 64 + 56 * k;
+            put(p, &1u32.to_le_bytes());
+            put(p + 4, &flags.to_le_bytes());
+            for (j, v) in [off as u64, va, va, len as u64, len as u64, 0x1000].into_iter().enumerate() { put(p + 8 + 8 * j, &v.to_le_bytes()) }
+        }
     }
     elf.extend(&code);
     elf.resize(data_off, 0);
@@ -363,7 +442,7 @@ fn build(cases: &[Case], r: &mut Rng, high: bool) -> (Vec<u8>, Vec<u8>) {
 }
 
 fn main() {
-    let (mut list, mut any_nan, mut x87) = (false, false, false);
+    let (mut list, mut any_nan, mut x87, mut small) = (false, false, false, false);
     let (mut level, mut new) = (3, false);
     let (mut seed, mut count, mut len, mut only, mut engines, mut keep) = (1, 2000, 1, None, vec![], None);
     let mut args = std::env::args().skip(1);
@@ -375,6 +454,7 @@ fn main() {
             "--new" => new = true,
             "--x87" => x87 = true,
             "--list" => list = true,
+            "--narrow" => small = true,
             "--seed" => seed = v().parse().unwrap(),
             "--cases" => count = v().parse().unwrap(),
             "--len" => len = v().parse().unwrap(),
@@ -383,6 +463,7 @@ fn main() {
             _ => engines.push(a),
         }
     }
+    NARROW.set(small).unwrap();
     let mut all: BTreeMap<Mnemonic, Vec<Code>> = BTreeMap::new();
     for c in codes(level, new) { all.entry(c.mnemonic()).or_default().push(c) }
     // Drop what `random` cannot build.

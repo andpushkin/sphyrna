@@ -479,8 +479,39 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
             put(c, i, 0, v)
         }
         // All eight, with the stack pointer from before. It is not read back.
-        Pushad => { let old = c.gpr; for v in &old[..8] { push(c, i, 4, *v) } }
+        Pushad | Pusha => { let (old, n) = (c.gpr, if m == Pusha { 2 } else { 4 }); for v in &old[..8] { push(c, i, n, *v) } }
         Popad => for k in (0..8).rev() { let v = pop(c, i, 4); if k != 4 { c.gpr[k] = v } },
+        Popa => for k in (0..8).rev() { let v = pop(c, i, 2); if k != 4 { set_reg(c, Register::AX + k as u32, v) } },
+        // Arithmetic with decimal digits, which 64-bit code does not have.
+        Daa | Das => {
+            let (al, cf) = (c.gpr[0] & 0xff, c.cf());
+            let (low, high) = (al & 15 > 9 || c.af & 0x10 != 0, al > 0x99 || cf);
+            let by = if low { 6 } else { 0 } + if high { 0x60 } else { 0 };
+            let r = if m == Daa { al + by } else { al.wrapping_sub(by) };
+            set_reg(c, Register::AL, r);
+            set_result(c, r, 1);
+            c.af = (low as u64) << 4;
+            c.set_flag(C, high || m == Das && low && al < 6);
+        }
+        Aaa | Aas => {
+            let over = c.gpr[0] & 15 > 9 || c.af & 0x10 != 0;
+            let ax = c.gpr[0];
+            let ax = match (over, m) { (false, _) => ax, (_, Aaa) => ax.wrapping_add(0x106), _ => ax.wrapping_sub(6).wrapping_sub(0x100) };
+            set_reg(c, Register::AX, ax & 0xff0f);
+            c.af = (over as u64) << 4;
+            c.set_flag(C, over);
+        }
+        Aam => {
+            let (al, by) = (c.gpr[0] & 0xff, i.immediate8() as u64);
+            if by == 0 { return Err(Trap::Divide) }
+            set_reg(c, Register::AX, al / by << 8 | al % by);
+            logic(c, al % by, 1);
+        }
+        Aad => {
+            let r = (c.gpr[0] & 0xff) + (c.gpr[0] >> 8 & 0xff) * i.immediate8() as u64 & 0xff;
+            set_reg(c, Register::AX, r);
+            logic(c, r, 1);
+        }
         Add => { let b = get(c, i, 1); modify(c, i, |c, a| add(c, a, b, 0, size)); }
         Adc => { let b = get(c, i, 1); let cf = c.cf() as u64; modify(c, i, |c, a| add(c, a, b, cf, size)); }
         Sub => { let b = get(c, i, 1); modify(c, i, |c, a| sub(c, a, b, 0, size)); }
