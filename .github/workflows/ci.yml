@@ -28,6 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: tests/docker.sh cargo test --release --locked --workspace
+      - name: What processors did before 64 bits
+        run: tests/docker.sh tests/test386.sh
       - run: tests/docker.sh cargo build --release --locked
       - name: x86-64 programs in every mode
         run: tests/docker.sh tests/programs.sh
@@ -41,6 +43,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: tests/docker.sh cargo test --release --locked --workspace
+      - name: What processors did before 64 bits
+        run: tests/docker.sh tests/test386.sh
       - run: tests/docker.sh cargo build --release --locked
 
   proofs:

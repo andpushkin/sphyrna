@@ -96,7 +96,7 @@ impl Cache {
         let user = c.machine().cpl == 3;
         if !user { if let Some(at) = self.kernel.get(&rip) { return Ok((self.code.addr(*at), true)) } }
         let real = d.place(c)?;
-        let place = real | if c.machine().narrow { NARROW } else { 0 };
+        let place = real | if c.bits != 64 { NARROW } else { 0 };
         if user { if let Some(at) = self.shared.get(&(place, 0)) { return Ok((self.code.addr(*at), true)) } }
         let i = decode(c, real)?;
         let last = rip + i.len() as u64 - 1;
@@ -199,10 +199,12 @@ extern "C" fn step(c: &mut Cpu, i: &Instruction) -> u64 {
         }
     }
     c.rip = i.ip();
+    let bits = c.bits;
     let r = sys::step(c, &i);
     if c.machine().touched.get() || c.waiting != 0 && c.iflag != 0 { c.pending = 1 }
     match r {
-        Ok(()) if c.rip == i.next_ip() => 0,
+        // What comes next may be for another size of code, or segments count now.
+        Ok(()) if c.rip == i.next_ip() && c.bits == bits && c.flat => 0,
         Ok(()) => { c.jit[WHY] = 0; 1 }
         Err(f) => { c.machine().fault = Some(f); c.jit[WHY] = FAULT; 1 }
     }
@@ -377,7 +379,7 @@ pub fn run(c: &mut Cpu, pending: &AtomicU64, interpret: bool) -> End {
         if trace && n & 0xf_ffff == 0 { eprintln!("sphyrna: {n} rounds in {:?}, at {:#x}, {}", start.elapsed(), c.rip, k.stats()) }
         let mut r = Ok(());
         // A kernel has too little 32-bit code to translate it.
-        if c.jit[WHY] == 1 || c.machine().narrow && c.machine().cpl != 3 {
+        if c.jit[WHY] == 1 || c.bits != 64 && (!c.flat || c.bits == 16 || c.machine().cpl != 3) {
             c.jit[WHY] = 0;
             r = d.place(c).and_then(|p| d.at(c, p)).and_then(|i| sys::step(c, &i));
         } else {

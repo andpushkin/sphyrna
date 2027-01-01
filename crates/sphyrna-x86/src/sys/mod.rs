@@ -1,12 +1,13 @@
 //! What a processor has beyond the state of a program: control registers, page tables,
-//! exceptions and interrupts, and the instructions for them. Kernels have 64 bits, and their programs 64 or 32. A kernel can also
-//! run 32-bit code for a moment without paging, as Linux does before it changes the kind of its page tables.
+//! exceptions and interrupts, and the instructions for them. Kernels can have 64, 32 or 16 bits; `legacy` is for the latter two.
+mod legacy;
 mod mmu;
 pub mod run;
 mod system;
 
 pub use crate::numbers::{lut_slot, LUT_BITS, TLB_BITS};
 use crate::numbers::{base_of, limit_of};
+use crate::segments::{How, Segment, CS, SS};
 pub use mmu::{Entry, Tables};
 pub use system::{cpuid, step};
 
@@ -39,8 +40,6 @@ pub struct Sys {
     pub touched: Cell<bool>,
     pub tables: Box<Tables>,
     pub cpl: u8,
-    /// The code segment is one for 32-bit code.
-    pub narrow: bool,
     pub cr0: u64, pub cr2: u64, pub cr3: u64, pub cr4: u64, pub cr8: u64,
     pub efer: u64, pub star: u64, pub lstar: u64, pub cstar: u64, pub sfmask: u64,
     pub sysenter: [u64; 3],
@@ -49,11 +48,11 @@ pub struct Sys {
     pub tsc_ahead: u64,
     pub tsc_adjust: u64,
     pub dr: [u64; 8],
-    /// ES, CS, SS, DS, FS, GS.
-    pub sel: [u16; 6],
     pub gdt: Table, pub idt: Table,
     pub ldt: Table, pub ldt_sel: u16,
     pub tss: Table, pub tss_sel: u16,
+    /// The task's segment is one for 32 bits, not 16. In long mode there is only one kind.
+    tss_wide: bool,
     /// No interrupt before the next instruction is over: the one before was `sti`.
     pub shadow: bool,
     /// Waits for an interrupt after `hlt`.
@@ -87,11 +86,11 @@ impl Sys {
     pub fn new(ram: Arc<Ram>, bus: Box<dyn PcBus>, cr3: u64) -> Sys {
         Sys {
             ram, bus: RefCell::new(bus), touched: Cell::new(false), tables: Tables::new(),
-            cpl: 0, narrow: false, cr0: 0x8005_0033, cr2: 0, cr3, cr4: 0x6a0, cr8: 0,
+            cpl: 0, cr0: 0x8005_0033, cr2: 0, cr3, cr4: 0x6a0, cr8: 0,
             efer: 0xd01, star: 0, lstar: 0, cstar: 0, sfmask: 0, sysenter: [0; 3],
             pat: 0x0007_0406_0007_0406, tsc_aux: 0, misc_enable: 1, tsc_ahead: 0, tsc_adjust: 0,
-            dr: [0, 0, 0, 0, 0, 0, 0xffff_0ff0, 0x400], sel: [0; 6],
-            gdt: Table::default(), idt: Table::default(), ldt: Table::default(), ldt_sel: 0, tss: Table::default(), tss_sel: 0,
+            dr: [0, 0, 0, 0, 0, 0, 0xffff_0ff0, 0x400],
+            gdt: Table::default(), idt: Table::default(), ldt: Table::default(), ldt_sel: 0, tss: Table::default(), tss_sel: 0, tss_wide: true,
             shadow: false, halted: false, fault: None, forget: false,
             asid: 2, next_asid: 3, by_pcid: { let mut v = vec![0; 4096]; v[0] = 2; v }, kinds: vec![0; 4096], soft: vec![], large: HashSet::new(), giant: false,
             executed: HashSet::new(), soft_code: false, info: Some(Box::new(iced_x86::InstructionInfoFactory::new())),
@@ -99,31 +98,50 @@ impl Sys {
     }
     pub fn tsc(&self) -> u64 { sphyrna_mem::clock::now().wrapping_add(self.tsc_ahead) }
 
-    fn descriptor(&mut self, sel: u16, n: u64) -> Result<u64, Fault> {
+    pub(crate) fn descriptor(&mut self, sel: u16, n: u64) -> Result<u64, Fault> {
         let t = if sel & 4 != 0 { self.ldt } else { self.gdt };
         let at = (sel & !7) as u64 + 8 * n;
         if at + 7 > t.limit as u64 { return Err(Fault::general(sel as u32 & !3)) }
         self.read_super(t.base.wrapping_add(at))
     }
+    /// What a selector for a task or for a local table stands for.
+    fn table(&mut self, sel: u16) -> Result<Table, Fault> {
+        if sel & !3 == 0 { return Ok(Table::default()) }
+        let lo = self.descriptor(sel, 0)?;
+        let hi = if self.long() { self.descriptor(sel, 1)? } else { 0 };
+        Ok(Table { base: base_of(lo) | hi << 32, limit: limit_of(lo) })
+    }
 }
 impl Cpu {
+    /// As after power on, but with the first instruction below 1 MiB: in real mode, at F000:FFF0.
+    pub fn power_on(ram: Arc<Ram>, bus: Box<dyn PcBus>) -> Cpu {
+        let real = |sel: u16, rights| Segment { sel, rights, limit: 0xffff, base: (sel as u64) << 4 };
+        let mut s = Sys::new(ram, bus, 0);
+        (s.cr0, s.cr4, s.efer) = (0x10, 0, 0);
+        s.idt.limit = 0x3ff;
+        let mut c = Cpu { sys: Some(Box::new(s)), rip: 0xfff0, iflag: 0, ..Cpu::default() };
+        c.seg = [real(0, 0x93); 6];
+        c.seg[CS] = real(0xf000, 0x9b);
+        c.update();
+        c
+    }
+
     /// The part for a whole machine. Only for code that runs in one.
     pub fn machine(&mut self) -> &mut Sys { self.sys.as_mut().expect("no machine") }
 
-    fn set_all_flags(&mut self, f: u64, may_change: u64) {
+    pub(crate) fn set_all_flags(&mut self, f: u64, may_change: u64) {
         self.set_rflags(f);
         if may_change & 1 << 9 != 0 { self.iflag = f >> 9 & 1 }
         self.more = self.more & !may_change | f & MORE & may_change;
     }
 
-    /// After every way into a program, which may be one for 32 bits.
+    /// After every way into other code, which may be for 32 bits.
     #[inline]
-    fn settle(&mut self) {
-        let s = self.machine();
-        if s.cpl != 3 { return }
-        s.settle();
+    pub(crate) fn settle(&mut self) {
+        let bits = self.bits;
+        if let Some(s) = &mut self.sys { if s.cpl == 3 { s.settle(bits) } }
         // Translated code relies on this.
-        if s.narrow { for v in &mut self.gpr[..8] { *v &= 0xffff_ffff } self.rip &= 0xffff_ffff }
+        if bits != 64 { for v in &mut self.gpr[..8] { *v &= 0xffff_ffff } self.rip &= 0xffff_ffff }
     }
 
     fn push_super(&mut self, v: u64) -> Result<(), Fault> {
@@ -136,12 +154,12 @@ impl Cpu {
     /// Start the guest's handler. `rip` must be where it is to go on afterwards.
     /// `soft`: by an instruction that asks for it, so the privilege for that is checked.
     pub fn deliver(&mut self, f: Fault, soft: bool) -> Result<(), Fault> {
+        if !self.machine().long() { return self.deliver_old(f, soft) }
         let flags = self.rflags();
         let (rip, rsp) = (self.rip, self.gpr[4]);
+        let (old_cs, old_ss) = (self.seg[CS].sel, self.seg[SS].sel);
         let s = self.machine();
         let (vector, was) = (f.vector as u64, s.cpl);
-        // A 32-bit kernel would have another kind of table. The short time without paging has none.
-        if !s.long() { return Err(Fault::general(0)) }
         let bad = Fault::general(vector as u32 * 8 + 2);
         if vector * 16 + 15 > s.idt.limit as u64 { return Err(bad) }
         let gate = s.idt.base.wrapping_add(vector * 16);
@@ -157,7 +175,6 @@ impl Cpu {
             0 => s.read_super(s.tss.base.wrapping_add(4 + 8 * new as u64))?,
             n => s.read_super(s.tss.base.wrapping_add(0x1c + 8 * n))?,
         };
-        let (old_cs, old_ss) = (s.sel[1], s.sel[2]);
         s.cpl = new;
         self.gpr[4] = stack & !15;
         let all = [old_ss as u64, rsp, flags, old_cs as u64, rip];
@@ -167,10 +184,10 @@ impl Cpu {
             self.machine().cpl = was;
             return Err(e);
         }
+        self.seg[CS] = Segment { sel: cs & !3 | new as u16, ..Segment::of(cs, code) };
+        (self.bits, self.flat) = (64, true);
+        if new != was { self.seg[SS] = Segment::flat(new as u16, 0) }
         let s = self.machine();
-        s.sel[1] = cs & !3 | new as u16;
-        s.narrow = false;
-        if new != was { s.sel[2] = new as u16 }
         if f.vector == 14 { s.cr2 = f.address }
         s.halted = false;
         s.shadow = false;
@@ -186,21 +203,29 @@ impl Cpu {
     }
 
     /// Back from a handler, or into a program for the first time. There are `size` bytes for each value.
-    fn iret(&mut self, size: u64) -> Result<(), Fault> {
+    pub(crate) fn iret(&mut self, size: u64, next: u64) -> Result<(), Fault> {
+        if self.bits != 64 { return self.iret_old(size as usize, next) }
         let sp = self.gpr[4];
         let s = self.machine();
-        let (was, narrow) = (s.cpl, s.narrow);
-        let mut read = |k: u64| s.read_as(sp.wrapping_add(size * k), size as usize);
-        let (rip, cs, flags) = (read(0)?, read(1)?, read(2)?);
-        // 32-bit code that returns to its own level has no stack there.
-        let stack = if narrow && (cs & 3) as u8 == was { None } else { Some((read(3)?, read(4)?)) };
-        s.enter(cs as u16)?;
-        if let Some((_, ss)) = stack { s.sel[2] = ss as u16 }
+        let was = s.cpl;
+        let mut v = [0; 5];
+        for (k, v) in v.iter_mut().enumerate() { *v = s.read_as(sp.wrapping_add(size * k as u64), size as usize)? }
+        let [rip, cs, flags, rsp, ss] = v;
+        let old = self.seg;
+        self.enter(cs as u16, How::Return)?;
+        let now = self.cpl();
+        if self.bits == 64 { self.seg[SS] = Segment::flat(ss as u16, 0xc093 | (now as u16) << 5) }
+        else if let Err(e) = self.return_stack(ss as u16) {
+            self.seg = old;
+            self.machine().cpl = was;
+            self.update();
+            return Err(e);
+        } else if now != was { self.leave_segments() }
         // What a program cannot change by itself.
         let may = MORE & !(3 << 12) | if was == 0 { 1 << 9 | 3 << 12 } else { 0 };
         // The upper half of the flags has nothing, but 32 bits do not say so.
         self.set_all_flags(flags, may);
-        self.gpr[4] = stack.map_or(sp.wrapping_add(3 * size), |s| s.0);
+        self.gpr[4] = rsp;
         self.rip = rip;
         self.settle();
         Ok(())
@@ -210,22 +235,6 @@ impl Cpu {
 impl Sys {
     /// Is it in long mode, where paging is always on?
     pub fn long(&self) -> bool { self.efer & 1 << 10 != 0 }
-    /// Load CS for code of the same or lower privilege.
-    fn enter(&mut self, cs: u16) -> Result<(), Fault> {
-        let bad = Err(Fault::general(cs as u32 & !3));
-        let d = self.descriptor(cs, 0)?;
-        if (cs & 3) < self.cpl as u16 || d >> 43 & 3 != 3 { return bad }
-        if d >> 47 & 1 == 0 { return Err(Fault { vector: 11, error: Some(cs as u32 & !3), address: 0 }) }
-        let narrow = !self.long() || d >> 53 & 1 == 0;
-        if narrow && d >> 54 & 1 == 0 { eprintln!("sphyrna: 16-bit code in a machine is not supported"); return bad }
-        if narrow && (base_of(d) != 0 || limit_of(d) != u32::MAX) { eprintln!("sphyrna: 32-bit code that does not begin at address 0 is not supported"); return bad }
-        self.narrow = narrow;
-        self.sel[1] = cs;
-        self.cpl = (cs & 3) as u8;
-        Ok(())
-    }
-    /// The same for a jump or a call, which stays at its level whatever the selector asks for.
-    fn jump(&mut self, cs: u16) -> Result<(), Fault> { self.enter(cs & !3 | self.cpl as u16) }
 }
 
 #[cfg(test)]
@@ -277,12 +286,11 @@ mod tests {
         s.idt = Table { base: HIGH + 0x7000, limit: 0xfff };
         s.tss = Table { base: HIGH + 0x8000, limit: 0x67 };
         s.cpl = 3;
-        s.sel = [0, 0x33, 0x2b, 0, 0, 0];
         (Cpu { sys: Some(Box::new(s)), rip: 0x40_0000, ..Cpu::default() }, said)
     }
     const HIGH: u64 = 0xffff_8000_0000_0000;
 
-    impl Cpu { fn iret_for_test(&mut self) { self.iret(8).unwrap() } }
+    impl Cpu { fn iret_for_test(&mut self) { self.iret(8, 0).unwrap() } }
 
     fn run(c: &mut Cpu, code: &[u8]) -> Result<(), Fault> {
         let i = Decoder::with_ip(64, code, c.rip, DecoderOptions::NONE).decode();
@@ -333,7 +341,7 @@ mod tests {
         assert_eq!((f, c.gpr, c.rip), (Fault::page(0x40_9000, 4), before, 0x40_0000));
         c.deliver(f, false).unwrap();
         assert_eq!((c.rip, c.gpr[4], c.iflag), (0xffff_8000_0000_8000 + 14, HIGH + 0x9000 - 48, 0));
-        assert_eq!((c.machine().cpl, c.machine().cr2, c.machine().sel[1]), (0, 0x40_9000, 0x10));
+        assert_eq!((c.machine().cpl, c.machine().cr2, c.seg[1].sel), (0, 0x40_9000, 0x10));
         c.gpr[4] += 8;
         run(&mut c, &[0x48, 0xcf]).unwrap(); // iretq
         assert_eq!((c.gpr, c.rip, c.iflag), (before, 0x40_0000, 1));
@@ -363,6 +371,47 @@ mod tests {
         (c, said)
     }
 
+    fn as_narrow(c: &mut Cpu) {
+        let n = Cpu::narrow_program();
+        (c.seg, c.bits, c.flat) = (n.seg, n.bits, n.flat);
+    }
+
+    /// From power on to protected mode, with segments that are not all of memory, and with code of 16 bits in between.
+    #[test]
+    fn real_mode_and_segments() {
+        const CODE: [u8; 89] = [
+            0xbc, 0, 0x70, 0xcd, 0x21,                           // mov sp, 0x7000; int 0x21
+            0xb8, 0, 9, 0x8e, 0xc0,                              // mov ax, 0x900; mov es, ax
+            0x26, 0xc7, 6, 0x10, 0, 0x78, 0x56,                  // mov word ptr es:[0x10], 0x5678
+            0x66, 0x0f, 1, 0x16, 0, 6,                           // lgdtd [0x600]
+            0x0f, 0x20, 0xc0, 0x0c, 1, 0x0f, 0x22, 0xc0,         // mov eax, cr0; or al, 1; mov cr0, eax
+            0x66, 0xea, 0x27, 0x7c, 0, 0, 8, 0,                  // jmp 8:wide
+            0x66, 0xb8, 0x10, 0, 0x8e, 0xd8,                     // wide: mov ax, 0x10; mov ds, ax
+            0x66, 0xb8, 0x18, 0, 0x8e, 0xd0, 0x8e, 0xc0,         // mov ax, 0x18; mov ss, ax; mov es, ax
+            0xbc, 0, 0x70, 0, 0,                                 // mov esp, 0x7000
+            0x8b, 0x0d, 0x10, 0, 0, 0,                           // mov ecx, [0x10]
+            0x26, 0x8b, 0x15, 0x10, 0x90, 0, 0,                  // mov edx, es:[0x9010]
+            0x9a, 0, 0, 0, 0, 0x20, 0,                           // call 0x20:0
+            0xa1, 0x1d, 0, 0, 0, 0xf4,                           // mov eax, [0x1d]; hlt
+            0xbe, 0xcd, 0xab, 0x66, 0xcb,                        // at 0x20:0, with 16 bits: mov si, 0xabcd; retfd
+        ];
+        let ram = Arc::new(Ram::new(4 << 20).unwrap());
+        ram.write_bytes(0xf_fff0, &[0xea, 0, 0x7c, 0, 0]); // jmp 0:0x7c00
+        ram.write_bytes(0x7c00, &CODE);
+        ram.write(0x21 * 4, 0x0050_0004u32);
+        ram.write_bytes(0x504, &[0xbb, 0x34, 0x12, 0xcf]); // mov bx, 0x1234; iret
+        ram.write(0x600, 0x27u64 | 0x800 << 16);
+        // All of memory as code and as data, 32 bytes at 0x9000, and the end of the code above for 16 bits.
+        for (k, d) in [0x00cf_9b00_0000_ffffu64, 0x0040_9300_9000_001f, 0x00cf_9300_0000_ffff, 0x0000_9b00_7c54_ffff].into_iter().enumerate() { ram.write(0x808 + 8 * k as u64, d) }
+        let mut c = Cpu::power_on(ram, Box::new(Echo(Default::default())));
+        assert_eq!((c.bits, c.flat, c.code_at()), (16, false, 0xf_fff0));
+        assert_eq!(go(&mut c, 50), Err(Fault::general(0)));
+        // It wanted one byte more than the segment has, and nothing has changed.
+        assert_eq!((c.bits, c.flat, c.rip, c.gpr[0]), (32, false, 0x7c4e, 0x18));
+        assert_eq!((c.gpr[1], c.gpr[2], c.gpr[3], c.gpr[4], c.gpr[6]), (0x5678, 0x5678, 0x1234, 0x7000, 0xabcd));
+        assert_eq!((c.seg[1].sel, c.seg[3].base, c.seg[3].limit), (8, 0x9000, 0x1f));
+    }
+
     /// What Linux does before it changes the kind of its page tables: 32-bit code, paging off and on, and back.
     #[test]
     fn a_moment_without_paging() {
@@ -386,8 +435,9 @@ mod tests {
         assert_eq!(rest, (0x7777, 0xa_3000, 1, 0xa_1048));
         let s = c.machine();
         // While paging was off long mode was wanted but not there.
-        assert_eq!((ebx & 1 << 8, ebx & 1 << 10, s.long(), s.narrow, s.sel[1]), (1 << 8, 0, true, false, 0x10));
+        assert_eq!((ebx & 1 << 8, ebx & 1 << 10, s.long()), (1 << 8, 0, true));
         assert_eq!(s.ram.read::<u32>(0xa_2000), 0x1234_5678);
+        assert_eq!((c.bits, c.seg[1].sel), (64, 0x10));
         // 64-bit code cannot switch paging off.
         c.gpr[0] = 1;
         assert_eq!(run(&mut c, &[0x0f, 0x22, 0xc0]), Err(Fault::general(0)));
@@ -400,7 +450,7 @@ mod tests {
         let ram = c.machine().ram.clone();
         // iretq to 0x23:0x401000.
         for (k, v) in [0x40_1000u64, 0x23, 0x202, 0x40_3000, 0x2b].into_iter().enumerate() { ram.write(0x9800 + 8 * k as u64, v) }
-        (c.machine().cpl, c.machine().narrow, c.gpr[4]) = (0, false, HIGH + 0x9800);
+        (c.machine().cpl, c.gpr[4]) = (0, HIGH + 0x9800);
         ram.write_bytes(0x10_1000, &[
             0x60,                                   // pushad
             0x6a, 0xfe, 0x58,                       // push -2; pop eax
@@ -414,7 +464,7 @@ mod tests {
             0x61, 0x90,                             // popad; nop
         ]);
         c.iret_for_test();
-        assert_eq!((c.machine().narrow, c.machine().cpl, c.rip, c.gpr[4]), (true, 3, 0x40_1000, 0x40_3000));
+        assert_eq!((c.bits, c.machine().cpl, c.rip, c.gpr[4]), (32, 3, 0x40_1000, 0x40_3000));
         (c.gs, c.gpr[1], c.gpr[5], c.gpr[6]) = (0x40_4000, 0xffff_ffff, 0x40_5008, 0xffff_ffff);
         ram.write(0x10_4014, 0xcafe_f00du32);
         // The index is -1, and the sum goes around at 32 bits.
@@ -425,19 +475,19 @@ mod tests {
         assert_eq!(go(&mut c, 12), Ok(12));
         assert_eq!((c.gpr[0], c.gpr[1], c.gpr[2], c.gpr[3]), (0xffff_fffe, 0, 0xcafe_f00d, 0x1357_2468));
         // In the kernel, which has 64 bits again, and knows where to go back to.
-        assert_eq!((c.rip, c.machine().narrow, c.machine().cpl), (HIGH + 0x8000 + 13, false, 0));
+        assert_eq!((c.rip, c.bits, c.machine().cpl), (HIGH + 0x8000 + 13, 64, 0));
         let saved: [u64; 5] = std::array::from_fn(|k| ram.read(0x9000 - 40 + 8 * k as u64));
         assert_eq!((saved[0], saved[1], saved[3], saved[4]), (0x40_1025, 0x23, 0x40_3000 - 32, 0x2b));
         c.iret_for_test();
         assert_eq!(go(&mut c, 2), Ok(2));
-        assert_eq!((c.gpr, c.rip, c.machine().narrow), (before, 0x40_1027, true));
+        assert_eq!((c.gpr, c.rip, c.bits), (before, 0x40_1027, 32));
     }
 
     #[test]
     fn strings_of_narrow_code() {
         let (mut c, _) = with_narrow();
         let ram = c.machine().ram.clone();
-        (c.machine().narrow, c.machine().sel[1]) = (true, 0x23);
+        as_narrow(&mut c);
         for k in 0..64u64 { ram.write(0x10_1000 + k, k as u8) }
         ram.write_bytes(0x10_0000, &[0xf3, 0xa4, 0x67, 0xe2, 0xfd, 0xe3, 0]); // rep movsb; 1: loop (cx) 1b; jecxz +0
         (c.gpr[6], c.gpr[7], c.gpr[1]) = (0x40_1000, 0x40_2001, 40);
@@ -456,16 +506,16 @@ mod tests {
         let ram = c.machine().ram.clone();
         ram.write_bytes(0x10_0000, &[0x0f, 0x34]); // sysenter
         ram.write_bytes(0x8100, &[0x0f, 0x07]); // sysretd
+        as_narrow(&mut c);
         let s = c.machine();
-        (s.narrow, s.sel[1]) = (true, 0x23);
         s.sysenter = [0x10, HIGH + 0x9000, HIGH + 0x8100];
         s.star = 0x23 << 48 | 0x10 << 32;
         (c.gpr[1], c.gpr[11]) = (0xffff_ffff_0040_0002, 0x202);
         go(&mut c, 1).unwrap();
         assert_eq!((c.rip, c.gpr[4], c.iflag), (HIGH + 0x8100, HIGH + 0x9000, 0));
-        assert_eq!((c.machine().cpl, c.machine().narrow, c.machine().sel[1], c.machine().sel[2]), (0, false, 0x10, 0x18));
+        assert_eq!((c.machine().cpl, c.bits, c.seg[1].sel, c.seg[2].sel), (0, 64, 0x10, 0x18));
         go(&mut c, 1).unwrap();
-        assert_eq!((c.rip, c.iflag, c.machine().cpl, c.machine().narrow, c.machine().sel[1], c.machine().sel[2]), (0x40_0002, 1, 3, true, 0x23, 0x2b));
+        assert_eq!((c.rip, c.iflag, c.machine().cpl, c.bits, c.seg[1].sel, c.seg[2].sel), (0x40_0002, 1, 3, 32, 0x23, 0x2b));
     }
 
     #[test]

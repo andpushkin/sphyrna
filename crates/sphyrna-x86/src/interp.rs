@@ -1,6 +1,7 @@
 use crate::numbers::{mask, sext};
 use crate::{Cpu, C, N, V, Z};
 use iced_x86::{Code, CodeSize, ConditionCode, Instruction, Mnemonic, OpKind, Register};
+use crate::sys::Fault;
 use std::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::SeqCst};
 
 /// Why an instruction did not simply finish. `rip` is after a system call and
@@ -14,6 +15,8 @@ pub enum Trap {
     Privileged,
     /// A gap in this program, not a fault of the guest.
     Unsupported,
+    /// Any other exception of the processor.
+    Fault(crate::sys::Fault),
 }
 
 // For a Linux process, guest memory is host memory at the same address, so a bad guest pointer
@@ -72,10 +75,16 @@ pub(crate) fn set_reg(c: &mut Cpu, r: Register, v: u64) {
 
 /// Is it an instruction of 32-bit code? Then the stack pointer and all addresses have 32 bits.
 pub fn narrow(i: &Instruction) -> bool { i.code_size() != CodeSize::Code64 }
-/// What the stack pointer can be after this instruction.
-fn stack_mask(i: &Instruction) -> u64 { if narrow(i) { 0xffff_ffff } else { u64::MAX } }
+/// What the decoder has to be told about such code.
+pub fn decoder_bits(i: &Instruction) -> u32 { match i.code_size() { CodeSize::Code16 => 16, CodeSize::Code32 => 32, _ => 64 } }
 
 pub(crate) fn address(c: &Cpu, i: &Instruction) -> u64 {
+    let a = offset(c, i);
+    if narrow(i) { a.wrapping_add(c.base(i.memory_segment())) & 0xffff_ffff }
+    else { match i.memory_segment() { Register::FS => a.wrapping_add(c.fs), Register::GS => a.wrapping_add(c.gs), _ => a } }
+}
+/// The address in its segment.
+pub(crate) fn offset(c: &Cpu, i: &Instruction) -> u64 {
     let base = i.memory_base();
     let a = if base == Register::RIP || base == Register::EIP {
         i.memory_displacement64()
@@ -87,13 +96,11 @@ pub(crate) fn address(c: &Cpu, i: &Instruction) -> u64 {
     let short = base.size() == 4 && base != Register::None
         || i.memory_index().size() == 4 && i.memory_index() != Register::None
         || base == Register::None && i.memory_index() == Register::None && i.memory_displ_size() == 4;
-    let a = if base.size() == 2 && base != Register::None || i.memory_index().size() == 2 && i.memory_index() != Register::None { a & 0xffff }
-        else if short && !(base == Register::None && i.memory_index() == Register::None) { a & 0xffff_ffff } else { a };
-    a.wrapping_add(match i.memory_segment() {
-        Register::FS => c.fs,
-        Register::GS => c.gs,
-        _ => 0,
-    }) & stack_mask(i)
+    if narrow(i) {
+        let half = base.size() == 2 || i.memory_index().size() == 2 || base == Register::None && i.memory_index() == Register::None && i.memory_displ_size() == 2;
+        return a & if half { 0xffff } else { 0xffff_ffff };
+    }
+    if short && !(base == Register::None && i.memory_index() == Register::None) { a & 0xffff_ffff } else { a }
 }
 
 pub(crate) fn op_size(i: &Instruction, n: u32) -> usize {
@@ -285,16 +292,22 @@ fn modify(c: &mut Cpu, i: &Instruction, mut f: impl FnMut(&mut Cpu, u64) -> u64)
     }
 }
 
-/// How much `i` puts on the stack or takes off it, without what `ret n` adds.
-pub(crate) fn stack_size(i: &Instruction) -> usize { if narrow(i) { 4 } else { 8 } }
+/// How much a near call or return, `enter` or `leave` puts on the stack or takes off it, without what `ret n` adds.
+pub(crate) fn stack_size(i: &Instruction) -> usize {
+    use Code::*;
+    match i.code() {
+        Call_rel16 | Call_rm16 | Retnw | Retnw_imm16 | Leavew | Enterw_imm16_imm8 => 2,
+        _ => if narrow(i) { 4 } else { 8 },
+    }
+}
 pub(crate) fn push(c: &mut Cpu, i: &Instruction, size: usize, v: u64) {
-    let at = c.gpr[4].wrapping_sub(size as u64) & stack_mask(i);
-    store(c, at, size, v);
-    c.gpr[4] = at;
+    let at = c.gpr[4].wrapping_sub(size as u64);
+    store(c, c.stack_at(i, at), size, v);
+    c.set_sp(i, at)
 }
 pub(crate) fn pop(c: &mut Cpu, i: &Instruction, size: usize) -> u64 {
-    let v = load(c, c.gpr[4], size);
-    c.gpr[4] = c.gpr[4].wrapping_add(size as u64) & stack_mask(i);
+    let v = load(c, c.stack_at(i, c.gpr[4]), size);
+    c.set_sp(i, c.gpr[4].wrapping_add(size as u64));
     v
 }
 
@@ -310,12 +323,13 @@ pub(crate) fn string_one(c: &mut Cpu, i: &Instruction, m: Mnemonic, size: usize)
     {
         if rep && c.gpr[1] & w == 0 { return false }
         let (si, di) = (c.gpr[6] & w, c.gpr[7] & w);
+        let (from, to) = string_at(c, i, si, di);
         match m {
-            Movsb => { let v = load(c, si, size); store(c, di, size, v) }
-            Stosb => store(c, di, size, c.gpr[0]),
-            Lodsb => { let v = load(c, si, size); set_reg(c, [Register::AL, Register::AX, Register::EAX, Register::RAX][size.trailing_zeros() as usize], v) }
-            Scasb => { let v = load(c, di, size); sub(c, c.gpr[0], v, 0, size); }
-            _ => { let (a, b) = (load(c, si, size), load(c, di, size)); sub(c, a, b, 0, size); }
+            Movsb => { let v = load(c, from, size); store(c, to, size, v) }
+            Stosb => store(c, to, size, c.gpr[0]),
+            Lodsb => { let v = load(c, from, size); set_reg(c, [Register::AL, Register::AX, Register::EAX, Register::RAX][size.trailing_zeros() as usize], v) }
+            Scasb => { let v = load(c, to, size); sub(c, c.gpr[0], v, 0, size); }
+            _ => { let (a, b) = (load(c, from, size), load(c, to, size)); sub(c, a, b, 0, size); }
         }
         if m != Stosb && m != Scasb { c.gpr[6] = c.gpr[6] & keep | si.wrapping_add(step) & w }
         if m != Lodsb { c.gpr[7] = c.gpr[7] & keep | di.wrapping_add(step) & w }
@@ -323,6 +337,11 @@ pub(crate) fn string_one(c: &mut Cpu, i: &Instruction, m: Mnemonic, size: usize)
         c.gpr[1] = c.gpr[1] & keep | (c.gpr[1] & w) - 1;
         c.gpr[1] & w != 0 && !(matches!(m, Scasb | Cmpsb) && c.zf() != i.has_rep_prefix())
     }
+}
+/// The addresses for RSI and RDI: the first is in DS, if there is no prefix, and the second in ES.
+pub(crate) fn string_at(c: &Cpu, i: &Instruction, si: u64, di: u64) -> (u64, u64) {
+    let m = if narrow(i) { 0xffff_ffff } else { u64::MAX };
+    (si.wrapping_add(c.base(i.memory_segment())) & m, di.wrapping_add(c.base(Register::ES)) & m)
 }
 /// The bits of RSI, RDI and RCX that a string instruction uses.
 pub(crate) fn string_mask(i: &Instruction) -> u64 {
@@ -452,6 +471,11 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
         c.rip = next;
         return Ok(());
     }
+    if narrow(i) && c.sys.is_none() {
+        // In a machine, `sys::step` has done this.
+        if let Some(r) = crate::segments::step(c, i) { return r.map_err(Trap::Fault) }
+        if !c.flat { crate::segments::probe(c, i).map_err(Trap::Fault)? }
+    }
     if let Some((m, s)) = string_kind(i) {
         string(c, i, m, s);
         c.rip = next;
@@ -465,9 +489,7 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
         Movsx | Movsxd => { let v = sext(get(c, i, 1), op_size(i, 1)); put(c, i, 0, v as u64) }
         Lea => {
             // The segment does not take part.
-            let mut j = *i;
-            j.set_segment_prefix(Register::None);
-            let a = address(c, &j);
+            let a = offset(c, i);
             put(c, i, 0, a)
         }
         Push => {
@@ -717,21 +739,26 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
         }
         Ret => {
             let to = pop(c, i, stack_size(i));
-            if i.op_count() == 1 { c.gpr[4] = c.gpr[4].wrapping_add(i.immediate(0)) & stack_mask(i) }
+            if i.op_count() == 1 { c.set_sp(i, c.gpr[4].wrapping_add(i.immediate(0))) }
             c.rip = to;
             return Ok(());
         }
         Leave => {
             let n = stack_size(i);
-            let v = load(c, c.gpr[5], n);
-            c.gpr[4] = c.gpr[5].wrapping_add(n as u64) & stack_mask(i);
-            c.gpr[5] = v
+            let v = load(c, c.stack_at(i, c.gpr[5]), n);
+            c.set_sp(i, c.gpr[5].wrapping_add(n as u64));
+            set_reg(c, sized(5, n), v)
         }
-        // With room for variables, but not with the frames of outer functions, which nobody uses.
-        Enter if i.immediate8_2nd() == 0 && matches!(i.code(), Code::Enterd_imm16_imm8 | Code::Enterq_imm16_imm8) => {
-            push(c, i, stack_size(i), c.gpr[5]);
-            c.gpr[5] = c.gpr[4];
-            c.gpr[4] = c.gpr[4].wrapping_sub(i.immediate16() as u64) & stack_mask(i)
+        // With room for variables, and with the addresses of the frames of outer functions if the language has some.
+        Enter => {
+            let n = stack_size(i);
+            push(c, i, n, c.gpr[5]);
+            let frame = c.gpr[4];
+            let level = i.immediate8_2nd() as u64 % 32;
+            for k in 1..level { let v = load(c, c.stack_at(i, c.gpr[5].wrapping_sub(k * n as u64)), n); push(c, i, n, v) }
+            if level > 0 { push(c, i, n, frame) }
+            set_reg(c, sized(5, n), frame);
+            c.set_sp(i, c.gpr[4].wrapping_sub(i.immediate16() as u64))
         }
         Jrcxz | Jecxz | Jcxz => {
             let v = c.gpr[1] & match m { Jrcxz => u64::MAX, Jecxz => 0xffff_ffff, _ => 0xffff };
@@ -758,8 +785,30 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
         Cmc => c.nzcv ^= C,
         Lahf => { let f = c.rflags() & 0xd5 | 2; set_reg(c, Register::AH, f) }
         Sahf => { let f = c.rflags() & !0xd5 | c.gpr[0] >> 8 & 0xd5; c.set_rflags(f) }
-        Pushfq => { let f = c.rflags(); push(c, i, 8, f) }
-        Popfq => { let f = pop(c, i, 8); c.set_rflags(f) }
+        Pushfq | Pushfd | Pushf => { let f = c.rflags(); push(c, i, -i.stack_pointer_increment() as usize, f) }
+        Popfq | Popfd | Popf => { let f = pop(c, i, i.stack_pointer_increment() as usize); c.set_rflags(f) }
+        // AL is all ones or zero, as the carry says. And a check of an index, which ends in an exception.
+        Salc => { let v = if c.cf() { 0xff } else { 0 }; set_reg(c, Register::AL, v) }
+        Bound => {
+            let (a, n) = (address(c, i), size);
+            let (k, low, high) = (sext(get(c, i, 0), n), sext(load(c, a, n), n), sext(load(c, a.wrapping_add(n as u64), n), n));
+            if k < low || k > high { return Err(Trap::Fault(Fault { vector: 5, error: None, address: 0 })) }
+        }
+        Into => if c.of() { return Err(Trap::Fault(Fault { vector: 4, error: None, address: 0 })) },
+        // The privilege in a selector, made no better than that of another.
+        Arpl => {
+            let (a, b) = (get(c, i, 0), get(c, i, 1));
+            let low = a & 3 < b & 3;
+            if low { put(c, i, 0, a & !3 | b & 3) }
+            c.set_flag(Z, low)
+        }
+        // The way of a 32-bit program of Linux into the kernel.
+        Int if c.sys.is_none() => {
+            if !narrow(i) || i.immediate8() != 0x80 { return Err(Trap::Fault(Fault::general(i.immediate8() as u32 * 8 + 2))) }
+            c.rip = next;
+            return Err(Trap::Syscall)
+        }
+        Iret | Iretd if c.sys.is_none() => return c.iret(if m == Iret { 2 } else { 4 }, i.next_ip()).map_err(Trap::Fault),
         Cpuid => {
             let r = cpuid(c.gpr[0] as u32, c.gpr[1] as u32);
             for (g, v) in [0, 3, 1, 2].into_iter().zip(r) { c.gpr[g] = v as u64 }
@@ -769,7 +818,7 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
             c.gpr[0] = t & 0xffff_ffff;
             c.gpr[2] = t >> 32;
         }
-        Syscall => {
+        Syscall if !narrow(i) => {
             c.rip = next;
             c.gpr[1] = next;
             c.gpr[11] = c.rflags();

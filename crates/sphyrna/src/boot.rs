@@ -117,8 +117,7 @@ fn emulated(kernel: Option<&File>, o: Options, devices: impl FnOnce(&Arc<Ram>, &
 
     let mut s = Sys::new(ram, Box::new(m), start.cr3);
     s.gdt = Table { base: start.gdt, limit: start.gdt_limit };
-    s.sel = [0x18, 0x10, 0x18, 0x18, 0, 0];
-    let mut c = Cpu { rip: start.rip, iflag: 0, sys: Some(Box::new(s)), ..Cpu::default() };
+    let mut c = Cpu { rip: start.rip, iflag: 0, sys: Some(Box::new(s)), ..Cpu::kernel(0x10, 0x18, 64) };
     c.gpr[6] = start.rsi;
     let (c, pending) = sphyrna_x86::sys::run::flag(Box::leak(Box::new(c)));
     kick.attach(pending);

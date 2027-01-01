@@ -50,14 +50,22 @@ impl Sys {
     /// Go through the page tables, and mark what is used there.
     fn walk(&self, a: u64, kind: Kind, user: bool) -> Result<Page, Fault> {
         // Without paging an address is a place in memory.
-        if self.cr0 & 1 << 31 == 0 { return Ok(Page { at: a & FRAME, write: true, global: false, level: 0 }) }
-        if !canonical(a) { return Err(Fault::general(0)) }
+        if self.cr0 & 1 << 31 == 0 { return Ok(Page { at: a & 0xffff_f000, write: true, global: false, level: 0 }) }
+        let long = self.efer & 1 << 10 != 0;
+        if !long && self.cr4 & 1 << 5 == 0 { return self.walk_old(a & 0xffff_ffff, kind, user) }
+        if long && !canonical(a) { return Err(Fault::general(0)) }
         let nxe = self.efer & 1 << 11 != 0;
         let code = (kind == Kind::Write) as u32 * 2 | user as u32 * 4 | (kind == Kind::Fetch && nxe) as u32 * 16;
         let ram: &Ram = &self.ram;
-        let mut table = self.cr3 & FRAME;
+        let (mut table, mut level) = (self.cr3 & FRAME, 4);
         let (mut all, mut any) = (WRITE | USER, 0);
-        let mut level = 4;
+        if !long {
+            // Three levels, and the first has four entries, which only say where the next is.
+            let at = (self.cr3 & 0xffff_ffe0) + (a >> 30 & 3) * 8;
+            let e = if ram.host(at, 8).is_some() { ram.read::<u64>(at) } else { 0 };
+            if e & PRESENT == 0 { return Err(Fault::page(a, code)) }
+            (table, level) = (e & FRAME, 2);
+        }
         loop {
             level -= 1;
             let at = table + (a >> (12 + 9 * level) & 511) * 8;
@@ -84,6 +92,31 @@ impl Sys {
         }
     }
 
+    /// The same with two levels, entries of 32 bits, and large pages of 4 MiB.
+    fn walk_old(&self, a: u64, kind: Kind, user: bool) -> Result<Page, Fault> {
+        let code = (kind == Kind::Write) as u32 * 2 | user as u32 * 4;
+        let ram: &Ram = &self.ram;
+        let read = |at: u64| if ram.host(at, 4).is_some() { ram.read::<u32>(at) as u64 } else { 0 };
+        let set = |at: u64, bits: u64| ram.set_bits(at & !7, bits << (8 * (at & 4)));
+        let top = (self.cr3 & 0xffff_f000) + (a >> 22) * 4;
+        let d = read(top);
+        if d & PRESENT == 0 { return Err(Fault::page(a, code)) }
+        let large = d & LARGE != 0 && self.cr4 & 1 << 4 != 0;
+        let (at, e, all) = if large { (top, d, d) } else {
+            let at = (d & 0xffff_f000) + (a >> 12 & 1023) * 4;
+            let e = read(at);
+            if e & PRESENT == 0 { return Err(Fault::page(a, code)) }
+            (at, e, d & e)
+        };
+        let write = all & WRITE != 0 || !user && self.cr0 & 1 << 16 == 0;
+        if user && all & USER == 0 || kind == Kind::Write && !write { return Err(Fault::page(a, code | 1)) }
+        if d & ACCESSED == 0 { set(top, ACCESSED) }
+        let marks = ACCESSED | if kind == Kind::Write { DIRTY } else { 0 };
+        if e & marks != marks { set(at, marks) }
+        let frame = if large { d & 0xffc0_0000 | (d >> 13 & 0xff) << 32 | a & 0x3f_f000 } else { e & 0xffff_f000 };
+        Ok(Page { at: frame, write: write && (e | marks) & DIRTY != 0, global: e & GLOBAL != 0 && self.cr4 & 1 << 7 != 0, level: large as u8 })
+    }
+
     fn fill(&mut self, a: u64, kind: Kind, space: u64) -> Result<Page, Fault> {
         let p = self.walk(a, kind, space != SUPER)?;
         let Some(h) = self.ram.host(p.at, PAGE) else { return Ok(p) };
@@ -93,7 +126,7 @@ impl Sys {
         let k = tlb_slot(a);
         self.tables.tlb[k] = Entry { read: tag, read_at: to, write: if write { tag } else { 0 }, write_at: to };
         if space == SUPER && !p.global { self.soft.push(k as u16) }
-        if p.level > 0 { self.large.insert(a >> 21); self.giant |= p.level > 1 }
+        if p.level > 0 { self.large.insert(a >> 21); if !self.long() { self.large.insert(a >> 21 ^ 1); } self.giant |= p.level > 1 }
         Ok(p)
     }
 
@@ -160,6 +193,15 @@ impl Sys {
     fn read_in(&mut self, space: u64, a: u64, size: usize) -> Result<u64, Fault> { self.probe_in(space, a, size, false)?; Ok(self.load_in(space, a, size)) }
     pub(super) fn write_super(&mut self, a: u64, v: u64) -> Result<(), Fault> { self.probe_in(SUPER, a, 8, true)?; self.store_in(SUPER, a, 8, v); Ok(()) }
 
+    /// With the rights of this level.
+    pub(super) fn read_at(&mut self, a: u64, size: usize) -> Result<u64, Fault> { self.read_in(SUPER, a, size) }
+    pub(super) fn probe_at(&mut self, cpl: u8, a: u64, size: usize, write: bool) -> Result<(), Fault> { self.probe_in(if cpl == 3 { self.asid } else { SUPER }, a, size, write) }
+    pub(super) fn write_at(&mut self, cpl: u8, a: u64, size: usize, v: u64) -> Result<(), Fault> {
+        self.probe_at(cpl, a, size, true)?;
+        self.store_in(if cpl == 3 { self.asid } else { SUPER }, a, size, v);
+        Ok(())
+    }
+
     /// Physical address of one byte, if it is allowed and RAM.
     pub fn ram_at(&self, a: u64, write: bool) -> Option<u64> {
         let p = self.walk(a, if write { Kind::Write } else { Kind::Read }, self.cpl == 3).ok()?;
@@ -203,8 +245,8 @@ impl Sys {
     }
     /// Code of the same program at the same address is another one for 32 bits. So each kind has an address space of its own.
     #[inline]
-    pub(super) fn settle(&mut self) {
-        let kind = 1 + self.narrow as u8;
+    pub(super) fn settle(&mut self, bits: u8) {
+        let kind = 1 + (bits != 64) as u8;
         let known = &mut self.kinds[self.asid as usize];
         if *known == kind { return }
         if *known != 0 { self.new_space() }

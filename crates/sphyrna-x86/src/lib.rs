@@ -4,6 +4,7 @@
 mod f80;
 mod interp;
 mod numbers;
+mod segments;
 mod simd;
 mod sse;
 mod strings;
@@ -15,8 +16,9 @@ mod x87;
 pub use iced_x86;
 pub use f80::F80;
 pub use numbers::mask;
+pub use segments::{Segment, FIRST_TLS, LOCAL};
 pub use x87::{restore as restore_fp, save as save_fp, xrestore, xsave, Fpu, XSAVE_SIZE};
-pub use interp::{cond, cpuid, level, limit, narrow, step, Trap};
+pub use interp::{cond, cpuid, decoder_bits, level, limit, narrow, step, Trap};
 pub use simd::{Fused, base, high_imm, is_vex, shape, Shape};
 
 /// Flags are kept in the arm64 layout: N = SF, Z = ZF, C = CF, V = OF.
@@ -62,12 +64,22 @@ pub struct Cpu {
     pub kernel_gs: u64,
     pub spill: Spill,
     pub fpu: Fpu,
+    /// What the code is for: 64, 32 or 16 bits.
+    pub bits: u8,
+    /// Addresses in ES, CS, SS and DS are addresses in memory, and all of it can be reached. So it is in 64-bit code.
+    pub flat: bool,
+    /// ES, CS, SS, DS, FS, GS. The bases of the last two are in `fs` and `gs`.
+    pub seg: [Segment; 6],
+    /// Descriptors that a thread of a 32-bit program of Linux has for itself.
+    pub tls: [u64; 3],
 }
 /// Where translated code for a machine leaves what it is working on while the TLB is filled.
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Default)]
 pub struct Spill { pub v: [u128; 16], pub x: [u64; 8] }
 
+/// In a program for 8086.
+pub const VM: u64 = 1 << 17;
 /// TF, IOPL, NT, RF, AC and ID.
 pub const MORE: u64 = 1 << 8 | 3 << 12 | 1 << 14 | 1 << 16 | 1 << 18 | 1 << 21;
 
@@ -75,7 +87,9 @@ impl Default for Cpu {
     fn default() -> Self {
         Cpu { gpr: [0; 16], rip: 0, nzcv: 0, pf: 1, af: 0, fs: 0, gs: 0, df: 0, ordered: 0,
               jit: [0; 8], xmm: [0; 16], mxcsr: 0x1f80, pending: 0, outside: 0, high: [0; 16],
-              iflag: 1, waiting: 0, more: 0, sys: None, kernel_gs: 0, spill: Spill::default(), fpu: Fpu::default() }
+              iflag: 1, waiting: 0, more: 0, sys: None, kernel_gs: 0, spill: Spill::default(), fpu: Fpu::default(),
+              bits: 64, flat: true, seg: [Segment::flat(0x2b, 0xc0f3), Segment::flat(0x33, 0xa0fb), Segment::flat(0x2b, 0xc0f3), Segment::flat(0x2b, 0xc0f3),
+                Segment::flat(0, 0), Segment::flat(0, 0)], tls: [0; 3] }
     }
 }
 

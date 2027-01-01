@@ -123,6 +123,8 @@ fn trap(c: &mut Cpu, t: Trap) {
         Trap::Undefined => fault(c, libc::SIGILL, 2, at),
         Trap::Privileged => fault(c, libc::SIGSEGV, 128, 0),
         Trap::Breakpoint => { c.rip += 1; fault(c, libc::SIGTRAP, 128, 0) }
+        // What segments do not allow.
+        Trap::Fault(f) => fault(c, if matches!(f.vector, 11 | 12) { libc::SIGBUS } else { libc::SIGSEGV }, 128, 0),
         t => fail(&format!("{t:?} at {at:#x}: {}", sphyrna_jit::decode(at))),
     }
 }

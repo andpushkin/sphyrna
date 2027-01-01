@@ -17,7 +17,8 @@ impl Default for Decoded { fn default() -> Self { Decoded { all: vec![(0, Instru
 impl Decoded {
     /// The physical address of `rip`.
     pub fn place(&mut self, c: &mut Cpu) -> Result<u64, Fault> {
-        let rip = c.rip;
+        if !c.flat && c.rip > c.seg[1].limit as u64 { return Err(Fault::general(0)) }
+        let rip = c.code_at();
         let s = c.machine();
         let tag = rip & !4095 | s.space();
         if tag != self.here.0 { self.here = (tag, s.fetch(rip)? & !4095) }
@@ -28,7 +29,7 @@ impl Decoded {
 
     pub fn at(&mut self, c: &mut Cpu, place: u64) -> Result<Instruction, Fault> {
         let (at, i) = &self.all[place as usize % KEPT];
-        if *at == place && i.ip() == c.rip && crate::interp::narrow(i) == c.machine().narrow { return Ok(*i) }
+        if *at == place && i.ip() == c.rip && crate::decoder_bits(i) == c.bits as u32 { return Ok(*i) }
         let i = decode(c, place)?;
         // One that goes on in the next page depends on what is mapped there.
         if place >> 12 == (place + i.len() as u64 - 1) >> 12 {
@@ -41,16 +42,15 @@ impl Decoded {
 
 /// The instruction at `c.rip`, which is at `place` in physical memory.
 pub fn decode(c: &mut Cpu, place: u64) -> Result<Instruction, Fault> {
-    let rip = c.rip;
+    let (rip, bits, at) = (c.rip, c.bits as u32, c.code_at());
     let s = c.machine();
     let mut b = [0u8; 15];
     let here = (4096 - (place & 4095) as usize).min(15);
     for (k, b) in b[..here].iter_mut().enumerate() { *b = s.ram.read(place + k as u64) }
-    let bits = if s.narrow { 32 } else { 64 };
     let one = |b: &[u8]| { let mut d = Decoder::with_ip(bits, b, rip, DecoderOptions::NONE); let i = d.decode(); (i, d.last_error()) };
     let (i, e) = one(&b[..here]);
     if here == 15 || e != DecoderError::NoMoreBytes { return Ok(i) }
-    let next = s.fetch(rip + here as u64)?;
+    let next = s.fetch(at + here as u64)?;
     for (k, b) in b[here..].iter_mut().enumerate() { *b = s.ram.read(next + k as u64) }
     Ok(one(&b).0)
 }

@@ -42,8 +42,7 @@ fn run(code: &[u8], flags: u64, ring: Option<Duration>, interpret: bool) -> bool
     let mut s = Sys::new(ram, Box::new(Bell { rung: rung.clone(), over: None, slept: slept.clone() }), 0x1000);
     s.gdt = Table { base: HIGH + 0x6000, limit: 0x17 };
     s.idt = Table { base: HIGH + 0x7000, limit: 0xfff };
-    s.sel = [0, 0x10, 0, 0, 0, 0];
-    let mut c = Cpu { sys: Some(Box::new(s)), rip: HIGH + 0x8000, iflag: flags, ..Cpu::default() };
+    let mut c = Cpu { sys: Some(Box::new(s)), rip: HIGH + 0x8000, iflag: flags, ..Cpu::kernel(0x10, 0, 64) };
     (c.gpr[3], c.gpr[4]) = (HIGH + 0x2000_0000, HIGH + 0xa000);
     let (c, pending) = full::flag(Box::leak(Box::new(c)));
     let (done, over) = mpsc::channel();
