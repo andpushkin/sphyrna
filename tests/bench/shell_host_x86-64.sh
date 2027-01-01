@@ -3,17 +3,19 @@
 #
 #   tests/bench/shell_host_x86-64.sh [sphyrna|qemu-system]...      without one, both, one after the other
 #
-# Of RUNS machines, by default 3, it gives the middle result of each job. In seconds, but for AES, where more is better.
+# Of RUNS machines, by default 5, it gives the best result of each job. In seconds, but for AES, where more is better.
+# The best, because the clock of the processor changes: from heat, or from a service such as auto-cpufreq, which turns turbo off and on.
 # QEMU runs without KVM (TCG), since its KVM on x86-64 is for x86-64 machines only.
 #
 #   SPHYRNA  the program, by default target/release/sphyrna     QEMU   by default qemu-system-aarch64
-#   WORK     where files are kept, by default target/bench      RUNS   by default 3
+#   WORK     where files are kept, by default target/bench      RUNS   by default 5
+#   ALL=1    shows every result, not only the best
 #   FAST     the processors to use, by default all that are about as fast as the fastest
 #
 # Needs python3, curl, qemu-img, /dev/kvm and 5 GB of disk. No root. For numbers that mean something, nothing else should run.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-SPHYRNA=${SPHYRNA:-$ROOT/target/release/sphyrna} QEMU=${QEMU:-qemu-system-aarch64} WORK=${WORK:-$ROOT/target/bench} RUNS=${RUNS:-3}
+SPHYRNA=${SPHYRNA:-$ROOT/target/release/sphyrna} QEMU=${QEMU:-qemu-system-aarch64} WORK=${WORK:-$ROOT/target/bench} RUNS=${RUNS:-5}
 # Fast cores only, where a processor has slow ones too: an engine that wanders gives any number between two.
 FAST=${FAST:-$(for f in /sys/devices/system/cpu/cpu[0-9]*; do echo "$(cat "$f/cpufreq/cpuinfo_max_freq" 2>/dev/null || echo 0) ${f##*cpu}"; done | sort -rn | awk 'NR == 1 { most = $1 } $1 >= 0.9 * most { printf "%s%s", sep, $2; sep = "," }')}
 [ $# -gt 0 ] || set -- sphyrna qemu-system
@@ -66,5 +68,6 @@ done; done
 printf '%-36s' ""; printf '%14s' "$@"; echo
 for n in 1 2 3 4 5 6 7 8; do
     printf '%-36s' "${NAMES[n]}"
-    for c; do printf '%14s' "$(tr ' ' '\n' <<<"${all[$c$n]:-}" | grep . | sort -g | sed -n "$(((RUNS + 1) / 2))p")"; done; echo
+    for c; do printf '%14s' "$(tr ' ' '\n' <<<"${all[$c$n]:-}" | grep . | sort -g | if [ "$n" = 8 ]; then tail -n 1; else head -n 1; fi)"; done; echo
 done
+[ -z "${ALL:-}" ] || for k in "${!all[@]}"; do echo "$k: ${all[$k]}"; done | sort
