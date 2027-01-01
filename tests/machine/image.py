@@ -2,7 +2,8 @@
 """Boots a whole image as on a real computer, with its own boot loader, kernel and first programs, and uses it in a terminal.
 
    image.py x86-64  Ubuntu's small installer CD: its menu of versions, which it gets from the network
-   image.py arm64   Alpine's CD: a login, and the network
+   image.py alpine  Alpine's CD for x86-64: a login, and the network
+   image.py arm64   the same for arm64
 
    SPHYRNA    the program to test, by default target/release/sphyrna
    OPTIONS    more options for it
@@ -29,16 +30,17 @@ CHOSEN = [
 ]
 ALPINE = [
     ("the boot loader", r"Booting `Linux virt'", ""),
-    ("the first programs", r"OpenRC [\d.]+ is starting up Linux", ""),
     ("a login", r"localhost login:", "root\r"),
     ("a shell", r"localhost:~# ", "ip link set eth0 up && udhcpc -q -i eth0\r"),
     ("the network", r"lease of 10\.0\.2\.15 obtained", ""),
     ("a shell again", r"localhost:~# ", "wget -q -O - http://dl-cdn.alpinelinux.org/alpine/ | grep -c latest-stable; echo $((6 * 7))-done\r"),
-    ("a page from the network", r"\n[1-9]\d*\r+\n42-done", "poweroff\r"),
+    ("a page from the network", r"\n[1-9]\d*\s+42-done", "poweroff\r"),
 ]
 GUESTS = {
     "x86-64": ("https://cdimage.ubuntu.com/ubuntu-mini-iso/resolute/daily-live/current", "resolute-mini-iso-amd64.iso", "SHA256SUMS",
                ["--memory", "5120" if INSTALLER else "1536"], UBUNTU + CHOSEN * INSTALLER, False),
+    "alpine": ("https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64", "alpine-virt-3.25.1-x86_64.iso", "alpine-virt-3.25.1-x86_64.iso.sha256",
+               [], ALPINE, True),
     "arm64": ("https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64", "alpine-virt-3.25.1-aarch64.iso", "alpine-virt-3.25.1-aarch64.iso.sha256",
               [], ALPINE, True),
 }

@@ -126,6 +126,11 @@ jobs:
         run: lscpu | grep 'Model name' && tests/machine/run.py ${{ matrix.guest }}
         env:
           SPHYRNA: sphyrna
+      - name: Boot Alpine's CD with its own boot loader
+        if: matrix.guest == 'x86-64'
+        run: tests/machine/image.py alpine
+        env:
+          SPHYRNA: sphyrna
       - name: Boot a CD with its own boot loader
         run: tests/machine/image.py ${{ matrix.guest }}
         env:

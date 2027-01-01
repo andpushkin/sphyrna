@@ -187,7 +187,7 @@ These were tested, as they come from their makers:
 | [Ubuntu's small CD](https://cdimage.ubuntu.com/ubuntu-mini-iso/resolute/daily-live/current/) | x86-64 | its menu, the network, and the installer of the Ubuntu Server 22.04.5 that it gets |
 | [Ubuntu Server 26.04.1](https://releases.ubuntu.com/26.04/), live CD | x86-64 | up to its installer |
 | Ubuntu 26.04, minimal cloud image, made a raw one | x86-64 | a login, the network |
-| [Alpine 3.25.1](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/), `virt` | arm64 | a login, the network |
+| [Alpine 3.25.1](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/), `virt` | x86-64 (after 0.4.0), arm64 | a login, the network |
 
 No installation has been done to its end yet.
 

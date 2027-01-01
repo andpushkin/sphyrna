@@ -326,7 +326,7 @@ x86-64, and for arm64 machines on x86-64, before anything is released, next to `
 computers and the packages in four distributions.
 
 `tests/machine/image.py` boots images as they are, through a terminal: Ubuntu's small CD for x86-64 up to its menu, and on x86-64 computers also the
-whole CD that this gets and starts, and Alpine's CD for arm64 up to a page from the network.
+whole CD that this gets and starts, and Alpine's CDs for both up to a page from the network.
 
 ## Packages
 
@@ -352,12 +352,12 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 
 ## Unit tests
 
-`cargo test --workspace` runs 170 tests on arm64 and x86-64 together. No computer runs all of them:
+`cargo test --workspace` runs 171 tests on arm64 and x86-64 together. No computer runs all of them:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
 | `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
-| `sphyrna-machine` | 61 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
+| `sphyrna-machine` | 62 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
 | `sphyrna-kvm` | 14 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
 | `sphyrna-x86` | 32 | the manual, FIPS 197, small programs | everywhere |
 | `sphyrna-jit` | 7 | a real x86-64 processor, kernels of a few instructions | arm64 |
