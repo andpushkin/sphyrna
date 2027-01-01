@@ -163,6 +163,7 @@ Alpine's CD (3.25.1, `virt`), the same for x86-64 and for arm64, from power on t
 
 That is sphyrna after 0.4.1: up to that version such a machine was interpreted, and 3 to 14 times slower than QEMU. A machine of sphyrna that is translated has
 one processor, and is faster with it than QEMU is with eight.
+[WHY_FASTER.md](WHY_FASTER.md) says where the difference to QEMU comes from, with times for single kinds of work.
 Why the CDs start so much slower with eight processors of QEMU was not looked into. One run each says little about that.
 
 Then the same machine with nothing but a shell, so that no other program disturbs. One run each:
