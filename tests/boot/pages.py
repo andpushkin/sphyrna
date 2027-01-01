@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""For a program in an arm64 guest on an x86-64 host: when a large page goes, all of it is forgotten.
+"""For a program in an arm64 guest: when a large page goes, all of it is forgotten.
 The kernel then says so once for 2 MiB. Whoever remembers smaller pieces must forget all of them, or the kernel
 goes on writing to memory that belongs to somebody else by now. Run it inside of the guest; it ends with 0 if all is well."""
 import ctypes, mmap, os, sys

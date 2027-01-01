@@ -91,6 +91,8 @@ struct Cache {
     blocks: BTreeMap<usize, Block>,
     /// Address of the guest (for the kernel plus 1, for programs with the number of the address space), and the host's.
     table: Box<[[u64; 2]; 1 << LUT_BITS]>,
+    /// Instructions that this computer could not run, or what stands for them here. The interpreter does them from then on.
+    absent: HashSet<u32>,
     dropped: usize,
     emptied: usize,
 }
@@ -103,7 +105,7 @@ fn page(s: &Sys, va: u64, user: bool) -> Option<(u64, *const u32)> {
 }
 
 /// Reads the guest's code. In a program all of it is on the page where the guest is.
-struct Reader<'a> { c: &'a mut Cpu, pages: Vec<(u64, u64, *const u32)> }
+struct Reader<'a> { c: &'a mut Cpu, pages: Vec<(u64, u64, *const u32)>, absent: &'a HashSet<u32> }
 impl Reader<'_> {
     fn page(&mut self, at: u64) -> Option<*const u32> {
         let va = at & !4095;
@@ -118,6 +120,7 @@ impl translate::Source for Reader<'_> {
         // SAFETY: inside of a page of the guest's memory. Others may change it at any time.
         self.page(at).map(|p| unsafe { p.add((at & 4095) as usize / 4).read_volatile() })
     }
+    fn absent(&self, i: u32) -> bool { self.absent.contains(&i) }
     fn exists(&mut self, i: u32) -> bool { sphyrna_arm::exists(self.c, i) }
 }
 
@@ -128,7 +131,7 @@ impl Cache {
         let (exit, misses) = runtime(&mut a);
         code.write(&a.code);
         Cache { start: code.used, code, exit, misses, sites: vec![], user: HashMap::new(), kernel: HashMap::new(), kernel_pages: HashMap::new(), low: false, pages: HashMap::new(), ran: HashSet::new(),
-            blocks: BTreeMap::new(), table: vec![[u64::MAX, 0]; 1 << LUT_BITS].try_into().expect("the size of the table"), dropped: 0, emptied: 0 }
+            blocks: BTreeMap::new(), table: vec![[u64::MAX, 0]; 1 << LUT_BITS].try_into().expect("the size of the table"), absent: HashSet::new(), dropped: 0, emptied: 0 }
     }
     /// The code for where the guest is, which was translated before or is now. None: it cannot run there.
     fn find(&mut self, c: &mut Cpu, mode: Mode) -> Option<u64> {
@@ -138,7 +141,7 @@ impl Cache {
         let known = match key { Key::User(a) => self.user.get(&a), Key::Kernel(a) => self.kernel.get(&a) };
         let at = match known { Some(at) => *at, None => {
             self.room();
-            let mut r = Reader { c, pages: vec![] };
+            let mut r = Reader { c, pages: vec![], absent: &self.absent };
             r.page(pc)?;
             let from = if user { pc & 4095 } else { pc };
             let m = make(&mut r, from, user, mode, self.code.used, self.exit, self.misses, &mut self.sites);
@@ -196,12 +199,17 @@ impl Cache {
             for e in &mut self.table[from..from + 1024] { if e[0] & 1 == 0 && e[0] << 16 >> 28 == va << 16 >> 28 { *e = [u64::MAX, 0] } }
         }
     }
-    /// The guest's instruction that a host address belongs to.
-    fn instruction(&self, host: u64) -> Option<u64> {
+    /// There is no such instruction at a host address. Gives the place of the guest's, whose block is not to be used any more.
+    fn illegal(&mut self, c: &Cpu, host: u64) -> u64 {
         let at = (host - self.code.rx) as usize / 4;
-        let (start, b) = self.blocks.range(..=at).next_back()?;
-        let n = b.marks.partition_point(|m| *m as usize <= at - start);
-        Some(b.pc.wrapping_add(4 * (n as u64).checked_sub(1)?))
+        let (start, b) = self.blocks.range(..=at).next_back().expect("a block");
+        let n = b.marks.partition_point(|m| *m as usize <= at - start) as u64 - 1;
+        let (start, pc) = (*start, b.pc.wrapping_add(4 * n));
+        let va = if c.el == 0 { c.jit[PAGE] | pc } else { pc };
+        // SAFETY: as in `Reader`.
+        if let Some((_, p)) = page(&c.sys, va, c.el == 0) { self.absent.insert(unsafe { p.add((va & 4095) as usize / 4).read_volatile() }); }
+        self.drop_block(start);
+        pc
     }
 }
 
@@ -518,7 +526,7 @@ impl Processor {
                 enter(base, host);
                 let c = &mut self.hot.cpu;
                 let why = c.jit[WHY];
-                let (site, address) = if why == ILLEGAL { (Site::Interpret { pc: self.cache.instruction(c.jit[ADDRESS]).expect("a place in a block") }, 0) }
+                let (site, address) = if why == ILLEGAL { (Site::Interpret { pc: self.cache.illegal(c, c.jit[ADDRESS]) }, 0) }
                     else { (self.cache.sites[why as usize], c.jit[ADDRESS]) };
                 let here = if c.el == 0 { c.jit[PAGE] } else { 0 };
                 c.set_nzcv((c.jit[FLAGS] >> 28) as u32);

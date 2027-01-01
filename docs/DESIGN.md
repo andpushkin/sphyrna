@@ -340,13 +340,13 @@ What a new guest architecture needs, and what it finds:
 | `sphyrna-machine` | virtio, serial port, terminal, waking up | a module beside `pc`: interrupt controllers, ACPI or device tree, the kernel's boot protocol, and for x86-64 the firmware (`uefi`) |
 | processor state, interpreter, page tables | | a crate beside `sphyrna-x86` |
 | `sphyrna-a64` | the encoder for the host | |
-| `sphyrna-jit` | code memory, linking, the table of code addresses, the software TLB's check | templates and flags, now mixed with the common part in `block.rs` |
+| `sphyrna-jit` | code memory | for x86-64 `block.rs` and what belongs to it, for arm64 the module `arm` |
 
-`sphyrna-jit` is the part that is **not** cut yet: its register map and its flags are those of x86.
-That is to be done with the second architecture at hand, because one example does not show where the
-line is. Two things are known already. RISC-V has no flags and 31 registers, so it fits the host with one or
-two registers in memory. An arm64 guest on an arm64 host needs little translation: most
-instructions can be copied, except those that touch memory, the program counter or system registers.
+The second architecture in `sphyrna-jit` showed that the line is further down than expected. An arm64 guest on an arm64 host needs
+little translation: most instructions are copied, except those that touch memory, the program counter or system registers. So it shares
+only the memory for code with the translator for x86-64, whose register map and flags are those of x86, and
+[`docs/STATUS.md`](STATUS.md#how-arm64-machines-work-on-arm64-without-kvm) says how it works. RISC-V has no flags and 31 registers, so it
+fits the host with one or two registers in memory.
 
 Only x86's stronger memory ordering makes `app` mode hard; arm64 and RISC-V guests are as weakly
 ordered as the host, or nearly so.

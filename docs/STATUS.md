@@ -132,12 +132,11 @@ One run each:
 QEMU's guest lost 129 s of that in a timeout of `udevadm settle`, so its login says little about speed.
 Ubuntu Server's live CD (26.04.1) gets to the first screen of its installer in 227 s by sphyrna; QEMU was not tried.
 Ubuntu's small CD (`resolute-mini-iso-amd64.iso`) shows its menu of versions, which it gets from the network, after 19 s. Alpine's CD for arm64
-(3.25.1) gets to its login in 130 s interpreted (`--interp`), since this phone has no KVM. `tests/machine/image.py` does both.
+(3.25.1) gets to its login in 6 s, translated, since this phone has no KVM. `tests/machine/image.py` does both.
 In CI, on a runner for x86-64 with KVM, the small CD gets to its menu in 10 s, has Ubuntu Server 22.04.5 (2 GB) from the network after 25 s, and its
 installer after 62 s. That installer was not reached on the phone, where the 3.8 GB that it was allowed were not enough for both copies of the CD.
 
-Alpine's CD (3.25.1, `virt`), the same for x86-64 and for arm64, from power on to the login, and then a few jobs in its shell. The arm64 machine
-has jobs of a tenth of the size. One run each, in seconds:
+Alpine's CD (3.25.1, `virt`), the same for x86-64 and for arm64, from power on to the login, and then a few jobs in its shell. One run each, in seconds:
 
 - **Measured with:** the phone, Linux 7.3.10, sphyrna 0.4.1, QEMU 10.2.1 (TCG) with OVMF and AAVMF 2025.11; cpu 7, or all eight where it says so
 - **Again:** `tests/bench/cd.py LIMIT -- MACHINE...`; its head has the commands
@@ -152,17 +151,18 @@ has jobs of a tenth of the size. One run each, in seconds:
 | BusyBox 300 times | 0.42 | 4.0 | 9.6× | |
 | eight times `sha256sum` of 60 MB at once | 29.7 | 223.6 | 7.5× | |
 
-| arm64, without KVM | sphyrna `--interp` | QEMU | | QEMU, 8 processors |
+| arm64, without KVM, translated | sphyrna | QEMU | | QEMU, 8 processors |
 |---|---|---|---|---|
-| power on, to the boot loader | 1.2 | 7.3 | 6.3× | 7.8 |
-| to the login | 126.7 | 37.7 | 0.30× | 254 |
-| shell, 20,000 rounds of a loop | 10.5 | 1.1 | 0.10× | 1.4 |
-| `sha256sum` of 6 MB | 14.7 | 2.3 | 0.15× | 1.8 |
-| `gzip` of 1.2 MB | 8.3 | 0.60 | 0.07× | 1.1 |
-| BusyBox 30 times | 0.76 | 0.25 | 0.33× | 5.3 |
-| eight times `sha256sum` of 6 MB at once | 118.4 | 12.7 | 0.11× | 7.2 |
+| power on, to the boot loader | 1.0 | 7.3 | 7.0× | 7.7 |
+| to the login | 5.3 | 36.5 | 6.9× | 244 |
+| shell, 200,000 rounds of a loop | 1.8 | 9.9 | 5.5× | 15.8 |
+| `sha256sum` of 60 MB | 3.1 | 20.4 | 6.7× | 15.8 |
+| `gzip` of 12 MB | 2.1 | 5.6 | 2.7× | 5.7 |
+| BusyBox 300 times | 0.21 | 2.3 | 11× | 46.8 |
+| eight times `sha256sum` of 60 MB at once | 22.4 | 123.2 | 5.5× | 63.9 |
 
-**An arm64 machine on an arm64 computer without KVM is 3 to 14 times slower than QEMU**: there sphyrna only interprets, and QEMU translates.
+That is sphyrna after 0.4.1: up to that version such a machine was interpreted, and 3 to 14 times slower than QEMU. A machine of sphyrna that is translated has
+one processor, and is faster with it than QEMU is with eight.
 Why the CDs start so much slower with eight processors of QEMU was not looked into. One run each says little about that.
 
 Then the same machine with nothing but a shell, so that no other program disturbs. One run each:
@@ -397,7 +397,7 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 
 ## Unit tests
 
-`cargo test --workspace` runs 171 tests on arm64 and x86-64 together. No computer runs all of them:
+`cargo test --workspace` runs 176 tests on arm64 and x86-64 together. No computer runs all of them:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
@@ -405,7 +405,7 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 | `sphyrna-machine` | 62 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
 | `sphyrna-kvm` | 14 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
 | `sphyrna-x86` | 32 | the manual, FIPS 197, small programs | everywhere |
-| `sphyrna-jit` | 7 | a real x86-64 processor, kernels of a few instructions | arm64 |
+| `sphyrna-jit` | 12 | a real x86-64 processor, the interpreter for arm64, kernels of a few instructions | arm64 |
 | `sphyrna-thunk`, `sphyrna-linux` | 6, 5 | the tables and structures of x86-64 | arm64 |
 | `sphyrna-a64` | 3 | an assembler, the definition of logical immediates | everywhere; the assembler on arm64 only |
 | `sphyrna-mem`, `sphyrna` | 4, 3 | | everywhere; one of `sphyrna` on arm64 |
@@ -447,6 +447,22 @@ To prove one more function:
 4. Say in `Proof.lean` why these results are what `Spec.lean` wants, and run `proofs/verify.sh`.
 
 After a change of a function, steps 3 and 4 are needed again, also when both forms are right.
+
+## How arm64 machines work on arm64 without KVM
+
+With KVM the processor runs them itself. Without it, `sphyrna-jit`'s module `arm` translates, and all of that is in one ordinary process.
+
+- The guest's registers, its stack pointer, its flags and its vector registers are in the host's registers of the same name. Only x15 to x18 are in memory,
+  because the translator needs four for itself. Most instructions are copied as they are, others with another register instead of one of these four.
+- Each access looks its address up in a table of 512 pages for programs and of 1024 for the kernel, six to eight instructions. What is not there is taken from
+  larger tables by a short piece of code, and if they do not have it either, from the guest's page tables. The larger tables keep the pages of other
+  address spaces, so that a program finds its own again when its turn comes.
+- `ldxr` remembers what it read, and `stxr` is a compare-and-swap with that. A value that changed and changed back in between is not noticed.
+- Code of programs is known by its physical address and works wherever it is mapped. Code of the kernel is known by its virtual address, which is in it.
+- The guest says itself when code changed (`ic ivau`), so its memory does not have to be protected from writing. Each such instruction stands for 4 KiB.
+- The interpreter says which instructions there are. So the guest sees the same processor on all computers, also if this one could do more.
+  An instruction that this computer does not have is interpreted after the first try.
+- Accesses to devices, most system instructions, pairs of exclusive accesses, and accesses over the end of a page are interpreted.
 
 ## How arm64 machines work on x86-64
 
@@ -524,7 +540,7 @@ Arm64 machines:
 - The first 2 MiB of the guest's memory are not told to it, and 512 GiB of a program's addresses from 0x5500_0000_0000 do not work as they should
   on x86-64: see above.
 - The processor is an ARMv8.0 with LSE, CRC32, AES, PMULL, SHA-1, SHA-256, PAN and LDAPR. No SVE, half precision, or pointer authentication.
-- Flush-to-zero and default NaN are interpreted, which is slow. The flags for underflow and for denormal numbers can differ from those of arm64.
+- On x86-64, flush-to-zero and default NaN are interpreted, which is slow. The flags for underflow and for denormal numbers can differ from those of arm64.
 - The guest's kernel gets no random address, and no debug registers or performance counters.
 - `native` gives the guest no SVE and no pointer authentication, even where the processor has them.
 - Page sizes of 16 and 64 KiB in the guest are for `native` only.

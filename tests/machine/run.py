@@ -78,7 +78,7 @@ def main():
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     # The engine for arm64 machines on x86-64 has something of its own to protect.
-    names = ["inside.py"] + (["../boot/window.py", "../boot/pages.py"] if KIND == "arm64" and os.uname().machine == "x86_64" else [])
+    names = ["inside.py"] + (["../boot/pages.py"] + (["../boot/window.py"] if os.uname().machine == "x86_64" else []) if KIND == "arm64" else [])
     files = {}
     for n in names:
         with open(os.path.join(HERE, n)) as f: files[os.path.basename(n)] = f.read()

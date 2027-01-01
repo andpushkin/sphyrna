@@ -493,6 +493,8 @@ pub trait Source {
     fn read(&mut self, at: u64) -> Option<u32>;
     /// Whether the guest's processor has this instruction, which works with registers only.
     fn exists(&mut self, i: u32) -> bool;
+    /// This computer could not run what was made of it.
+    fn absent(&self, i: u32) -> bool;
 }
 
 /// `pc`: where it begins. `place`, `exit`: where the code will be, and the way out. `misses`: the ways out for addresses that are not in the table, of the
@@ -515,7 +517,7 @@ pub fn make(from: &mut impl Source, pc: u64, user: bool, mode: Mode, place: usiz
         let class = bits(i, 25, 4);
         let vector = bits(i, 25, 3) == 7 || class & 5 == 4 && bit(i, 26);
         let known = match class {
-            _ if vector && !mode.fp => false,
+            _ if vector && !mode.fp || from.absent(i) => false,
             8 | 9 if bits(i, 24, 2) == 0 => {
                 let d = bits(i, 0, 5);
                 let v = signed((bits(i, 5, 19) << 2 | bits(i, 29, 2)) as u64, 21) as i64;

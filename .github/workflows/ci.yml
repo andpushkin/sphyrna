@@ -109,6 +109,7 @@ jobs:
       matrix:
         include:
           - { guest: x86-64, arch: arm64, runner: ubuntu-24.04-arm }
+          - { guest: arm64, arch: arm64, runner: ubuntu-24.04-arm }
           - { guest: arm64, arch: amd64, runner: ubuntu-24.04 }
           - { guest: x86-64, arch: amd64, runner: ubuntu-24.04 }
     runs-on: ${{ matrix.runner }}

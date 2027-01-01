@@ -11,7 +11,7 @@ It never needs root. [Website](https://andpushkin.github.io/sphyrna/)
 | **x86-64** machines, **without KVM** | translated, containers too | interpreted (`--interp`), slow |
 | **x86-64** programs | translated | started as they are |
 | **arm64** machines, **with KVM** | run by the processor itself | translated, with KVM's page tables |
-| **arm64** machines, **without KVM** | interpreted (`--interp`), slow | interpreted (`--interp`), slow |
+| **arm64** machines, **without KVM** | translated | interpreted (`--interp`), slow |
 
 Translated arm64 machines build a Linux kernel 5.5 times as fast as those of QEMU without KVM, and other jobs 2 to 20 times as fast
 ([what was measured](#speed), with one processor each). QEMU has no KVM for a machine of the
@@ -27,7 +27,7 @@ sphyrna boot --kernel arm64-Image --disk arm64.raw,temporary --append "console=t
 
 **Status:** a young program with [known gaps](docs/STATUS.md#known-gaps). These work: `app` for single programs,
 `full` for a whole x86-64 machine, which boots images of Ubuntu as they are and carries `sphyrna docker`, `full` for a whole arm64 machine
-on an x86-64 computer, which does the same with Alpine's CD, and `native` for machines that KVM runs on a computer of their own kind.
+on either kind of computer, which does the same with Alpine's CD, and `native` for machines that KVM runs on a computer of their own kind.
 The mode `hybrid`, and KVM for x86-64 machines on arm64, are only a [design](docs/DESIGN.md).
 
 *Sphyrna* is the genus of the hammerhead sharks.
@@ -176,7 +176,7 @@ one for x86-64 or for arm64:
 ```sh
 sphyrna boot ubuntu-26.04.1-live-server-amd64.iso --memory 3072 --net
 sphyrna boot resolute-mini-iso-amd64.iso --memory 5120 --net    # Ubuntu's small CD, which gets the version you choose from the network
-sphyrna boot alpine-virt-3.25.1-aarch64.iso --net               # arm64; with --interp on an arm64 computer without KVM
+sphyrna boot alpine-virt-3.25.1-aarch64.iso --net               # arm64
 sphyrna boot ubuntu.raw,temporary --net
 ```
 
@@ -212,7 +212,8 @@ sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubu
 - Ctrl-A x stops the machine. The exit code is 0 after a power off and 3 after a reset
 
 With `--kernel` it is the kernel that decides about the kind of the machine: a bzImage makes one for x86-64, an arm64 `Image` (also packed with
-gzip or zstd, as Ubuntu does) one for arm64. Only x86-64 machines on arm64 do without `/dev/kvm`. All others need it, or `--interp`, which is slow. Arm64 machines with KVM on x86-64
+gzip or zstd, as Ubuntu does) one for arm64. An arm64 computer does without `/dev/kvm`, and uses it only for
+arm64 machines. An x86-64 computer needs it, or `--interp`, which is slow. Arm64 machines with KVM on x86-64
 also need a processor with AVX2, BMI2, FMA, F16C and AES.
 
 On x86-64 the options of `sphyrna PROGRAM` do not exist, since the program just runs.
