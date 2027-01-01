@@ -10,7 +10,7 @@ mod syscall;
 
 pub use load::load;
 pub use signal::{attach, deliver, die, fault};
-pub use syscall::{syscall, thread_ended, Flow};
+pub use syscall::{syscall, Flow, Tids};
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -29,7 +29,7 @@ pub struct Process {
     /// The contents of a library that is not a file, for the path of the guest.
     pub library: fn(&Path) -> Option<&'static [u8]>,
     /// Starts a thread of the guest and gives back its id.
-    pub spawn: fn(sphyrna_x86::Cpu, clear_tid: u64) -> i32,
+    pub spawn: fn(sphyrna_x86::Cpu, tids: Tids) -> i32,
 }
 
 static PROCESS: OnceLock<Process> = OnceLock::new();
@@ -65,6 +65,31 @@ fn resolve(root: &Path, mut p: PathBuf) -> PathBuf {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    /// A thread that is over before `clone` returns leaves a 0 where its number was, as `pthread_join` expects.
+    #[test]
+    fn short_threads() {
+        fn at_once(_: sphyrna_x86::Cpu, tids: Tids) -> i32 {
+            std::thread::spawn(move || { tids.begin(7); tids.end() }).join().unwrap();
+            7
+        }
+        init(Process { exe: "".into(), sysroot: None, again: vec![], fork: || -1, unguard: || false, library: |_| None, spawn: at_once });
+        let (mut parent, mut child) = (1i32, 1i32);
+        let (p, q) = (&raw mut parent as u64, &raw mut child as u64);
+        let clone = |flags: i32, ptid, ctid| {
+            let mut c = sphyrna_x86::Cpu::default();
+            // rax, rdi, rsi, rdx, r10
+            (c.gpr[0], c.gpr[7], c.gpr[6], c.gpr[2], c.gpr[10]) = (56, (libc::CLONE_THREAD | libc::CLONE_VM | flags) as u64, 0x1000, ptid, ctid);
+            syscall(&mut c);
+            c.gpr[0]
+        };
+        // As glibc does it: one place for both.
+        assert_eq!(clone(libc::CLONE_PARENT_SETTID | libc::CLONE_CHILD_CLEARTID, p, p), 7);
+        assert_eq!(unsafe { (p as *const i32).read_volatile() }, 0);
+        // Only what the flags ask for is written.
+        assert_eq!(clone(libc::CLONE_CHILD_SETTID, p, q), 7);
+        assert_eq!(unsafe { ((p as *const i32).read_volatile(), (q as *const i32).read_volatile()) }, (0, 7));
+    }
 
     /// Links inside of the sysroot stay there, whatever they say.
     #[test]

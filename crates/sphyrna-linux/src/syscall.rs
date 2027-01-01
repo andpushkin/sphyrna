@@ -87,8 +87,18 @@ fn write_stat(to: u64, s: &stat) {
 #[derive(Clone, Copy)]
 struct Event { events: u32, data: u64 }
 
-/// To be called when a thread of the guest is over, on that thread.
-pub fn thread_ended(clear_tid: u64) {
+/// Where the number of a new thread belongs in the guest's memory, or 0.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Tids { parent: u64, child: u64, clear: u64 }
+impl Tids {
+    /// To be called by the new thread, before it runs anything of the guest. The one that started it would be too late: a thread can be
+    /// over by then and have put a 0 there, for which `pthread_join` waits.
+    pub fn begin(self, tid: i32) { for a in [self.parent, self.child] { if a != 0 { unsafe { (a as *mut i32).write(tid) } } } }
+    /// To be called by the thread when it is over.
+    pub fn end(self) { thread_ended(self.clear) }
+}
+
+fn thread_ended(clear_tid: u64) {
     let set = CLEAR_TID.get();
     let a = if set != 0 { set } else { clear_tid };
     if a != 0 {
@@ -110,9 +120,8 @@ fn clone(c: &mut Cpu, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) ->
         // From here on two threads share the memory.
         c.ordered = 1;
         child.ordered = 1;
-        let tid = (process().spawn)(child, clear);
-        if tid > 0 && flags & CLONE_PARENT_SETTID as u64 != 0 { unsafe { (ptid as *mut i32).write(tid) } }
-        return tid as i64;
+        let to = |flag: i32, at: u64| if flags & flag as u64 != 0 { at } else { 0 };
+        return (process().spawn)(child, Tids { parent: to(CLONE_PARENT_SETTID, ptid), child: to(CLONE_CHILD_SETTID, ctid), clear }) as i64;
     }
     // A process. vfork is done as fork, which only costs time.
     match (process().fork)() {

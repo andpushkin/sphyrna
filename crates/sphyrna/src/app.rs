@@ -54,7 +54,7 @@ pub fn main(mut args: std::iter::Peekable<impl Iterator<Item = OsString>>) {
     cpu.ordered = ordered as u64;
     run(&mut cpu);
     // The main thread ended alone; the others go on.
-    sphyrna_linux::thread_ended(0);
+    sphyrna_linux::Tids::default().end();
     unsafe { libc::syscall(libc::SYS_exit, 0) };
 }
 
@@ -62,13 +62,15 @@ pub fn cpu_level(s: Option<&str>) -> u8 {
     match s { Some("v1") => 1, Some("v2") => 2, Some("v3") => 3, _ => fail("--cpu needs v1, v2 or v3: the level of x86-64 that programs find") }
 }
 
-fn spawn(mut cpu: Cpu, clear_tid: u64) -> i32 {
+fn spawn(mut cpu: Cpu, tids: sphyrna_linux::Tids) -> i32 {
     let (tx, rx) = std::sync::mpsc::channel();
     // As much stack as a native thread would have: native libraries use it.
     let thread = std::thread::Builder::new().stack_size(8 << 20).spawn(move || {
-        tx.send(unsafe { libc::syscall(libc::SYS_gettid) } as i32).unwrap(); // glibc has gettid() since 2.30 only
+        let tid = unsafe { libc::syscall(libc::SYS_gettid) } as i32; // glibc has gettid() since 2.30 only
+        tids.begin(tid);
+        tx.send(tid).unwrap();
         run(&mut cpu);
-        sphyrna_linux::thread_ended(clear_tid);
+        tids.end();
     });
     if thread.is_err() { return -libc::EAGAIN }
     rx.recv().unwrap_or(-libc::EAGAIN)
