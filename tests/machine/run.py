@@ -9,10 +9,9 @@
 Half of the checks are in `inside.py`, which is the first program of the machine. The other half are here, at the other end
 of the network and the disks. Needs curl. Images are kept in target/machine."""
 import hashlib, http.server, os, random, re, socket, subprocess, sys, threading, time
+from download import UBUNTU, WORK, fetch, ubuntu_kernel
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-WORK = os.path.join(ROOT, "target/machine")
-IMAGES = "https://cloud-images.ubuntu.com/minimal/releases/resolute/release"
 KIND = {"x86-64": "amd64", "arm64": "arm64"}.get(sys.argv[1] if len(sys.argv) == 2 else "") or sys.exit(__doc__)
 # What a run writes. Each kind has its own, so that both can run at the same time.
 OWN = os.path.join(WORK, KIND)
@@ -20,17 +19,6 @@ SPHYRNA = os.environ.get("SPHYRNA", os.path.join(ROOT, "target/release/sphyrna")
 LIMIT = float(os.environ.get("LIMIT", 400))
 MIB = 1 << 20
 
-def fetch(directory, name):
-    """A file of Ubuntu's, checked against their list."""
-    to = os.path.join(WORK, name)
-    curl = ["curl", "-fsSL", "--retry", "5", "--retry-all-errors"]
-    if not os.path.exists(to):
-        subprocess.run(curl + ["-o", to + ".part", f"{IMAGES}/{directory}{name}"], check=True)
-        sums = subprocess.run(curl + [f"{IMAGES}/{directory}SHA256SUMS"], check=True, capture_output=True, text=True).stdout
-        with open(to + ".part", "rb") as f: own = hashlib.file_digest(f, "sha256").hexdigest()
-        if f"{own} *{name}\n" not in sums: sys.exit(f"{name} arrived damaged")
-        os.rename(to + ".part", to)
-    return to
 def disk(name, content, size=0):
     """A disk that begins with this. What comes after a script must be nothing to its reader, so it is filled with line ends."""
     path = os.path.join(OWN, name)
@@ -74,8 +62,8 @@ def through_the_door(path):
 
 def main():
     os.makedirs(OWN, exist_ok=True)
-    root = fetch("", f"ubuntu-26.04-minimal-cloudimg-{KIND}.squashfs")
-    kernel = fetch("unpacked/", f"ubuntu-26.04-minimal-cloudimg-{KIND}-vmlinuz-generic")
+    root = fetch(UBUNTU, f"ubuntu-26.04-minimal-cloudimg-{KIND}.squashfs", "SHA256SUMS")
+    kernel = ubuntu_kernel(KIND)
     server = http.server.ThreadingHTTPServer((own_address(), 0), Server)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()

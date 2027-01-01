@@ -138,6 +138,7 @@ choose the place, with one translator and one set of devices behind all of them.
 - [docs/STATUS.md](docs/STATUS.md): what works, how it was tested, and what is missing
 - [docs/MODULES.md](docs/MODULES.md): why a job loads one engine only, and what a new architecture needs
 - [docs/MULTICORE.md](docs/MULTICORE.md): how machines without KVM get several processors
+- [docs/SPEED_HISTORY.md](docs/SPEED_HISTORY.md): the speed of every commit, which CI measures, also for pull requests
 - [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md): what was measured before the design, and what follows from it
 - [experiments/costs](experiments/costs): the benchmark behind the design
 

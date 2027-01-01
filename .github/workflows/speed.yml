@@ -1,0 +1,153 @@
+name: Speed
+
+# Measures every commit against the one before it, both on the same computer. On main the results go to the branch `benchmarks`,
+# in a pull request into a comment. See docs/SPEED_HISTORY.md.
+
+on:
+  push:
+    branches: [main]
+    paths: [crates/**, Cargo.toml, Cargo.lock, tests/bench/bench.c, tests/bench/parts.c, tests/bench/history.py, .github/workflows/speed.yml]
+  pull_request:
+    paths: [crates/**, Cargo.toml, Cargo.lock, tests/bench/bench.c, tests/bench/parts.c, tests/bench/history.py, .github/workflows/speed.yml]
+  workflow_dispatch:
+    inputs:
+      commits:
+        description: Commits of main to measure, as for `git rev-list`, such as v0.4.1..main. At most 20 of them
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # Only a newer version of the same pull request makes a measurement useless.
+  group: speed-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  commits:
+    name: Which commits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0, filter: "blob:none" }
+      - id: list
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          RANGE: ${{ inputs.commits }}
+        run: |
+          # Only what can change the speed. For a pull request, all of it at once: this checkout is what main would be with it.
+          code=(crates Cargo.toml Cargo.lock)
+          case $EVENT in
+            pull_request) pairs="$GITHUB_SHA $(git rev-parse "$GITHUB_SHA~1")" ;;
+            push)
+              git cat-file -e "$BEFORE^{commit}" || BEFORE=$GITHUB_SHA~1
+              all=$(git rev-list --first-parent "$BEFORE..$GITHUB_SHA" -- "${code[@]}") ;;
+            *) all=$(git rev-list --first-parent --end-of-options "$RANGE" -- "${code[@]}") ;;
+          esac
+          if [ "$EVENT" != pull_request ]; then
+            [ "$(wc -w <<<"$all")" -le 20 ] || echo "::warning::More than 20 commits. Only the newest 20 are measured"
+            pairs=$(for c in $(head -20 <<<"$all"); do echo "$c $(git rev-parse "$c~1")"; done)
+          fi
+          echo "$pairs"
+          echo "list=$(jq -Rcn '[inputs | select(. != "") | split(" ") | {new: .[0], old: .[1]}]' <<<"$pairs")" >>"$GITHUB_OUTPUT"
+
+  measure:
+    name: Measure (${{ matrix.host }}, ${{ matrix.commit.new }})
+    needs: commits
+    if: needs.commits.outputs.list != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        commit: ${{ fromJSON(needs.commits.outputs.list) }}
+        host: [arm64, x86-64]
+    runs-on: ${{ matrix.host == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    env:
+      NEW: ${{ matrix.commit.new }}
+      OLD: ${{ matrix.commit.old }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - name: Let everybody use KVM
+        if: matrix.host == 'x86-64'
+        run: sudo chmod 666 /dev/kvm
+      - name: Build both
+        run: |
+          for k in old new; do
+            commit=$NEW; [ $k = new ] || commit=$OLD
+            git worktree add --detach "target/speed/$k" "$commit"
+            tests/docker.sh cargo build --release --locked -p sphyrna --manifest-path "target/speed/$k/Cargo.toml" --target-dir "target/speed/$k-build"
+          done
+      - name: Measure them by turns
+        run: |
+          tests/docker.sh tests/bench/history.py measure --out target/speed/result.csv --commit "$NEW" --parent "$OLD" \
+            --date "$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$NEW")" \
+            target/speed/old-build/release/sphyrna target/speed/new-build/release/sphyrna
+      - run: tests/bench/history.py report target/speed/result.csv >>"$GITHUB_STEP_SUMMARY" || [ $? = 3 ]
+      - run: mv target/speed/result.csv "$NEW-${{ matrix.host }}.csv"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: speed-${{ matrix.commit.new }}-${{ matrix.host }}
+          path: "*.csv"
+          if-no-files-found: error
+
+  report:
+    name: Slower than before?
+    needs: measure
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { path: results, merge-multiple: true }
+      - name: Report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          # Somebody else's copy of the repository gets no right to write here. The summary has the same text.
+          OWN: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          code=0; tests/bench/history.py report results/*.csv >report.md || code=$?
+          cat report.md >>"$GITHUB_STEP_SUMMARY"
+          if [ "$OWN" = true ]; then gh pr comment "$NUMBER" --edit-last --create-if-none --body-file report.md; fi
+          [ $code != 3 ] || echo "::error::Something became slower. Whether it is worth that is for people to decide: see the table"
+          exit $code
+
+  store:
+    name: Store
+    needs: measure
+    # What was measured is kept, even if one of several commits could not be built.
+    if: always() && github.ref == 'refs/heads/main' && needs.measure.result != 'skipped' && needs.measure.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { path: results, merge-multiple: true }
+      - name: Add to the branch `benchmarks`
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git worktree add --detach history
+          # Another run may store at the same time. Then this begins again with what that one has made.
+          for try in 1 2 3 4 5 6 7 8; do
+            if git fetch origin "+refs/heads/benchmarks:refs/remotes/origin/benchmarks"; then git -C history checkout -q -f --detach origin/benchmarks
+            else git -C history checkout -q --orphan benchmarks && git -C history rm -rfq .; fi
+            tests/bench/history.py store history results/*.csv
+            git -C history add -A
+            git -C history diff --cached --quiet && exit
+            git -C history commit -qm "Speed of ${GITHUB_SHA::9}"
+            if git push origin "$(git -C history rev-parse HEAD):refs/heads/benchmarks"; then exit; fi
+            sleep $((try * 3))
+          done
+          exit 1

@@ -1,0 +1,45 @@
+# The speed of every commit
+
+CI measures each commit on `main` that changes the code, and keeps the results on a branch of its own,
+[`benchmarks`](https://github.com/andpushkin/sphyrna/tree/benchmarks). Its page shows the last commits; the `.csv` files, one for each month, have every number.
+Nothing is ever written to `main`.
+
+In a pull request the same is a comment: what became slower, what faster, and a table of all tests. The check "Slower than before?" fails if something became slower.
+That does not decide anything: people do, as a new feature may be worth it.
+
+## How it is measured
+
+The computers that GitHub gives differ from one run to the next, by more than most commits do. So numbers of two runs cannot be compared, and this is not done. Instead **the
+commit and the one before it are both built, and run by turns on the same computer**, five times each. The best time of each counts.
+
+A test became slower if it takes 7 % more time **and** each of its five rounds was slower than all five of the commit before. One disturbance is not enough for that.
+A group of tests became slower if their geometric mean takes 4 % more time. So a small loss in many places is seen too.
+
+Small losses in many commits, each below the limit, are not reported. The column "of native" shows them over time, but only roughly, because of the different computers.
+
+| Group | Runs on | What |
+|---|---|---|
+| `program x86-64-v1`, `-v3`, `32-bit SSE`, `32-bit x87` | arm64 | eight loops (`tests/bench/bench.c`) as a single program |
+| `machine x86-64` | arm64: translated; x86-64: KVM | sixteen kinds of work (`tests/bench/parts.c`) as the only program of a machine with Linux 7.0, and how long that takes to boot |
+| `machine arm64` | translated on both, as GitHub's arm64 computers have no KVM | the same |
+
+"Native" is the same source, built for that computer and run without sphyrna.
+
+## The files
+
+One line for each test: `date`, `commit`, `parent`, `host`, `processor`, `group`, `test`, `nanoseconds`, `before` (the commit before it, on the same computer),
+`native`, and a `verdict`: `same`, `slower`, `faster`, `new`, or `fails` if only the commit before it could do it. For example, all that ever became slower:
+
+```sh
+git fetch origin benchmarks
+git show origin/benchmarks:2027-01.csv | grep ',slower$'
+```
+
+## By hand
+
+Two builds on your own computer, with the compilers from `tests/Dockerfile`:
+
+    tests/docker.sh tests/bench/history.py measure --out result.csv OLD/sphyrna NEW/sphyrna
+    tests/bench/history.py report result.csv
+
+Older commits can be added: start the workflow "Speed" by hand, with commits such as `v0.4.1..main`.

@@ -12,9 +12,9 @@
    LIMIT      how many seconds all of it may take, by default 300
 
 Needs curl. The images are kept in target/machine."""
-import codecs, fcntl, hashlib, os, pty, re, select, struct, subprocess, sys, termios, time
+import codecs, fcntl, os, pty, re, select, struct, subprocess, sys, termios, time
+from download import WORK, fetch
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-WORK = os.path.join(ROOT, "target/machine")
 SPHYRNA = os.environ.get("SPHYRNA", os.path.join(ROOT, "target/release/sphyrna"))
 LIMIT = float(os.environ.get("LIMIT", 300))
 INSTALLER = bool(os.environ.get("INSTALLER"))
@@ -47,18 +47,6 @@ GUESTS = {
     "arm64": ("https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64", "alpine-virt-3.25.1-aarch64.iso", "alpine-virt-3.25.1-aarch64.iso.sha256",
               [], ALPINE, True),
 }
-
-def fetch(base, name, sums):
-    to = os.path.join(WORK, name)
-    if os.path.exists(to): return to
-    os.makedirs(WORK, exist_ok=True)
-    curl = ["curl", "-fsSL", "--retry", "5", "--retry-all-errors"]
-    subprocess.run(curl + ["-o", to + ".part", f"{base}/{name}"], check=True)
-    sums = subprocess.run(curl + [f"{base}/{sums}"], check=True, capture_output=True, text=True).stdout
-    with open(to + ".part", "rb") as f: own = hashlib.file_digest(f, "sha256").hexdigest()
-    if not any(line.replace("*", "").split() == [own, name] for line in sums.splitlines()): sys.exit(f"{name} arrived damaged")
-    os.rename(to + ".part", to)
-    return to
 
 def from_cd(image, path):
     """Copies a file of a CD (ISO 9660) to a file next to the image."""
