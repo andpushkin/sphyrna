@@ -128,7 +128,11 @@ impl Sys {
         let k = tlb_slot(a);
         self.tables.tlb[k] = Entry { read: tag, read_at: to, write: if write { tag } else { 0 }, write_at: to };
         if space == SUPER && !p.global { self.soft.push(k as u16) }
-        if p.level > 0 { self.large.insert(a >> 21); if !self.long() { self.large.insert(a >> 21 ^ 1); } self.giant |= p.level > 1 }
+        match p.level {
+            0 => {}
+            1 => { self.large.insert(a >> 21); if !self.long() { self.large.insert(a >> 21 ^ 1); } }
+            _ => { self.giant.insert(a >> 30); }
+        }
         Ok(p)
     }
 
@@ -243,7 +247,7 @@ impl Sys {
         self.by_pcid.fill(0);
         self.soft.clear();
         self.large.clear();
-        self.giant = false;
+        self.giant.clear();
         self.next_asid = 2;
         self.kinds.fill(0);
         self.forget_code();
@@ -285,7 +289,7 @@ impl Sys {
     }
     /// Forget one page in all address spaces: they share the slot.
     pub fn flush_page(&mut self, a: u64) {
-        if self.giant || self.large.contains(&(a >> 21)) { return self.flush_all() }
+        if self.giant.contains(&(a >> 30)) || self.large.contains(&(a >> 21)) { return self.flush_all() }
         self.tables.tlb[tlb_slot(a)] = Entry::default();
         if self.executed.contains(&(a >> 12)) { self.forget_code() }
     }

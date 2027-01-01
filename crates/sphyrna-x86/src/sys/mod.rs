@@ -76,9 +76,9 @@ pub struct Sys {
     kinds: Vec<u8>,
     /// Entries of the TLB that supervisor code made for pages that are not global.
     soft: Vec<u16>,
-    /// 2 MiB regions with entries made from large pages, and whether there was a page of 1 GiB.
+    /// Regions of 2 MiB and of 1 GiB with entries made from large pages.
     large: HashSet<u64>,
-    giant: bool,
+    giant: HashSet<u64>,
     /// Virtual pages that code was run from.
     executed: HashSet<u64>,
     soft_code: bool,
@@ -104,7 +104,7 @@ impl Sys {
             dr: [0, 0, 0, 0, 0, 0, 0xffff_0ff0, 0x400],
             gdt: Table::default(), idt: Table::default(), ldt: Table::default(), ldt_sel: 0, tss: Table::default(), tss_sel: 0, tss_wide: true,
             shadow: false, halted: false, fault: None, forget: false,
-            asid: 2, next_asid: 3, by_pcid: { let mut v = vec![0; 4096]; v[0] = 2; v }, kinds: vec![0; 4096], soft: vec![], large: HashSet::new(), giant: false,
+            asid: 2, next_asid: 3, by_pcid: { let mut v = vec![0; 4096]; v[0] = 2; v }, kinds: vec![0; 4096], soft: vec![], large: HashSet::new(), giant: HashSet::new(),
             executed: HashSet::new(), soft_code: false, times: 0, info: Some(Box::new(iced_x86::InstructionInfoFactory::new())),
         }
     }
@@ -585,6 +585,24 @@ mod tests {
         s.store(0x40_1000, 8, 1);
         assert!(s.ram.has_changed());
         s.ram.changes(|p| assert_eq!(p, 0x101));
+    }
+
+    /// One address in a page of 1 GiB stands for all of it, and for nothing else.
+    #[test]
+    fn flush_of_a_giant_page() {
+        let (mut c, _) = machine();
+        let s = c.machine();
+        s.cpl = 0;
+        s.probe(HIGH + 0x1000, 8, false).unwrap();
+        s.probe(HIGH + 0x2000, 8, false).unwrap();
+        s.probe(0x40_1000, 8, false).unwrap();
+        s.forget = false;
+        s.flush_page(0x40_3000);
+        assert!(!s.forget && s.host(HIGH + 0x1000, 8, false).is_some());
+        s.flush_page(0x40_1000);
+        assert!(!s.forget && s.host(0x40_1000, 8, false).is_none() && s.host(HIGH + 0x2000, 8, false).is_some());
+        s.flush_page(HIGH + 0x5000);
+        assert!(s.forget && s.host(HIGH + 0x1000, 8, false).is_none() && s.host(HIGH + 0x2000, 8, false).is_none());
     }
 
     /// Two processors count in the same place, on a page that is watched, so that they do not write there directly.
