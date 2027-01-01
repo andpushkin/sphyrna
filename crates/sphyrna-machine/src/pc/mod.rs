@@ -43,8 +43,7 @@ impl Machine {
     /// A machine whose APICs are somebody else's work.
     pub fn native(memory: u64, processors: usize, raise: Box<dyn FnMut(u32) + Send>) -> std::io::Result<Machine> { Machine::with(memory, processors, Some(raise)) }
     fn with(memory: u64, processors: usize, other: Option<Box<dyn FnMut(u32) + Send>>) -> std::io::Result<Machine> {
-        // Devices begin at 3 GiB, and nothing is above them yet.
-        if memory > 3 << 30 { return Err(std::io::Error::other("no more than 3 GiB of memory yet")) }
+        if memory > 64 << 30 { return Err(std::io::Error::other("no more than 64 GiB of memory")) }
         let ram = Arc::new(Ram::new(memory)?);
         let kick = Arc::new(Kick::default());
         Ok(Machine { ram, alarm: Alarm::new(kick.clone(), sphyrna_mem::clock::until), local: apic::Local::new(), board: apic::Board::new(), serial: serial::Serial::new(kick.clone()),

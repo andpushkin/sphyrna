@@ -32,11 +32,15 @@ macro_rules! plain { ($($t:ty, $a:ty);*) => { $(impl Plain for $t {
 plain!(u8, AtomicU8; u16, AtomicU16; u32, AtomicU32; u64, AtomicU64);
 
 const HUGE: usize = 2 << 20;
+/// Devices are in the last GiB below 4 GiB. Memory that does not fit below them goes on after them.
+const GAP: std::ops::Range<u64> = 3 << 30..4 << 30;
 
 impl Ram {
     /// `size` is rounded up to 2 MiB, so that the host can use large pages.
     pub fn new(size: u64) -> std::io::Result<Ram> {
         let size = (size as usize).next_multiple_of(HUGE);
+        // The gap has addresses here too, which nothing uses: so a place in the guest's memory is always as far from the beginning as its address says.
+        let size = if size as u64 > GAP.start { size + (GAP.end - GAP.start) as usize } else { size };
         // SAFETY: a new mapping. What is cut off at both ends is not used by anyone.
         let base = unsafe {
             let p = libc::mmap(std::ptr::null_mut(), size + HUGE, libc::PROT_READ | libc::PROT_WRITE,
@@ -49,12 +53,17 @@ impl Ram {
         Ok(Ram { base, size: size as u64, watched: (0..size >> 12).map(|_| AtomicBool::new(false)).collect(),
             changed: Mutex::new(vec![]), any: AtomicBool::new(false) })
     }
+    /// Where the last piece ends.
     pub fn size(&self) -> u64 { self.size }
+    /// Where the first piece ends, which begins at 0.
+    pub fn low(&self) -> u64 { self.size.min(GAP.start) }
+    /// All pieces: addresses and lengths.
+    pub fn pieces(&self) -> Vec<(u64, u64)> { [(0, self.low()), (GAP.end, self.size.saturating_sub(GAP.end))].into_iter().filter(|p| p.1 > 0).collect() }
 
     /// Where the host has `len` bytes at `at`, if all of them are RAM.
     pub fn host(&self, at: u64, len: u64) -> Option<*mut u8> {
         // SAFETY: inside of the mapping, which `fits` is proven to say.
-        fits(at, len, self.size).then(|| unsafe { self.base.add(at as usize) })
+        (fits(at, len, self.size) && (self.size <= GAP.start || at >= GAP.end || fits(at, len, GAP.start))).then(|| unsafe { self.base.add(at as usize) })
     }
 
     /// An aligned number. What is not RAM reads as all ones, as on a bus without a device.
@@ -162,6 +171,20 @@ impl Ram {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Memory is only used when something is written, so a test can have much of it.
+    #[test]
+    fn around_the_devices() {
+        let r = Ram::new(5 << 30).unwrap();
+        assert_eq!((r.size(), r.low(), r.pieces()), (6 << 30, 3 << 30, vec![(0, 3 << 30), (4 << 30, 2 << 30)]));
+        for (at, there) in [((3 << 30) - 8, true), (3 << 30, false), ((4 << 30) - 8, false), (4 << 30, true), ((6 << 30) - 8, true), (6 << 30, false)] {
+            r.write(at, 5u64);
+            assert_eq!(r.read::<u64>(at), if there { 5 } else { u64::MAX }, "{at:x}");
+        }
+        for (at, len) in [((3 << 30) - 8, 16), ((3 << 30) - 8, (1 << 30) + 16), ((4 << 30) - 8, 16), (0, 6 << 30)] { assert!(r.host(at, len).is_none()) }
+        let r = Ram::new(3 << 30).unwrap();
+        assert_eq!((r.size(), r.pieces()), (3 << 30, vec![(0, 3 << 30)]));
+    }
 
     #[test]
     fn bounds_and_watching() {

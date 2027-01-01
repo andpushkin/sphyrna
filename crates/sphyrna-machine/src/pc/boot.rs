@@ -28,7 +28,7 @@ pub fn linux(ram: &Ram, kernel: &File, initrd: Option<&File>, command: &str) -> 
     let size = kernel.metadata()?.len() - setup;
     let at = u64::from_le_bytes(head[0x258..0x260].try_into().unwrap());
     let end = at + word(0x260) as u64;
-    if end > ram.size() { return Err(bad("not enough memory for this kernel")) }
+    if end > ram.low() { return Err(bad("not enough memory for this kernel")) }
     load(ram, kernel, setup, at, size)?;
 
     // The header goes into the parameters as it is.
@@ -47,13 +47,14 @@ pub fn linux(ram: &Ram, kernel: &File, initrd: Option<&File>, command: &str) -> 
     ram.write(PARAMS + 0x250, SEED);
     if let Some(f) = initrd {
         let size = f.metadata()?.len();
-        let at = ram.size().checked_sub(size).map(|a| a & !0xfff).filter(|a| *a > end).ok_or_else(|| bad("not enough memory for the initrd"))?;
+        let at = ram.low().checked_sub(size).map(|a| a & !0xfff).filter(|a| *a > end).ok_or_else(|| bad("not enough memory for the initrd"))?;
         load(ram, f, 0, at, size)?;
         ram.write(PARAMS + 0x218, at as u32);
         ram.write(PARAMS + 0x21c, size as u32);
     }
     // What is memory: all but the old PC's hole and the ACPI tables in it.
-    let map = [(0, 0xa_0000, 1), (ACPI, 0x1_0000, 3), (0x10_0000, ram.size() - 0x10_0000, 1)];
+    let mut map = vec![(0, 0xa_0000, 1), (ACPI, 0x1_0000, 3), (0x10_0000, ram.low() - 0x10_0000, 1)];
+    map.extend(ram.pieces().into_iter().skip(1).map(|(at, len)| (at, len, 1)));
     ram.write(PARAMS + 0x1e8, map.len() as u8);
     for (k, (at, len, kind)) in map.into_iter().enumerate() {
         let e = PARAMS + 0x2d0 + 20 * k as u64;

@@ -69,6 +69,8 @@ const CONFIGURATION: u64 = 0x9000;
 const OBJECTS: u64 = 0xa000;
 const STACK: u64 = 0x4_0000;
 const STACK_END: u64 = 0x8_0000;
+/// Page tables, one page for each GiB.
+const TABLES_AT: u64 = 0x8_0000;
 
 /// The instructions. `common` writes the arguments down, asks, and goes where the answer says. `call` calls a program, `after` is
 /// where a program comes back to, and `back` returns. stubs.s is their source.
@@ -150,9 +152,10 @@ pub struct Begin { pub rip: u64, pub cr3: u64, pub gdt: u64 }
 impl Firmware {
     /// `acpi` is where the tables are that describe the machine, in 64 KiB that are theirs.
     pub fn new(ram: Arc<Ram>, disks: Vec<Disk>, acpi: u64, more: &str, screen: Option<(Arc<Front>, usize)>) -> Io<(Firmware, Begin)> {
-        let base = ram.size().checked_sub(SIZE).filter(|b| *b >= 64 << 20).ok_or_else(|| Error::other("a whole image needs more memory"))?;
+        let base = ram.low().checked_sub(SIZE).filter(|b| *b >= 64 << 20).ok_or_else(|| Error::other("a whole image needs more memory"))?;
         let pages = |from: u64, to: u64, kind| Region { at: from, pages: (to - from) >> 12, kind };
-        let memory = vec![pages(0, 0x1000, RESERVED), pages(0x1000, 0xa_0000, FREE), pages(acpi, acpi + 0x1_0000, TABLES), pages(0x10_0000, base, FREE), pages(base, base + SIZE, RESERVED)];
+        let mut memory = vec![pages(0, 0x1000, RESERVED), pages(0x1000, 0xa_0000, FREE), pages(acpi, acpi + 0x1_0000, TABLES), pages(0x10_0000, base, FREE), pages(base, base + SIZE, RESERVED)];
+        memory.extend(ram.pieces().into_iter().skip(1).map(|(at, len)| pages(at, at + len, FREE)));
         let mut f = Firmware {
             ram, disks, base, next: base + OBJECTS, system: 0, memory, key: 1, handles: vec![], tables: vec![], blocks: HashMap::new(), volumes: vec![], by_address: HashMap::new(),
             files: HashMap::new(), file_functions: vec![], events: vec![], variables: BTreeMap::new(), running: vec![], entries: HashMap::new(), pools: HashMap::new(), over: None, choices: vec![].into_iter(), more: more.to_string(), screen, on_screen: false, told: vec![], mode: 0,
@@ -161,10 +164,11 @@ impl Firmware {
         f.ram.write_bytes(base + CODE, &STUBS);
         f.ram.write_bytes(base + CODE + 2, &((base + ARGUMENTS) as u32).to_le_bytes());
         for (k, d) in [0u64, 0, 0x00af_9b00_0000_ffff, 0x00cf_9300_0000_ffff].into_iter().enumerate() { f.ram.write(base + GDT + 8 * k as u64, d) }
-        f.ram.write(base, base + 0x1003);
-        for g in 0..4 {
-            f.ram.write(base + 0x1000 + 8 * g, base + 0x2003 + 0x1000 * g);
-            for k in 0..512 { f.ram.write(base + 0x2000 + 0x1000 * g + 8 * k, g << 30 | k << 21 | 0x83) }
+        let tables = base + TABLES_AT;
+        f.ram.write(tables, tables + 0x1003);
+        for g in 0..f.ram.size().div_ceil(1 << 30).max(4) {
+            f.ram.write(tables + 0x1000 + 8 * g, tables + 0x2003 + 0x1000 * g);
+            for k in 0..512 { f.ram.write(tables + 0x2000 + 0x1000 * g + 8 * k, g << 30 | k << 21 | 0x83) }
         }
         f.describe(acpi);
         let mut choices = vec![];
@@ -174,7 +178,7 @@ impl Firmware {
         // The first step: a stack, and the question what to start.
         let first = f.object(&[&[0xbc][..], &((base + STACK_END - 8) as u32).to_le_bytes(), &[0xb8], &START.to_le_bytes(), &[0xe9, 0, 0, 0, 0]].concat());
         f.ram.write_bytes(first + 11, &((base + CODE) as u32).wrapping_sub(first as u32 + 15).to_le_bytes());
-        Ok((f, Begin { rip: first, cr3: base, gdt: base + GDT }))
+        Ok((f, Begin { rip: first, cr3: base + TABLES_AT, gdt: base + GDT }))
     }
 
     // Memory of the guest, at any address.
@@ -292,11 +296,11 @@ impl Firmware {
         self.key += 1;
         Ok(())
     }
-    /// The highest free pages that end at or before `limit`.
+    /// The highest free pages that end at or before `limit`, and below 4 GiB, where every program can use them.
     fn pages(&mut self, pages: u64, kind: u32, limit: u64) -> std::result::Result<u64, u64> {
         let size = pages.checked_mul(4096).filter(|s| *s > 0 && *s <= self.ram.size()).ok_or(NO_MEMORY)?;
         let at = self.memory.iter().rev().filter(|r| r.kind == FREE).find_map(|r| {
-            let end = (r.at + (r.pages << 12)).min(limit & !0xfff);
+            let end = (r.at + (r.pages << 12)).min(limit & !0xfff).min(1 << 32);
             end.checked_sub(size).filter(|a| *a >= r.at)
         }).ok_or(NO_MEMORY)?;
         self.claim(at, pages, kind, |k| k == FREE)?;

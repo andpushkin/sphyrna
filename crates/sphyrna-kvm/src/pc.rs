@@ -47,8 +47,10 @@ impl Vm {
     /// Run until the guest switches off.
     pub fn run(self, m: Machine, start: Start) -> Result<End> {
         let ram = m.ram.clone();
-        let slot = [0, 0, ram.size(), ram.host(0, ram.size()).unwrap() as u64];
-        ioctl(self.vm.as_raw_fd(), SET_MEMORY, slot.as_ptr() as u64)?;
+        for (n, (at, len)) in ram.pieces().into_iter().enumerate() {
+            let slot = [n as u64, at, len, ram.host(at, len).unwrap() as u64];
+            ioctl(self.vm.as_raw_fd(), SET_MEMORY, slot.as_ptr() as u64)?;
+        }
         // The others wait until the guest wakes them.
         self.processors[0].start(&start)?;
 
