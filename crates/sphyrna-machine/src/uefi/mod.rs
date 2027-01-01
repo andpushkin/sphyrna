@@ -737,8 +737,15 @@ impl Firmware {
     fn is_linux(&self, image: u64) -> bool {
         match self.platform {
             Platform::Pc { .. } => &self.bytes(image + 0x202, 4) == b"HdrS",
-            Platform::Arm { .. } => &self.bytes(image + 56, 4) == b"ARM\x64" || &self.bytes(image + 4, 4) == b"zimg",
+            Platform::Arm { .. } => &self.bytes(image + 56, 4) == b"ARM\x64" || &self.bytes(image + 4, 4) == b"zimg" || self.wraps_linux(image),
         }
+    }
+    /// Whether an image is a program with a kernel inside, as Ubuntu's are, which hands its command line on to it.
+    fn wraps_linux(&self, image: u64) -> bool {
+        let pe = image.wrapping_add(self.word(image.wrapping_add(0x3c)) as u64);
+        if self.bytes(image, 2) != b"MZ" || self.bytes(pe, 4) != b"PE\0\0" { return false }
+        let first = pe.wrapping_add(24 + self.half(pe.wrapping_add(20)) as u64);
+        (0..self.half(pe.wrapping_add(6)) as u64).any(|k| self.bytes(first.wrapping_add(40 * k), 8) == b".linux\0\0")
     }
     /// Linux asks for its image when it starts: that is the time to add to its command line.
     /// `own`: the one who asks is this image for sure, and not a boot loader that has yet to set the command line.
@@ -1345,6 +1352,18 @@ mod tests {
         for (at, v) in [(48, 30), (56, OWN), (64, 0x40_0000)] { f.put64(i + at, v) }
         for _ in 0..2 { f.tell(i, false) }
         assert_eq!(String::from_utf16_lossy(&f.text(f.long(i + 56))), format!("root=/dev/vda1 {MORE}"));
+    }
+
+    /// Ubuntu's kernels for arm64 are inside of a program that chooses a device tree. A boot loader is no such program.
+    #[test]
+    fn wrapped_kernel() {
+        for (name, wrapped) in [(b".linux\0\0", true), (b".text\0\0\0", false)] {
+            let mut p = program_for(&ARM, b"");
+            p[0x148..0x150].copy_from_slice(name);
+            let (f, _) = Firmware::new(Arc::new(Ram::new(128 << 20).unwrap()), vec![disk(&p, &[])], Platform::Arm { tree: 0x1000, door: 0xe102_0000, first: 0x20_0000 }, MORE, None).unwrap();
+            f.put(0x40_0000, &p);
+            assert_eq!(f.is_linux(0x40_0000), wrapped);
+        }
     }
 
     #[test]
