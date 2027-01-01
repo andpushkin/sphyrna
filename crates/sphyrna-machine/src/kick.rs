@@ -1,7 +1,7 @@
 //! How other threads get the attention of the processor, and a clock that does so at a set time.
 use std::sync::atomic::{AtomicU64, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct Kick {
@@ -9,9 +9,28 @@ pub struct Kick {
     flag: OnceLock<&'static AtomicU64>,
     state: Mutex<State>,
     wake: Condvar,
+    /// Where calls come in quick succession, from other processors: what all of them may still watch in vain, and since when this one works.
+    watch: OnceLock<(Arc<Budget>, Mutex<Instant>)>,
 }
 #[derive(Default)]
 struct State { called: bool, asleep: bool }
+/// To wake a thread takes the host 50 µs and more, and a core that sleeps often becomes slow, above all on phones. So a wait begins with a look at the
+/// flag for this long, as KVM does it. Programs that wait for each other on several processors are up to nine times as fast with it, and need less
+/// of the processors in all.
+const WATCH: Duration = Duration::from_millis(1);
+/// For how long all processors of a machine may still watch in vain, in nanoseconds: three times as long as they have worked, as
+/// one may work while three wait for it. An idle machine stays idle that way.
+#[derive(Default)]
+pub struct Budget(AtomicU64);
+impl Budget {
+    fn add(&self, t: Duration) { if self.0.load(Relaxed) < 50_000_000 { self.0.fetch_add(t.as_nanos().min(50_000_000) as u64, Relaxed); } }
+    /// Whether there is enough for one more.
+    fn take(&self) -> bool {
+        let (one, mut left) = (WATCH.as_nanos() as u64, self.0.load(Relaxed));
+        while left >= one { match self.0.compare_exchange(left, left - one, Relaxed, Relaxed) { Ok(_) => return true, Err(now) => left = now } }
+        false
+    }
+}
 impl Kick {
     pub fn attach(&self, flag: &'static AtomicU64) { let _ = self.flag.set(flag); }
     pub fn now(&self) {
@@ -19,8 +38,24 @@ impl Kick {
         let asleep = { let mut s = self.state.lock().unwrap(); s.called = true; s.asleep };
         if asleep { self.wake.notify_one() }
     }
+    /// To be called before the first sleep. Only where a core is free for each thread that does this.
+    pub fn expect_others(&self, all: Arc<Budget>) { let _ = self.watch.set((all, Mutex::new(Instant::now()))); }
     /// Until somebody calls, or for so long.
     pub fn sleep(&self, most: Duration) {
+        let (Some((all, since)), Some(f)) = (self.watch.get(), self.flag.get()) else { return self.wait(most) };
+        let begin = Instant::now();
+        let mut since = since.lock().unwrap();
+        all.add(3 * (begin - *since));
+        let mut gone = Duration::ZERO;
+        if all.take() {
+            while f.load(Relaxed) == 0 && gone < WATCH.min(most) { for _ in 0..20 { std::hint::spin_loop() } gone = begin.elapsed() }
+            // Not in vain.
+            if f.load(Relaxed) != 0 { all.add(WATCH) }
+        }
+        self.wait(if f.load(Relaxed) != 0 { Duration::ZERO } else { most.saturating_sub(gone) });
+        *since = Instant::now()
+    }
+    fn wait(&self, most: Duration) {
         let mut g = self.state.lock().unwrap();
         g.asleep = true;
         *self.wake.wait_timeout_while(g, most, |s| !s.called).unwrap().0 = State::default();
@@ -72,7 +107,6 @@ impl Alarm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     #[test]
     fn a_call_is_not_lost() {
@@ -88,6 +122,23 @@ mod tests {
         let t = Instant::now();
         k.sleep(Duration::from_millis(20));
         assert!(t.elapsed() >= Duration::from_millis(20));
+    }
+
+    /// One that watches gets each call too, and sleeps when none comes.
+    #[test]
+    fn two_that_wait_for_each_other() {
+        static FLAGS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+        let (k, all) = ([Kick::default(), Kick::default()], Arc::new(Budget::default()));
+        for (k, f) in k.iter().zip(&FLAGS) { k.attach(f); k.expect_others(all.clone()) }
+        let t = Instant::now();
+        // One begins. If both did, two calls could come as one.
+        let play = |me: usize| for _ in 0..2000 {
+            if me == 0 { k[1].now() }
+            while FLAGS[me].swap(0, Acquire) == 0 { k[me].sleep(Duration::from_secs(60)) }
+            if me == 1 { k[0].now() }
+        };
+        std::thread::scope(|s| { s.spawn(|| play(0)); s.spawn(|| play(1)); });
+        assert!(t.elapsed() < Duration::from_secs(30));
     }
 
     #[test]

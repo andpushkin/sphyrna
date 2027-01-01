@@ -115,6 +115,10 @@ All processors read the same clock of the host, so their counters agree without 
 
 - **Few cores are equal.** On a phone some cores are three times as slow as others, and the host moves threads between them. A guest's scheduler does not know.
 - **A lock's owner is not running**, as the host gave its core to somebody else. `pause` in a long wait gives the core away.
+- **Waking a thread is slow.** A program that starts others one after another moves from processor to processor, and each time a thread of the host has to wake up. On a phone that was
+  ten times as slow as with one processor, mostly because the cores became slow between two calls. So a processor that has nothing to do watches for one millisecond before its thread sleeps, as
+  KVM does it too. All of them together may watch in vain for three times as long as the machine has worked, which keeps an idle machine idle: four processors need 2 % of one core.
+  400 processes of a shell, one after another, with four processors: 4.9 s before, 0.47 s now, and 0.29 s with one processor.
 - **Ordering costs**, so a program with one thread can be slower in a machine with two processors than in one with one. What it costs has to be measured.
 
 ## Tests

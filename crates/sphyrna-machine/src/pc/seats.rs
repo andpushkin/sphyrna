@@ -1,7 +1,7 @@
 //! The places of the processors: what others can reach of them, and what each of them sees of the machine.
 use super::apic::{Local, Message};
 use super::{Machine, LOCAL};
-use crate::kick::{Alarm, Kick};
+use crate::kick::{Alarm, Budget, Kick};
 use sphyrna_mem::{clock, Bus, Call, End, PcBus};
 use std::sync::atomic::{AtomicU8, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -18,7 +18,12 @@ pub struct Seats {
 impl Seats {
     pub fn new(processors: usize) -> Seats {
         let seat = |k| { let kick = Arc::new(Kick::default()); Seat { local: Mutex::new(Local::new(k)), alarm: Alarm::new(kick.clone(), clock::until), kick } };
-        Seats { all: (0..processors).map(seat).collect(), over: AtomicU8::new(0) }
+        let all: Vec<Seat> = (0..processors).map(seat).collect();
+        if processors > 1 && std::thread::available_parallelism().is_ok_and(|n| n.get() >= processors) {
+            let budget = Arc::new(Budget::default());
+            for s in &all { s.kick.expect_others(budget.clone()) }
+        }
+        Seats { all, over: AtomicU8::new(0) }
     }
     /// That of the first processor, which looks after the devices.
     pub fn kick(&self) -> Arc<Kick> { self.all[0].kick.clone() }
