@@ -56,7 +56,8 @@ def run(command, cpu):
             # It was done four times before it was written, four million pieces each.
             if not found and "boot" in command: found["boot"] = (time.monotonic() - begin) * 1e9 - 16e6 * float(m[2])
             found[m[1]] = float(m[2])
-        elif m := re.fullmatch(r"([\w-]+) [0-9a-f]+ ([\d.]+)\s*", l): found[m[1]] = 1e9 / float(m[2])
+        # Without a result in its time it says that the speed is 0.
+        elif (m := re.fullmatch(r"([\w-]+) [0-9a-f]+ ([\d.]+)\s*", l)) and float(m[2]): found[m[1]] = 1e9 / float(m[2])
     p.wait()
     return found
 
