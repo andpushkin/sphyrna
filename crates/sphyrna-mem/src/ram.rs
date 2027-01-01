@@ -81,7 +81,8 @@ impl Ram {
         // SAFETY: aligned and in RAM.
         if let Some(p) = p { unsafe { (*(p as *const AtomicU64)).fetch_or(bits, Relaxed); } }
     }
-    pub fn write_bytes(&self, at: u64, b: &[u8]) { for (k, b) in b.iter().enumerate() { self.write(at + k as u64, *b) } }
+    /// What would come after the last address of all goes nowhere.
+    pub fn write_bytes(&self, at: u64, b: &[u8]) { for (a, b) in (at..=u64::MAX).zip(b) { self.write(a, *b) } }
 
     /// Copy forwards, as `rep movs` does with elements of `unit` bytes. False if that is not the same as a plain copy.
     pub fn copy(&self, from: u64, to: u64, len: u64, unit: u64) -> bool {
