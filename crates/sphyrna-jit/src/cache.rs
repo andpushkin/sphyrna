@@ -1,5 +1,6 @@
 use crate::block::{self, Block, N_GPR};
 use crate::*;
+use crate::zero::Zeros;
 use sphyrna_a64::Asm;
 use sphyrna_x86::iced_x86::{Decoder, DecoderOptions};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -27,6 +28,9 @@ unsafe impl Send for Memory {}
 pub struct Cache {
     pub code: Memory,
     live: HashMap<u64, usize>,
+    /// Translations for those who know something about XMM registers.
+    special: HashMap<u64, Vec<(Zeros, usize)>>,
+    knows: HashMap<usize, Zeros>,
     /// For `Source::stack`.
     pub stack: u32,
     by_place: BTreeMap<usize, Block>,
@@ -151,6 +155,8 @@ impl Memory {
             if w >> 26 == 5 && to(at, w) == self.stubs.exit { return self.patch(at, 0x1400_0000 | (self.stubs.look as i64 - at as i64) as u32 & 0x03ff_ffff) }
         }
     }
+    /// The position of an address in the code, or something that is none.
+    pub fn place(&self, a: u64) -> usize { (a.wrapping_sub(self.rx) / 4) as usize }
     pub fn link(&mut self, site: u64, cond: u64, host: u64) {
         self.links += 1;
         let at = ((site - self.rx) / 4) as usize;
@@ -164,6 +170,16 @@ impl Memory {
             }
         }
     }
+}
+
+/// For a jump where `zero` is known: what the translation to use relies on, and that, if there is one already.
+/// Not every combination is worth one of its own.
+pub fn choose(zero: Zeros, there: Option<&Vec<(Zeros, usize)>>) -> (Zeros, Option<usize>) {
+    if zero == 0 { return (0, None) }
+    let Some(v) = there else { return (zero, None) };
+    if let Some(x) = v.iter().find(|x| x.0 == zero) { return (zero, Some(x.1)) }
+    if v.len() < 4 { return (zero, None) }
+    v.iter().filter(|x| x.0 & !zero == 0).max_by_key(|x| x.0.count_ones()).map_or((0, None), |x| (x.0, Some(x.1)))
 }
 
 impl block::Source for Cache {
@@ -189,7 +205,7 @@ impl Cache {
         let mut a = Asm::default();
         runtime(&mut a, &mut code);
         code.write(&a.code);
-        Cache { code, live: HashMap::new(), stack: 0, by_place: BTreeMap::new(), pages: BTreeMap::new(), readable: HashSet::new(), writable: Vec::new(),
+        Cache { code, live: HashMap::new(), special: HashMap::new(), knows: HashMap::new(), stack: 0, by_place: BTreeMap::new(), pages: BTreeMap::new(), readable: HashSet::new(), writable: Vec::new(),
             guarded: HashSet::new(), patches: HashMap::new() }
     }
     /// Interpret one instruction in a way that a fault can leave.
@@ -251,18 +267,23 @@ impl Cache {
         CHANGES.fetch_add(1, Relaxed);
     }
 
-    pub fn find(&mut self, pc: u64, ordered: bool) -> u64 {
-        if let Some(at) = self.live.get(&pc) { return self.code.addr(*at) }
-        let (code, mut b) = { let at = self.code.used; block::translate(self, at, pc, ordered) };
+    /// The translation for `pc`, and if it is only for those who come from the jump at `site`.
+    pub fn find(&mut self, pc: u64, ordered: bool, site: u64) -> (u64, bool) {
+        let zero = self.knows.get(&self.code.place(site)).copied().unwrap_or(0);
+        let (zero, at) = choose(zero, self.special.get(&pc));
+        if let Some(at) = at.or_else(|| self.live.get(&pc).copied().filter(|_| zero == 0)) { return (self.code.addr(at), zero != 0) }
+        let (code, mut b) = { let at = self.code.used; block::translate(self, at, pc, ordered, zero) };
         let at = self.code.write(&code);
         b.len = code.len();
-        self.live.insert(pc, at);
+        if zero == 0 { self.live.insert(pc, at); } else { self.special.entry(pc).or_default().push((zero, at)) }
         for p in &b.pages { self.pages.entry(*p).or_default().push(at) }
-        for (site, cond, to) in std::mem::take(&mut b.exits) {
+        for (site, cond, to, zero) in std::mem::take(&mut b.exits) {
+            // Whoever is not linked here comes to `find` the first time.
+            if zero != 0 { self.knows.insert(at + site, zero); continue }
             if let Some(t) = self.live.get(&to) { self.code.link(self.code.addr(at + site), cond.map_or(0, |c| self.code.addr(at + c)), self.code.addr(*t)) }
         }
         self.by_place.insert(at, b);
-        self.code.addr(at)
+        (self.code.addr(at), zero != 0)
     }
 
     pub fn invalidate(&mut self, from: u64, len: u64) {
@@ -272,8 +293,9 @@ impl Cache {
         for p in hit {
             for at in self.pages.remove(&p).unwrap() {
                 let b = &self.by_place[&at];
-                if self.live.get(&b.pc) == Some(&at) {
-                    self.live.remove(&b.pc);
+                let special = self.special.get_mut(&b.pc).and_then(|v| Some(v.swap_remove(v.iter().position(|x| x.1 == at)?)));
+                if special.is_some() || self.live.get(&b.pc) == Some(&at) {
+                    if special.is_none() { self.live.remove(&b.pc); }
                     for n in &b.begins { self.code.patch(at + n, 0x1400_0000 | (b.again - n) as u32 & 0x03ff_ffff) }
                 }
             }

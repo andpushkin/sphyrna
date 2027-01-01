@@ -818,7 +818,7 @@ fn fcmov(m: Mnemonic) -> ConditionCode {
 }
 
 /// The place behind the beginning of a loop, and what was known there.
-pub struct Head { pub at: usize, stack: Stack, held: Vec<(u8, R)> }
+pub struct Head { pub at: usize, stack: Stack, held: Vec<(u8, R)>, zero: crate::zero::Zeros }
 #[derive(Clone, Copy, Debug)]
 pub struct Move { to: R, from: Option<R>, place: u8 }
 
@@ -903,13 +903,13 @@ impl Tr {
         self.stack_begin(pc);
         let need = self.stack.unwrap().full;
         for p in 0..8 { if need >> p & 1 != 0 { self.double(p); } }
-        self.head = Some(Head { at: self.a.here(), stack: self.stack.unwrap(), held: self.cached.iter().map(|c| (c.0, c.1)).collect() });
+        self.head = Some(Head { at: self.a.here(), stack: self.stack.unwrap(), held: self.cached.iter().map(|c| (c.0, c.1)).collect(), zero: self.zero });
     }
     /// On the way back to the beginning of the block: how the numbers get where they were the first time.
     /// Everything must be stored already.
     pub fn stack_back(&self) -> Option<Vec<Move>> {
         let (h, s) = (self.head.as_ref()?, self.stack?);
-        if s.pos != h.stack.pos || h.stack.full & !s.full != 0 || h.stack.empty & !s.empty != 0 { return None }
+        if s.pos != h.stack.pos || h.stack.full & !s.full != 0 || h.stack.empty & !s.empty != 0 || h.zero & !self.zero != 0 { return None }
         let mut left: Vec<Move> = h.held.iter().map(|(p, to)| Move { to: *to, from: self.cached.iter().find(|c| c.0 == *p).map(|c| c.1), place: *p }).collect();
         left.retain(|m| m.from != Some(m.to));
         let mut v = vec![];

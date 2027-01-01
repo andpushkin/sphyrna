@@ -13,6 +13,7 @@ pub mod full;
 mod int;
 mod sse;
 mod x87;
+mod zero;
 
 pub use cache::decode;
 use cache::Cache;
@@ -150,11 +151,11 @@ impl Thread {
                 let mut k = cache().lock().unwrap();
                 if !k.can_read(c.rip) { return Exit::Fault(libc::SIGSEGV, 1, c.rip) }
                 k.stack = c.fpu.stack();
-                let host = k.find(c.rip, c.ordered != 0);
+                let (host, special) = k.find(c.rip, c.ordered != 0, c.jit[WHY]);
                 if c.jit[WHY] > 1 { k.code.link(c.jit[WHY], c.jit[COND], host) }
+                if !special { self.lookup[c.rip as usize & ((1 << LOOKUP_BITS) - 1)] = [c.rip, host] }
                 host
             };
-            self.lookup[c.rip as usize & ((1 << LOOKUP_BITS) - 1)] = [c.rip, host];
             enter(c, host);
         }
     }

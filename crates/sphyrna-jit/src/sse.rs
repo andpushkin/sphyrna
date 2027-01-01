@@ -333,6 +333,13 @@ impl Tr {
 
     /// Lane 0 of `d` from v0, the rest from `a`.
     fn low(&mut self, z: u32, d: R, a: R) {
+        if self.zero & crate::zero::above(z, a - 16) != 0 {
+            // The host's instructions for one number put zeros above it, as they are there already.
+            let w = self.a.code.last_mut().unwrap();
+            if *w & 0x7f20_001f == 0x1e20_0000 || *w & 0xff00_001f == 0x1f00_0000 { *w |= d as u32 }
+            else if z == 2 { self.a.fmov_ss(d, 0) } else { self.a.fmov_dd(d, 0) }
+            return
+        }
         if d != a { self.a.vmov(d, a) }
         self.a.ins(z, d, 0, 0, 0)
     }

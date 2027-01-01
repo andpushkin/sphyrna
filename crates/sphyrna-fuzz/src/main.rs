@@ -16,6 +16,9 @@
 //!
 //! `--mmx` takes instructions with MMX registers, and those only.
 //!
+//! `--scalar` is about what is above single numbers in XMM registers: many of those instructions with few registers, and
+//! jumps over some of them. Takes `--any-nan`.
+//!
 //! The first engine is the reference. Flags that x86 leaves undefined are ignored.
 use iced_x86::*;
 use std::collections::BTreeMap;
@@ -329,6 +332,45 @@ fn x87_case(r: &mut Rng, len: usize, doubles: bool) -> Case {
     Case { code, undefined: RflagsBits::OF | RflagsBits::SF | RflagsBits::AF }
 }
 
+const SCALAR: &str = "addss subss mulss divss minss maxss sqrtss roundss cmpss cvtsd2ss cvtsi2ss addsd subsd mulsd divsd minsd maxsd sqrtsd \
+    roundsd cmpsd cvtss2sd cvtsi2sd movss movsd movd movq movaps movapd movups movdqa movdqu movddup unpcklps shufps movhps movlhps movlps ucomisd comiss";
+fn scalar_case(r: &mut Rng, all: &BTreeMap<Mnemonic, Vec<Code>>, len: usize) -> Case {
+    let kinds: Vec<_> = all.iter().filter(|(m, _)| {
+        let n = format!("{m:?}").to_lowercase();
+        SCALAR.split_whitespace().any(|s| n == s || n.strip_prefix('v') == Some(s))
+    }).map(|x| (format!("{:?}", x.0).to_lowercase(), x.1)).collect();
+    // All numbers of a case have the same size, and none is stored, as the sign of a NaN would become part of another one.
+    let other = r.pick(&["ss", "sd"]);
+    let mut code = vec![];
+    while code.len() < len {
+        // The jump gets its target later, this is how many instructions are left out.
+        if r.below(5) == 0 && len - code.len() > 4 {
+            let jump = r.pick(&if narrow() { [Code::Jne_rel8_32, Code::Jb_rel8_32, Code::Js_rel8_32] } else { [Code::Jne_rel8_64, Code::Jb_rel8_64, Code::Js_rel8_64] });
+            code.push(Instruction::with_branch(jump, r.below(4) as u64).unwrap());
+        }
+        if r.below(6) == 0 {
+            let x = Register::XMM0 + r.below(4) as u32;
+            code.push(Instruction::with2(r.pick(&[Code::Xorps_xmm_xmmm128, Code::Pxor_xmm_xmmm128]), x, x).unwrap());
+            continue
+        }
+        let (name, v) = &kinds[r.below(kinds.len())];
+        let c = r.pick(v);
+        let Some(mut i) = random(r, c) else { continue };
+        if name.ends_with(other) && !name.contains("mov") || i.op0_kind() != OpKind::Register || !i.op0_register().is_xmm() { continue }
+        if name.contains("cvts") && !name.contains("si2") && i.op_kind(i.op_count() - 1) != OpKind::Memory { continue }
+        for k in 0..i.op_count() {
+            if i.op_kind(k) != OpKind::Register { continue }
+            let x = i.op_register(k);
+            if x.is_ymm() || x.is_mm() { break }
+            if x.is_xmm() { i.set_op_register(k, Register::XMM0 + r.below(4) as u32) }
+        }
+        if (0..i.op_count()).any(|k| i.op_kind(k) == OpKind::Register && (i.op_register(k).is_ymm() || i.op_register(k).is_mm())) { continue }
+        if i.memory_index() != Register::None || i.is_string_instruction() { continue }
+        code.push(i)
+    }
+    Case { code, undefined: 0 }
+}
+
 fn bits() -> u32 { if narrow() { 32 } else { 64 } }
 /// Of what is tested.
 fn inner_bits() -> u32 { if tiny() { 16 } else { bits() } }
@@ -505,7 +547,14 @@ fn build(cases: &[Case], r: &mut Rng, high: bool) -> (Vec<u8>, Vec<u8>) {
         }
     }
     let mut inside = inside.into_iter();
-    for i in &list {
+    for (k, i) in list.iter().enumerate() {
+        if i.is_jcc_short() {
+            let (mut i, mut to) = (*i, ip + 2);
+            for over in &list[k + 1..][..i.near_branch64() as usize] { to += if over.is_jcc_short() { 2 } else { Encoder::new(bits()).encode(over, to).unwrap() as u64 } }
+            if narrow() { i.set_near_branch32(to as u32) } else { i.set_near_branch64(to) }
+            ip = put(&mut code, bits(), &i, ip);
+            continue
+        }
         if i.code() != Code::Jmp_ptr1632 { ip = put(&mut code, bits(), i, ip); continue }
         let body = inside.next().unwrap();
         if blob.len() % TINY_SIZE + body.len() * 15 + 8 > TINY_SIZE { blob.resize(blob.len().next_multiple_of(TINY_SIZE), 0) }
@@ -548,7 +597,7 @@ fn build(cases: &[Case], r: &mut Rng, high: bool) -> (Vec<u8>, Vec<u8>) {
 }
 
 fn main() {
-    let mut doubles = false;
+    let (mut doubles, mut scalar) = (false, false);
     let (mut list, mut any_nan, mut x87, mut small, mut smaller) = (false, false, false, false, false);
     let (mut level, mut new, mut only_mmx) = (3, false, false);
     let (mut seed, mut count, mut len, mut only, mut engines, mut keep) = (1, 2000, 1, None, vec![], None);
@@ -562,6 +611,7 @@ fn main() {
             "--x87" => x87 = true,
             "--doubles" => (x87, doubles) = (true, true),
             "--mmx" => only_mmx = true,
+            "--scalar" => scalar = true,
             "--list" => list = true,
             "--narrow" => small = true,
             "--tiny" => (small, smaller) = (true, true),
@@ -582,7 +632,7 @@ fn main() {
     let mut r = Rng(0);
     all.retain(|_, v| { v.retain(|c| !c.op_code().is_jcc_like() && (0..50).any(|_| random(&mut r, *c).is_some())); !v.is_empty() });
     // One NaN of the other sign would show up in everything that follows.
-    if any_nan && len > 1 {
+    if any_nan && len > 1 && !scalar {
         all.retain(|m, _| {
             let n = format!("{m:?}").to_lowercase();
             let n = n.strip_prefix('v').unwrap_or(&n);
@@ -591,7 +641,7 @@ fn main() {
     }
     if list { for m in all.keys() { println!("{}", format!("{m:?}").to_lowercase()) } return }
     let mut r = Rng(seed);
-    let cases: Vec<_> = (0..count).map(|_| if x87 { x87_case(&mut r, len, doubles) } else { case(&mut r, &all, &only, len) }).collect();
+    let cases: Vec<_> = (0..count).map(|_| if x87 { x87_case(&mut r, len, doubles) } else if scalar { scalar_case(&mut r, &all, len) } else { case(&mut r, &all, &only, len) }).collect();
     let (elf, input) = build(&cases, &mut r, level > 2);
     let path = keep.clone().map(Into::into).unwrap_or(std::env::temp_dir().join(format!("sphyrna-fuzz-{}", std::process::id())));
     std::fs::write(&path, elf).unwrap();

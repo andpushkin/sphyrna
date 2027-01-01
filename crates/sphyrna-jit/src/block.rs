@@ -1,6 +1,7 @@
 //! From guest code to a block: what belongs to it, which flags are read later,
 //! and its ways out.
 use crate::cache::Special;
+use crate::zero::{self, Zeros};
 use crate::x87::{self, Head, Late, Move, Stack};
 use crate::LOOKUP_BITS;
 use sphyrna_x86::sys::{Tables, LUT_BITS, TLB_BITS};
@@ -61,8 +62,8 @@ pub struct Block {
     /// The places where the block begins: the first one, and maybe one for a loop.
     pub begins: Vec<usize>,
     pub pages: Vec<u64>,
-    /// Jumps out of the block: position, position of a condition before it, guest address.
-    pub exits: Vec<(usize, Option<usize>, u64)>,
+    /// Jumps out of the block: position, position of a condition before it, guest address, and what is useful to know there.
+    pub exits: Vec<(usize, Option<usize>, u64, Zeros)>,
     /// Which guest instruction the host code from a position on belongs to.
     pub places: Vec<(u32, u64)>,
     /// Atomic instructions, and where to go on if their address is not aligned.
@@ -202,7 +203,8 @@ pub struct Tr {
     /// The beginning of the block.
     start: u64,
     pub lates: Vec<(u32, Option<Late>)>,
-    exits: Vec<(Fix, Option<Fix>, u64, Dirt)>,
+    exits: Vec<(Fix, Option<Fix>, u64, Dirt, Zeros)>,
+    pub zero: Zeros,
     bails: Vec<(Fix, u64, u64, Dirt)>,
     atomics: Vec<(u32, u64, Dirt)>,
     pub stubs: crate::cache::Stubs,
@@ -360,7 +362,8 @@ fn turn(a: &mut Asm) {
 /// The guest instruction that the code at `at` belongs to.
 fn pc_of(places: &[(u32, u64)], at: usize) -> u64 { places[places.partition_point(|(o, _)| *o as usize <= at) - 1].1 }
 
-pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Vec<u32>, Block) {
+/// `zero`: what is known whenever this translation is used.
+pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool, zero: Zeros) -> (Vec<u32>, Block) {
     // What is special here: a native function, and is it one that gives an ordinary number or nothing?
     let native = match k.special(pc) {
         Special::No => None,
@@ -377,7 +380,7 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
     let (list, end) = if alone { (vec![], End::Other) } else { collect(k, pc) };
     let mut t = Tr { a: Asm::default(), base, ordered, live_in: 0, live_out: 0, flags: Flags::Saved, saved: true, high: High::default(), dirt: vec![],
         stack: None, plan: (0, 0), pos: k.stack() as u8, found: k.stack(), now_first: Some(()), cached: vec![], inexact: x87::INEXACT.load(std::sync::atomic::Ordering::Relaxed), head: None, loops: vec![], start: pc, lates: vec![],
-        exits: vec![], bails: vec![], atomics: vec![], stubs: k.stubs(), decoded: vec![], interpreted: vec![],
+        exits: vec![], zero: if alone { 0 } else { zero }, bails: vec![], atomics: vec![], stubs: k.stubs(), decoded: vec![], interpreted: vec![],
         machine: k.machine().is_some(), narrow: list.first().is_some_and(|x| sphyrna_x86::narrow(&x.i)), relative: k.machine() == Some(true), page: pc & !4095, now: pc, misses: vec![] };
     let mut places = Vec::with_capacity(list.len());
     let mut pages: Vec<u64> = Vec::new();
@@ -419,7 +422,7 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
     // Rarely used code comes after the block.
     t.high = High::default();
     let mut exits = Vec::new();
-    for (site, cond, to, dirt) in std::mem::take(&mut t.exits) {
+    for (site, cond, to, dirt, zero) in std::mem::take(&mut t.exits) {
         // A condition leads to a jump, which leads to the dispatcher until it is linked.
         let back = cond.is_some() && to <= pc_of(&places, site.0);
         let dirty = !dirt.is_empty() && cond.is_some();
@@ -438,7 +441,7 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
         if let Some(c) = cond { let f = t.a.adr(2); t.a.fix_to(f, c.0) } else { t.a.imm(2, 0) }
         t.guest(0, to);
         t.b_abs(t.stubs.exit);
-        exits.push((site.0, cond.map(|c| c.0), to));
+        exits.push((site.0, cond.map(|c| c.0), to, if k.machine() == Some(false) { 0 } else { zero::useful(k, to, zero) }));
     }
     for (f, moves, dirt) in std::mem::take(&mut t.loops) {
         t.a.fix(f);
@@ -531,7 +534,7 @@ impl Tr {
     }
     fn go(&mut self, to: u64) {
         if self.leaves_page(to) { self.guest(0, to); return self.look(false) }
-        let f = self.a.b(); self.exits.push((f, None, to, vec![]))
+        let f = self.a.b(); self.exits.push((f, None, to, vec![], self.zero))
     }
 
     // Flags.
@@ -761,6 +764,7 @@ impl Tr {
 
     pub fn interpret(&mut self, i: &Instruction) {
         self.interpreted.push(mnemonic_name(i));
+        self.zero = 0;
         self.high_wash(0xffff);
         self.save_flags(self.live_in);
         self.stack_store();
@@ -788,7 +792,7 @@ impl Tr {
             let f = self.a.b_cond(c);
             let d = self.high.dirt();
             if let Some(m) = self.stack_back().filter(|_| i.near_branch_target() == self.start) { self.loops.push((f, m, d)); return }
-            self.exits.push((f, Some(f), i.near_branch_target(), d));
+            self.exits.push((f, Some(f), i.near_branch_target(), d, self.zero));
             return;
         }
         match i.mnemonic() {
@@ -833,9 +837,10 @@ impl Tr {
                         else if direct {
                             self.a.w(0x9400_0000);
                             let f = Fix(self.a.here() - 1);
-                            self.exits.push((f, None, i.near_branch_target(), vec![]));
+                            self.exits.push((f, None, i.near_branch_target(), vec![], self.zero));
                         } else { self.look(true) }
                         self.a.fix(after);
+                        self.zero = 0;
                         // The return has set `HERE` to the page of its target, which is in x0.
                         if self.leaves_page(i.next_ip()) { self.look(false) } else { self.go(i.next_ip()) }
                     }
@@ -861,7 +866,7 @@ impl Tr {
                 let here = self.a.here();
                 if self.integer(i) { return }
                 assert_eq!(here, self.a.here(), "half a translation of {i}");
-                if !self.vector(i) { self.interpret(i) }
+                if self.vector(i) { self.zero = zero::after(i, self.zero) } else { self.interpret(i) }
             }
         }
     }

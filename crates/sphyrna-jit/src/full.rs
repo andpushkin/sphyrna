@@ -1,6 +1,7 @@
 //! Runs the processor of a whole machine: interrupts, exceptions, and the code in between.
 use crate::block::{self, gpr, lookup_in, Block, Flags, Source, AF, CPU, HERE, LUT, NZCV, N_GPR, PF, RETURNS};
-use crate::cache::{Memory, Stubs, SIZE};
+use crate::zero::Zeros;
+use crate::cache::{choose, Memory, Stubs, SIZE};
 use crate::{COND, LOOKUP, RETURN, SHADOW, SHADOW_TOP, STEP, WHY};
 use sphyrna_a64::{Asm, SP};
 use sphyrna_mem::End;
@@ -35,6 +36,9 @@ struct Cache {
     /// By physical address, and the page after it if the first instruction goes on there.
     shared: HashMap<(u64, u64), usize>,
     kernel: HashMap<u64, usize>,
+    /// As in the cache for one process.
+    special: HashMap<u64, Vec<(Zeros, usize)>>,
+    knows: HashMap<usize, Zeros>,
     /// Where pages of kernel code are in physical memory.
     kernel_pages: HashMap<u64, (u64, Vec<usize>)>,
     pages: HashMap<u64, Vec<usize>>,
@@ -44,7 +48,7 @@ struct Cache {
     emptied: u64,
 }
 #[derive(Clone, Copy)]
-enum Key { Shared(u64, u64), Kernel(u64) }
+enum Key { Shared(u64, u64), Kernel(u64), Special(u64) }
 
 /// Reads code for one block through the guest's page tables.
 struct Reader<'a> { c: &'a mut Cpu, relative: bool, start: u64, first: Option<Instruction>, pages: Vec<(u64, u64)>, stubs: Stubs }
@@ -88,24 +92,28 @@ impl Cache {
         let mut a = Asm::default();
         runtime(&mut a, &mut code.stubs);
         code.write(&a.code);
-        Cache { start: code.used, code, shared: HashMap::new(), kernel: HashMap::new(), kernel_pages: HashMap::new(), pages: HashMap::new(),
+        Cache { start: code.used, code, shared: HashMap::new(), kernel: HashMap::new(), special: HashMap::new(), knows: HashMap::new(), kernel_pages: HashMap::new(), pages: HashMap::new(),
             by_place: BTreeMap::new(), dropped: 0, emptied: 0 }
     }
 
-    /// The translation for `rip`, and whether jumps to that address can go there directly from now on.
-    fn find(&mut self, c: &mut Cpu, d: &mut Decoded) -> Result<(u64, bool), Fault> {
+    /// The translation for `rip`, whether jumps to that address can go there directly from now on, and if only the last one can.
+    fn find(&mut self, c: &mut Cpu, d: &mut Decoded) -> Result<(u64, bool, bool), Fault> {
         let rip = c.rip;
         let user = c.machine().cpl == 3;
         let mark = if c.bits != 64 { NARROW } else { 0 };
-        if !user { if let Some(at) = self.kernel.get(&(rip | mark)) { return Ok((self.code.addr(*at), true)) } }
+        if !user { if let Some(at) = self.kernel.get(&(rip | mark)) { return Ok((self.code.addr(*at), true, false)) } }
         let real = d.place(c)?;
         let place = real | mark;
-        if user { if let Some(at) = self.shared.get(&(place, 0)) { return Ok((self.code.addr(*at), true)) } }
+        let zero = if user { self.knows.get(&self.code.place(c.jit[WHY])).copied().unwrap_or(0) } else { 0 };
+        let (mut zero, at) = choose(zero, self.special.get(&place));
+        if let Some(at) = at { return Ok((self.code.addr(at), true, true)) }
+        if user && zero == 0 { if let Some(at) = self.shared.get(&(place, 0)) { return Ok((self.code.addr(*at), true, false)) } }
         let i = decode(c, real)?;
         let last = rip + i.len() as u64 - 1;
-        let key = if !user { Key::Kernel(rip | mark) } else if last >> 12 == rip >> 12 { Key::Shared(place, 0) } else {
+        let key = if !user { Key::Kernel(rip | mark) } else if last >> 12 == rip >> 12 { if zero == 0 { Key::Shared(place, 0) } else { Key::Special(place) } } else {
+            zero = 0;
             let next = c.machine().fetch(last)? & !4095;
-            if let Some(at) = self.shared.get(&(place, next)) { return Ok((self.code.addr(*at), false)) }
+            if let Some(at) = self.shared.get(&(place, next)) { return Ok((self.code.addr(*at), false, false)) }
             Key::Shared(place, next)
         };
         // Room for the longest block there can be.
@@ -114,7 +122,7 @@ impl Cache {
         let mut r = Reader { c, relative: user, start: rip, first: Some(i), pages: vec![], stubs: self.code.stubs };
         r.place(rip);
         r.place(last);
-        let (code, mut b) = block::translate(&mut r, self.code.used, rip, false);
+        let (code, mut b) = block::translate(&mut r, self.code.used, rip, false, zero);
         let pages = r.pages;
         let at = self.code.write(&code);
         b.len = code.len();
@@ -122,19 +130,25 @@ impl Cache {
             self.pages.entry(p).or_default().push(at);
             if !user { self.kernel_pages.entry(v).or_insert((p, vec![])).1.push(at) }
         }
-        match key { Key::Shared(p, n) => self.shared.insert((p, n), at), Key::Kernel(a) => self.kernel.insert(a, at) };
-        for (site, cond, to) in std::mem::take(&mut b.exits) {
+        match key {
+            Key::Shared(p, n) => { self.shared.insert((p, n), at); }
+            Key::Kernel(a) => { self.kernel.insert(a, at); }
+            Key::Special(p) => self.special.entry(p).or_default().push((zero, at)),
+        }
+        for (site, cond, to, zero) in std::mem::take(&mut b.exits) {
+            if zero != 0 { self.knows.insert(at + site, zero); continue }
             let known = if user { self.shared.get(&(place & !4095 | to & 4095, 0)) } else { self.kernel.get(&(to | mark)) };
             if let Some(t) = known { let t = self.code.addr(*t); self.code.link(self.code.addr(at + site), cond.map_or(0, |c| self.code.addr(at + c)), t) }
         }
         self.by_place.insert(at, (b, key));
-        Ok((self.code.addr(at), !matches!(key, Key::Shared(_, 1..))))
+        Ok((self.code.addr(at), !matches!(key, Key::Shared(_, 1..)), matches!(key, Key::Special(_))))
     }
 
     fn drop_block(&mut self, at: usize) {
         let Some((b, key)) = self.by_place.get(&at) else { return };
         let live = match key {
             Key::Shared(p, n) => self.shared.get(&(*p, *n)) == Some(&at) && self.shared.remove(&(*p, *n)).is_some(),
+            Key::Special(p) => self.special.get_mut(p).and_then(|v| Some(v.swap_remove(v.iter().position(|x| x.1 == at)?))).is_some(),
             Key::Kernel(a) => self.kernel.get(a) == Some(&at) && self.kernel.remove(a).is_some(),
         };
         if live { self.dropped += 1; for n in &b.begins { self.code.patch(at + n, 0x1400_0000 | (b.again - n) as u32 & 0x03ff_ffff) } }
@@ -155,6 +169,8 @@ impl Cache {
         self.code.used = self.start;
         for p in self.pages.keys() { c.machine().ram.watch(*p, false) }
         self.shared.clear();
+        self.special.clear();
+        self.knows.clear();
         self.kernel.clear();
         self.kernel_pages.clear();
         self.pages.clear();
@@ -396,10 +412,10 @@ pub fn run(c: &mut Cpu, pending: &AtomicU64, interpret: bool) -> End {
             r = d.place(c).and_then(|p| d.at(c, p)).and_then(|i| sys::step(c, &i));
         } else {
             match k.find(c, &mut d) {
-                Ok((host, fixed)) => {
+                Ok((host, fixed, special)) => {
                     let space = c.machine().space();
                     let rip = c.rip;
-                    c.machine().tables.lut[sphyrna_x86::sys::lut_slot(rip)] = [rip ^ space << 52, host];
+                    if !special { c.machine().tables.lut[sphyrna_x86::sys::lut_slot(rip)] = [rip ^ space << 52, host] }
                     if c.jit[WHY] > 4096 { if fixed { k.code.link(c.jit[WHY], c.jit[COND], host) } else { k.code.look(c.jit[WHY]) } }
                     c.jit[PLACE] = c.rip & !4095 | space;
                     c.jit[WHY] = 0;
