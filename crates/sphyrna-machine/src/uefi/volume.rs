@@ -18,8 +18,37 @@ fn bad(s: &str) -> Error { Error::other(s.to_string()) }
 /// C12A7328-F81F-11D2-BA4B-00A0C93EC93B
 const SYSTEM: [u8; 16] = [0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b];
 
-/// The EFI system partitions of a disk with this many sectors.
+/// Where a disk with this many sectors can have a boot loader: in its EFI system partitions. Some CDs do not call theirs so, then it is
+/// any partition, as for other firmware. Without partitions it is what a CD's own catalog says.
 pub fn parts(f: &File, sectors: u64) -> Vec<Part> {
+    let all = partitions(f, sectors);
+    let system: Vec<Part> = all.iter().filter(|p| p.1).map(|p| p.0.clone()).collect();
+    if !system.is_empty() { system } else if !all.is_empty() { all.into_iter().map(|p| p.0).collect() } else { catalog(f, sectors) }
+}
+
+/// The boot images for UEFI of a CD (El Torito).
+fn catalog(f: &File, sectors: u64) -> Vec<Part> {
+    const BLOCK: u64 = 2048;
+    let mut b = [0u8; BLOCK as usize];
+    let found = (16..32).any(|k| f.read_exact_at(&mut b, k * BLOCK).is_ok() && b[0] == 0 && &b[1..6] == b"CD001" && b[7..].starts_with(b"EL TORITO SPECIFICATION"));
+    let at = word(&b, 71) * BLOCK;
+    if !found || f.read_exact_at(&mut b, at).is_err() { return vec![] }
+    // The first entry says for whom the second one is. After that, sections have a head that says the same about their entries.
+    let (mut kind, mut parts) = (b[1], vec![]);
+    for e in b.chunks(32).skip(1) {
+        if matches!(e[0], 0x90 | 0x91) { kind = e[1]; continue }
+        if e[0] != 0x88 || kind != 0xef { continue }
+        let start = word(e, 8) * (BLOCK / SECTOR);
+        // Old programs write 0 or 1 if it is too large for the field.
+        let Some(rest) = sectors.checked_sub(start).filter(|r| start > 0 && *r > 0) else { continue };
+        let n = match half(e, 6) { 0 | 1 => rest, n => n.min(rest) };
+        parts.push(Part { number: parts.len() as u32 + 1, start, sectors: n, id: [0; 16], gpt: false })
+    }
+    parts
+}
+
+/// All partitions, and whether they are EFI system partitions.
+fn partitions(f: &File, sectors: u64) -> Vec<(Part, bool)> {
     let inside = |p: &Part| p.start > 0 && p.sectors > 0 && p.start.checked_add(p.sectors).is_some_and(|e| e <= sectors);
     let mut b = [0u8; 1024];
     if f.read_exact_at(&mut b, 0).is_err() { return vec![] }
@@ -31,14 +60,14 @@ pub fn parts(f: &File, sectors: u64) -> Vec<Part> {
             f.read_exact_at(&mut e, at.checked_mul(SECTOR)?.checked_add(k * size)?).ok()?;
             let (first, last) = (long(&e, 32), long(&e, 40));
             let p = Part { number: k as u32 + 1, start: first, sectors: last.checked_sub(first)?.checked_add(1)?, id: e[16..32].try_into().unwrap(), gpt: true };
-            (e[..16] == SYSTEM && inside(&p)).then_some(p)
+            inside(&p).then(|| (p, e[..16] == SYSTEM))
         }).collect()
     }
     if b[510..512] != [0x55, 0xaa] { return vec![] }
     let mut id = [0; 16];
     id[..4].copy_from_slice(&b[440..444]);
-    (0..4).map(|k| (k, &b[446 + 16 * k..462 + 16 * k])).filter(|(_, e)| e[4] == 0xef)
-        .map(|(k, e)| Part { number: k as u32 + 1, start: word(e, 8), sectors: word(e, 12), id, gpt: false }).filter(inside).collect()
+    (0..4).map(|k| (k, &b[446 + 16 * k..462 + 16 * k]))
+        .map(|(k, e)| (Part { number: k as u32 + 1, start: word(e, 8), sectors: word(e, 12), id, gpt: false }, e[4] == 0xef)).filter(|p| inside(&p.0)).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

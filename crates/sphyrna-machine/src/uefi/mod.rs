@@ -1253,6 +1253,37 @@ mod tests {
         assert_eq!((call(&mut f, FILE + 1, &[file]), call(&mut f, FILE + 1, &[file])), (0, INVALID));
     }
 
+    /// CDs have their boot loader in all sorts of places.
+    #[test]
+    fn places() {
+        let d = disk(&program(b""), &[]);
+        let known = |f: &File| guest(f).unwrap().is_some_and(|g| std::ptr::eq(g, &X86));
+        assert!(known(&d.file));
+        // A partition that does not say what it is for.
+        d.file.write_all_at(&[0], 450).unwrap();
+        assert!(known(&d.file));
+        // No partitions, but the catalog of a CD: first an image for the old BIOS, then one for UEFI in block 20.
+        let (from, sectors) = (64 * SECTOR, d.sectors - 64);
+        let mut fat = vec![0; (sectors * SECTOR) as usize];
+        d.file.read_exact_at(&mut fat, from).unwrap();
+        d.file.write_all_at(&[0; 512], 0).unwrap();
+        d.file.write_all_at(&fat, 20 * 2048).unwrap();
+        d.file.write_all_at(&[0; 4 * 2048], from).unwrap();
+        assert!(!known(&d.file));
+        d.file.write_all_at(b"\0CD001\x01EL TORITO SPECIFICATION", 17 * 2048).unwrap();
+        d.file.write_all_at(&19u32.to_le_bytes(), 17 * 2048 + 71).unwrap();
+        let entry = |sectors: u16, block: u32| { let mut e = [0u8; 32]; e[0] = 0x88; e[6..8].copy_from_slice(&sectors.to_le_bytes()); e[8..12].copy_from_slice(&block.to_le_bytes()); e };
+        let mut head = [0u8; 32];
+        let mut first = head;
+        (first[0], head[0], head[1], head[2]) = (1, 0x91, 0xef, 1);
+        for sectors in [sectors as u16, 0] {
+            d.file.write_all_at(&[first, entry(4, 18), head, entry(sectors, 20)].concat(), 19 * 2048).unwrap();
+            let p = volume::parts(&d.file, d.file.metadata().unwrap().len() / SECTOR);
+            assert_eq!((p.len(), p[0].start, p[0].sectors), (1, 80, d.sectors - 64));
+            assert!(known(&d.file));
+        }
+    }
+
     #[test]
     fn protocols() {
         let mut f = firmware(&program(b""), &[]);
