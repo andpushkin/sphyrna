@@ -143,7 +143,7 @@ def report(a):
     groups = grouped(rows, "host", "group")
     whole = {k: middle(g, "nanoseconds", "before") for k, g in groups.items()}
     worse = [k for k, v in whole.items() if v and v > 1 + GROUP_LIMIT]
-    print("## Speed: " + (f"{len(bad)} tests became slower" if bad else "a whole group became slower" if worse else "nothing became slower") + (f", {len(good)} faster" if good else ""))
+    print("## Speed: " + (f"{len(bad)} test{'s' * (len(bad) > 1)} slower or failing" if bad else "a whole group became slower" if worse else "nothing became slower") + (f", {len(good)} faster" if good else ""))
     print(f"\n`{rows[0]['commit'][:9]}` and the commit before it, `{rows[0]['parent'][:9]}`, by turns on the same computer. Time, so less is better.\n")
     print("| Host | Group | Speed, of native | Time, all tests | |\n|---|---|--:|--:|---|")
     for k, g in groups.items(): print(f"| {k[0]} | {k[1]} | {of_native(middle(g, 'nanoseconds', 'native'))} | {change(whole[k])} | {'**slower**' if k in worse else ''} |")
