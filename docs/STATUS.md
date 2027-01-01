@@ -277,7 +277,7 @@ computers and the packages in four distributions.
 
 `packaging/build.sh` builds all five for the computer's own architecture: `.deb`, `.rpm` and Arch Linux with a program for glibc 2.28 and later,
 Alpine and `.tar.gz` with a static one. `packaging/test.sh` installs them in containers of Debian 11 and stable, Ubuntu 22.04 and newest,
-AlmaLinux 8 and 10, Fedora, Arch Linux, Alpine and BusyBox, and uses each: for an x86-64 program on arm64, for a small arm64 machine on
+AlmaLinux 8 and 10, Fedora, openSUSE, Arch Linux, Alpine and BusyBox, and uses each: for an x86-64 program on arm64, for a small arm64 machine on
 x86-64. CI does both for each commit. Arch Linux has no official image for arm64, so that package is built but not tested.
 
 The [website](https://andpushkin.github.io/sphyrna/) is `site/index.html`. The workflow *Page* publishes it, together with an apt and an

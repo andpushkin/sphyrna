@@ -3,7 +3,8 @@
 set -eu
 case $1 in
     deb) export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -qy --no-install-recommends /dist/*.deb ;;
-    rpm) dnf install -y --setopt=install_weak_deps=False /dist/*.rpm ;;
+    rpm) if command -v dnf; then dnf install -y --setopt=install_weak_deps=False /dist/*.rpm
+         else zypper -n --no-gpg-checks install --no-recommends /dist/*.rpm; fi ;;
     pkg.tar.zst) pacman -Sy; pacman -U --noconfirm /dist/*.pkg.tar.zst ;;
     apk) apk add --allow-untrusted /dist/*.apk ;;
     tar.gz) tar xzf /dist/*.tar.gz -C /tmp; mkdir -p /usr/bin; mv /tmp/sphyrna-*/sphyrna /usr/bin/ ;;
@@ -17,7 +18,7 @@ fi
 version=$(sphyrna --version)
 case $1 in
     deb) apt-get remove -qy sphyrna ;;
-    rpm) dnf remove -y sphyrna ;;
+    rpm) if command -v dnf; then dnf remove -y sphyrna; else zypper -n remove sphyrna; fi ;;
     pkg.tar.zst) pacman -R --noconfirm sphyrna ;;
     apk) apk del sphyrna ;;
     tar.gz) rm /usr/bin/sphyrna ;;

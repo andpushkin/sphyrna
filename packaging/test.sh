@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 
 declare -A packages=(
     [debian:11]=deb [debian:stable]=deb [ubuntu:22.04]=deb [ubuntu:latest]=deb
-    [almalinux:8]=rpm [almalinux:10]=rpm [fedora:latest]=rpm
+    [almalinux:8]=rpm [almalinux:10]=rpm [fedora:latest]=rpm [opensuse/leap:latest]=rpm
     [archlinux:latest]=pkg.tar.zst
     [alpine:latest]=apk
     [busybox:latest]=tar.gz
@@ -35,12 +35,12 @@ logs=$(mktemp -d); trap 'rm -rf "$logs"' EXIT
 declare -A jobs
 for image in "${images[@]}"; do
     timeout -k 10 300 docker run --rm --init "${kvm[@]}" -v "$PWD/dist:/dist:ro" -v "$files:/files:ro" -v "$PWD/packaging/use.sh:/use.sh:ro" \
-        "$image" sh -x /use.sh "${packages[$image]}" >"$logs/${image/:/-}" 2>&1 &
+        "$image" sh -x /use.sh "${packages[$image]}" >"$logs/${image//[:\/]/-}" 2>&1 &
     jobs[$image]=$!
 done
 result=0
 for image in "${!jobs[@]}"; do
-    if wait "${jobs[$image]}"; then echo "$image: passed, $(tail -n 1 "$logs/${image/:/-}")"
-    else result=1; echo "$image: FAILED"; tail -n 40 "$logs/${image/:/-}" | sed 's/^/    /'; fi
+    if wait "${jobs[$image]}"; then echo "$image: passed, $(tail -n 1 "$logs/${image//[:\/]/-}")"
+    else result=1; echo "$image: FAILED"; tail -n 40 "$logs/${image//[:\/]/-}" | sed 's/^/    /'; fi
 done
 exit $result
