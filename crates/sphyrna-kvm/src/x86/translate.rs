@@ -51,7 +51,11 @@ pub const NOBODY: u64 = 4095;
 const fn jit(n: usize) -> i32 { (offset_of!(Cpu, jit) + 8 * n) as i32 }
 macro_rules! field { ($f:ident) => { offset_of!(Cpu, $f) as i32 } }
 
-/// Code at the start of the memory for it, which all blocks share: where to go on if `CALLS` does not know. rax has the address with the tag.
+/// In place of the number of a page, in jumps that do not know theirs yet. Entries without a page have 0, and numbers the highest bit.
+pub const NO_PAGE: u32 = 1;
+
+/// Code at the start of the memory for it, which all blocks share: where to go on if `CALLS` does not know. Empty entries lead here too: a program can
+/// choose an address that, with the tag, is what they have. rax has the address with the tag.
 /// One table has the pages of this address space with code, and the place of each in the guest's memory. Another has the translated
 /// code by that place, whatever program it is for.
 pub fn shared() -> Vec<u8> {
@@ -139,7 +143,7 @@ struct Flags { saved: bool, host: Host }
 enum Cond { Always, One(u8), AndNotP(u8), OrP(u8) }
 
 /// Code that comes after the block, for what rarely happens.
-enum Late { Link(usize, i32, bool), Far(Vec<usize>, i32), FarSlow { from: [usize; 2], site: usize, place: usize, to: i32 }, Exit(usize, u32), Slow { from: Vec<usize>, back: usize, reason: u32 } }
+enum Late { Link(usize, i32, bool), Far(Vec<usize>, i32), FarSlow { from: [usize; 3], site: usize, place: usize, to: i32 }, Exit(usize, u32), Slow { from: Vec<usize>, back: usize, reason: u32 } }
 
 pub struct Block<'a> {
     pub a: Asm,
@@ -414,14 +418,15 @@ impl<'a> Block<'a> {
         a.alu(ADD, true, RAX, R11);
         a.alu(CMP, true, RAX, table(PAGES, 3));
         let s = a.jcc(NE);
-        // No page has the number 0.
+        // No page has this number, and neither has an entry without a page, which a program can find by lying about `HERE`.
         a.op(0, false, &[0x81], CMP, table(PAGE_NUMBERS, 2), false);
         let place = a.at();
-        a.raw(&[0; 4]);
+        a.raw(&NO_PAGE.to_le_bytes());
         let t = a.jcc(NE);
         a.store(8, state(jit(HERE)), R11);
         let site = a.jmp();
-        self.late.push(Late::FarSlow { from: [s, t], site, place, to })
+        // Until it is filled in, the jump leads to where the slow way begins.
+        self.late.push(Late::FarSlow { from: [s, t, site], site, place, to })
     }
     /// Go to the address in rax. A table has the code for it in this address space; if not, `shared` looks further.
     fn lookup(&mut self) {

@@ -74,6 +74,8 @@ struct Engine {
     time: u64,
     tags: u64,
     user_tags: u64,
+    /// How many tags there were.
+    tagged: u64,
     constants: Vec<u128>,
     fpcr: u32,
     /// Whether the base of `gs` moves the guest's addresses: `translate.rs` says why it may not.
@@ -104,7 +106,14 @@ fn forget(va: u64) {
 }
 fn forget_pages() {
     // SAFETY: the tables are ours.
-    unsafe { vm::window(PAGES).write_bytes(0, 8 * PAGE_SLOTS); vm::window(PAGE_NUMBERS).write_bytes(0, 4 * PAGE_SLOTS); vm::window(CALLS).write_bytes(0, 16 * CALL_SLOTS) }
+    unsafe { vm::window(PAGES).write_bytes(0, 8 * PAGE_SLOTS); vm::window(PAGE_NUMBERS).write_bytes(0, 4 * PAGE_SLOTS) }
+    forget_calls(0, CALL_SLOTS)
+}
+/// Empty so many entries of the table of code by its address. They lead to the code that looks further.
+fn forget_calls(first: usize, count: usize) {
+    assert!(first + count <= CALL_SLOTS);
+    // SAFETY: the table is ours.
+    unsafe { std::slice::from_raw_parts_mut(vm::window(CALLS + 16 * first) as *mut [u64; 2], count) }.fill([0, code(0)])
 }
 fn patch(at: u32, b: &[u8]) {
     assert!(at as usize + b.len() <= CODE_SIZE);
@@ -118,8 +127,17 @@ impl Engine {
     fn which(&self, c: &Cpu) -> Which { if !c.sys.paging() { Which::Flat } else if c.el == 0 { Which::User } else { Which::Kernel } }
 
     fn new_space(&mut self, asid: Option<u16>, from: u64) -> Option<Space> {
-        let user_tag = self.new_user_tag();
-        Some(Space { root: vm::new_root()?, pcid: 0, asid, from, code: Map::default(), large: Default::default(), tag: space::tag(&mut self.tags), user_tag, used: self.time })
+        let (tag, user_tag) = (self.new_tag(), self.new_user_tag());
+        Some(Space { root: vm::new_root()?, pcid: 0, asid, from, code: Map::default(), large: Default::default(), tag, user_tag, used: self.time })
+    }
+    /// A tag that no other space has, and nothing in the tables.
+    fn new_tag(&mut self) -> u64 {
+        self.tagged += 1;
+        if self.tagged.is_multiple_of(space::TAGS) {
+            forget_pages();
+            for s in self.kernels.iter_mut().chain([&mut self.flat]).chain(&mut self.spaces) { s.tag = space::tag(&mut self.tags, self.tagged); self.tagged += 1 }
+        }
+        space::tag(&mut self.tags, self.tagged)
     }
     fn new_user_tag(&mut self) -> u64 {
         self.user_tags += 1;
@@ -156,7 +174,7 @@ impl Engine {
     }
     /// Forget all about an address space, and use it for another.
     fn reset(&mut self, n: usize, asid: Option<u16>, from: u64) {
-        let (tag, user_tag) = (space::tag(&mut self.tags), self.new_user_tag());
+        let (tag, user_tag) = (self.new_tag(), self.new_user_tag());
         let s = &mut self.spaces[n];
         s.clear();
         s.code.clear();
@@ -256,8 +274,8 @@ impl Engine {
                     unsafe { vm::window(USERS + 32 * ((va >> 12) as usize % USER_SLOTS)).write_bytes(0, 32) }
                     for s in self.spaces.iter_mut().filter(|s| asid.is_none() || s.asid == asid) {
                         s.clear_page(va.wrapping_add(LOW));
-                        // SAFETY: the entries for this page, which are next to each other.
-                        if s.code.remove(&(va >> 12)).is_some() { unsafe { vm::window(CALLS + 16 * call_slot(va & !4095)).write_bytes(0, 16 * 1024) } }
+                        // The entries for this page are next to each other.
+                        if s.code.remove(&(va >> 12)).is_some() { forget_calls(call_slot(va & !4095), 1024) }
                     }
                 }
                 Note::Code(pa) => self.stale(pa & !4095),
@@ -297,7 +315,7 @@ impl Engine {
         let s = self.space(w);
         // Code with other rights must not be found.
         const OTHER: [u64; 4] = [0x6a09_e667_f3bc_c908, 0xbb67_ae85_84ca_a73c, 0x3c6e_f372_fe94_f82c, 0xa54f_f53a_5f1d_36f0];
-        let other = [mode.fp, mode.slow, mode.counter, mode.zero].iter().zip(OTHER).fold(0, |v, (b, o)| if *b { v ^ o } else { v });
+        let other = [mode.fp, mode.slow, mode.counter, mode.zero].iter().zip(OTHER).enumerate().fold(0, |v, (k, (b, o))| if *b { v ^ (o & !space::DISTINCT | 4 << k) } else { v });
         Place { root: s.cr3(), bias: if w == Which::Kernel { HIGH } else { LOW }, tag: if el1 && !high { 2 } else { s.tag ^ other }, user, mode }
     }
 
@@ -419,8 +437,8 @@ fn run(c: &mut Cpu, pending: &AtomicU64) -> End {
     let flat = || { let t = vm::new_table().unwrap(); vm::add_window(t, true).unwrap(); t };
     let mut e = Engine {
         blocks: vec![], known: Map::default(), pages: Map::default(), free: 0, free_rare: 0, generation: 0,
-        kernels: [kernel(high(), 1, space::tag(&mut tags)), kernel(high(), 2, space::tag(&mut tags))], kernel: 0, how: (0, 0),
-        flat: kernel(flat(), 3, space::tag(&mut tags)),
+        kernels: [kernel(high(), 1, space::tag(&mut tags, 1)), kernel(high(), 2, space::tag(&mut tags, 2))], kernel: 0, how: (0, 0),
+        flat: kernel(flat(), 3, space::tag(&mut tags, 3)), tagged: 3,
         spaces: vec![], now: 0, user: None, time: 0, tags, user_tags: 0, constants: first_constants(), fpcr: 0, gs: gs_is_enough(),
     };
     e.flush();

@@ -2,7 +2,7 @@
 //! and cleared when the guest says that it changed those.
 use super::vm::{self, ADDRESS, LARGE, NX, P, U, USED, W, WINDOW_SLOT};
 use super::{Map, Quick};
-use crate::numbers::index;
+use crate::numbers::{index, CALL_SLOTS, PAGE_SLOTS};
 use sphyrna_arm::mmu::{EL0, READ, RUN, WRITE};
 use sphyrna_arm::mmu::Leaf;
 use sphyrna_arm::Sys;
@@ -34,14 +34,23 @@ pub struct Space {
     pub used: u64,
 }
 
-/// Something that no other space has had.
-pub fn tag(n: &mut u64) -> u64 {
+/// How many address spaces have different tags. After so many, all tables that have tags must be emptied.
+pub const TAGS: u64 = 1 << 12;
+/// The part of a tag that is different in each space and with each mode. Bits 2 to 5 are for the mode, see `place`.
+/// The place of an entry in `CALLS` and `PAGES` comes from these bits of an address, or more. So if the sum of address and tag is that in the entry, the
+/// tag is, too: no program can find or make an entry of another space, whatever addresses it uses. Only `far` can be told a place that is not the start
+/// of a page; it compares the number of the page as well, which says what code it is and with what rights.
+pub const DISTINCT: u64 = (1 << 18) - 1;
+const _: () = assert!(TAGS << 6 == DISTINCT + 1 && 4 * CALL_SLOTS as u64 == DISTINCT + 1 && 4096 * PAGE_SLOTS as u64 > DISTINCT);
+
+/// For the space with this number. The upper bits are not known before.
+pub fn tag(n: &mut u64, number: u64) -> u64 {
     // SplitMix64
     *n = n.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = *n;
     z = (z ^ z >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ z >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
-    (z ^ z >> 31) & !3 | 1
+    (z ^ z >> 31) & !DISTINCT | (number % TAGS) << 6 | 1
 }
 
 impl Space {
