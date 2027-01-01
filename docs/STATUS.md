@@ -139,7 +139,7 @@ installer after 62 s. That installer was not reached on the phone, where the 3.8
 Alpine's CD (3.25.1, `virt`), the same for x86-64 and for arm64, from power on to the login, and then a few jobs in its shell. The arm64 machine
 has jobs of a tenth of the size. One run each, in seconds:
 
-- **Measured with:** the phone, Linux 7.3.10, the version of sphyrna after 0.4.0, QEMU 10.2.1 (TCG) with OVMF and AAVMF 2025.11; cpu 7, or all eight where it says so
+- **Measured with:** the phone, Linux 7.3.10, sphyrna 0.4.1, QEMU 10.2.1 (TCG) with OVMF and AAVMF 2025.11; cpu 7, or all eight where it says so
 - **Again:** `tests/bench/cd.py LIMIT -- MACHINE...`; its head has the commands
 
 | x86-64, translated | sphyrna | QEMU | | QEMU, 8 processors |
