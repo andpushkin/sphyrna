@@ -187,6 +187,8 @@ pub struct Tr {
     interpreted: Vec<&'static str>,
     /// For a whole machine, not a process.
     pub machine: bool,
+    /// 32-bit code. Then the upper halves of all registers are zero.
+    pub narrow: bool,
     /// Addresses in the code are relative to `HERE`, so that it can be shared.
     relative: bool,
     /// Where the page of the block was when it was translated.
@@ -352,7 +354,7 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
     let (list, end) = if alone { (vec![], End::Other) } else { collect(k, pc) };
     let mut t = Tr { a: Asm::default(), base, ordered, live_in: 0, live_out: 0, flags: Flags::Saved, saved: true, high: High::default(), dirt: vec![],
         exits: vec![], bails: vec![], atomics: vec![], stubs: k.stubs(), decoded: vec![], interpreted: vec![],
-        machine: k.machine().is_some(), relative: k.machine() == Some(true), page: pc & !4095, now: pc, misses: vec![] };
+        machine: k.machine().is_some(), narrow: list.first().is_some_and(|x| sphyrna_x86::narrow(&x.i)), relative: k.machine() == Some(true), page: pc & !4095, now: pc, misses: vec![] };
     let mut places = Vec::with_capacity(list.len());
     let mut pages: Vec<u64> = Vec::new();
     match native {
@@ -568,15 +570,19 @@ impl Tr {
         self.atomics.push((self.a.here() as u32, pc, d));
     }
 
+    /// What a call puts on the stack: how many bytes, and the same as a power of 2.
+    pub fn word(&self) -> (u32, u32) { if self.narrow { (4, 2) } else { (8, 3) } }
+
     fn ret(&mut self, more: u64) {
         if self.machine {
-            self.check(gpr(4), 8, false);
-            self.a.mem_r(true, 3, 0, 30, gpr(4), false);
-            self.a.add_i(true, gpr(4), gpr(4), 8);
+            let (n, log) = self.word();
+            self.check(gpr(4), n, false);
+            self.a.mem_r(true, log, 0, 30, gpr(4), false);
+            self.a.add_i(!self.narrow, gpr(4), gpr(4), n as u64);
         } else { self.a.ldr_post(0, gpr(4), 8) }
         if more != 0 {
             self.a.imm(1, more);
-            self.a.add(true, gpr(4), gpr(4), 1, Sh::Lsl, 0);
+            self.a.add(!self.narrow, gpr(4), gpr(4), 1, Sh::Lsl, 0);
         }
         if self.machine {
             self.a.eor(true, 1, 0, HERE, Sh::Lsl, 52);
@@ -737,6 +743,12 @@ impl Tr {
         }
         match i.mnemonic() {
             Jmp if i.is_jmp_short_or_near() => {}
+            // Jumps that cut the address to 16 bits.
+            Jmp | Call | Ret if self.narrow && half(i) => {
+                self.high_wash(0xffff);
+                self.save_flags(FLAGS);
+                self.leave(i.ip(), 1)
+            }
             Jmp | Call | Ret => {
                 self.high_wash(0xffff);
                 self.save_flags(self.live_in | self.live_out);
@@ -752,9 +764,10 @@ impl Tr {
                         if !direct { self.target(i) }
                         self.guest(1, i.next_ip());
                         let after = if self.machine {
-                            self.a.sub_i(true, 3, gpr(4), 8);
-                            self.check(3, 8, true);
-                            self.a.mem_r(false, 3, 1, 30, 3, false);
+                            let (n, log) = self.word();
+                            self.a.sub_i(!self.narrow, 3, gpr(4), n as u64);
+                            self.check(3, n, true);
+                            self.a.mem_r(false, log, 1, 30, 3, false);
                             self.a.mov(true, gpr(4), 3);
                             self.a.eor(true, 1, 1, HERE, Sh::Lsl, 52);
                             let after = self.a.adr(2);
@@ -794,7 +807,7 @@ impl Tr {
             }
             _ => {
                 if i.flow_control() != sphyrna_x86::iced_x86::FlowControl::Next { self.high_wash(0xffff); self.save_flags(FLAGS); return self.leave(i.ip(), 1) }
-                let short = i.memory_base().is_gpr32() || i.memory_index().is_gpr32();
+                let short = if self.narrow { i.memory_base().is_gpr16() || i.memory_index().is_gpr16() } else { i.memory_base().is_gpr32() || i.memory_index().is_gpr32() };
                 if short { return self.interpret(i) }
                 let here = self.a.here();
                 if self.integer(i) { return }
@@ -806,8 +819,14 @@ impl Tr {
 
     /// The target of an indirect jump or call, into x0.
     fn target(&mut self, i: &Instruction) {
-        if i.op0_kind() == OpKind::Register { self.a.mov(true, 0, gpr(i.op0_register().number())) } else { self.load(3, 0, i) }
+        if i.op0_kind() == OpKind::Register { self.a.mov(true, 0, gpr(i.op0_register().full_register().number())) } else { let n = self.word().1; self.load(n, 0, i) }
     }
+}
+
+/// Does a near jump, call or return of 32-bit code have an operand of 16 bits?
+fn half(i: &Instruction) -> bool {
+    use sphyrna_x86::iced_x86::Code::*;
+    matches!(i.code(), Jmp_rel8_16 | Jmp_rel16 | Jmp_rm16 | Call_rel16 | Call_rm16 | Retnw | Retnw_imm16)
 }
 
 fn mnemonic_name(i: &Instruction) -> &'static str {

@@ -182,6 +182,7 @@ impl Sys {
         self.large.clear();
         self.giant = false;
         self.next_asid = 2;
+        self.kinds.fill(0);
         self.forget_code();
         self.new_space();
     }
@@ -199,6 +200,12 @@ impl Sys {
         self.asid = self.next_asid as u64;
         self.by_pcid[k] = self.next_asid;
         self.next_asid += 1;
+    }
+    /// Code of the same program at the same address is another one for 32 bits. So each kind has an address space of its own.
+    pub(super) fn settle(&mut self) {
+        let kind = 1 + self.narrow as u8;
+        if self.kinds[self.asid as usize] & !kind != 0 { self.new_space() }
+        self.kinds[self.asid as usize] = kind
     }
     fn flush_soft(&mut self) {
         for k in std::mem::take(&mut self.soft) { self.tables.tlb[k as usize] = Entry::default() }

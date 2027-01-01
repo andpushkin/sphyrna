@@ -21,12 +21,14 @@ const ABSENT: u64 = 2;
 const FAULT: u64 = 3;
 /// `Cpu::jit`: what `HERE` was.
 const PLACE: usize = 7;
+/// Part of a place in physical memory if the code there is run as 32-bit code.
+const NARROW: u64 = 1 << 63;
 
 /// Translated code of a machine.
 ///
 /// Code of programs is found by its place in physical memory and works at any virtual address, so that
 /// processes share the translations of a library. Code of the kernel is found by virtual address and
-/// contains it. That holds as long as the kernel's pages stay where they are, which `check_kernel` finds out.
+/// contains it. Code for 32 bits is always that of a program, and has a mark in the place. That holds as long as the kernel's pages stay where they are, which `check_kernel` finds out.
 struct Cache {
     code: Memory,
     /// By physical address, and the page after it if the first instruction goes on there.
@@ -93,9 +95,10 @@ impl Cache {
         let rip = c.rip;
         let user = c.machine().cpl == 3;
         if !user { if let Some(at) = self.kernel.get(&rip) { return Ok((self.code.addr(*at), true)) } }
-        let place = d.place(c)?;
+        let real = d.place(c)?;
+        let place = real | if c.machine().narrow { NARROW } else { 0 };
         if user { if let Some(at) = self.shared.get(&(place, 0)) { return Ok((self.code.addr(*at), true)) } }
-        let i = decode(c, place)?;
+        let i = decode(c, real)?;
         let last = rip + i.len() as u64 - 1;
         let key = if !user { Key::Kernel(rip) } else if last >> 12 == rip >> 12 { Key::Shared(place, 0) } else {
             let next = c.machine().fetch(last)? & !4095;
@@ -373,7 +376,8 @@ pub fn run(c: &mut Cpu, pending: &AtomicU64, interpret: bool) -> End {
         n += 1;
         if trace && n & 0xf_ffff == 0 { eprintln!("sphyrna: {n} rounds in {:?}, at {:#x}, {}", start.elapsed(), c.rip, k.stats()) }
         let mut r = Ok(());
-        if c.jit[WHY] == 1 || c.machine().narrow {
+        // A kernel has too little 32-bit code to translate it.
+        if c.jit[WHY] == 1 || c.machine().narrow && c.machine().cpl != 3 {
             c.jit[WHY] = 0;
             r = d.place(c).and_then(|p| d.at(c, p)).and_then(|i| sys::step(c, &i));
         } else {

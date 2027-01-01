@@ -239,6 +239,7 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Done {
             if let Some((_, ss)) = outer { s.sel[2] = ss as u16 }
             c.gpr[4] = outer.map_or(sp.wrapping_add(2 * n + more), |o| o.0);
             c.rip = rip;
+            c.settle();
             return Ok(());
         }
         // To another segment: the address is in the instruction or in memory.
@@ -259,6 +260,7 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Done {
                 c.gpr[4] = at
             } else { c.machine().jump(cs)? }
             c.rip = to;
+            c.settle();
             return Ok(());
         }
         // For a 64-bit or a 32-bit program. The flags are not touched, and the kernel has prepared them.
@@ -271,7 +273,8 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Done {
             s.sel[1] = base + if wide { 32 } else { 16 } | 3;
             s.sel[2] = s.sel[1] + 8;
             (s.cpl, s.narrow) = (3, !wide);
-            (c.rip, c.gpr[4]) = if wide { (to, sp) } else { (to & 0xffff_ffff, sp & 0xffff_ffff) };
+            (c.rip, c.gpr[4]) = (to, sp);
+            c.settle();
             return Ok(());
         }
         Sysretq | Sysret => {
@@ -286,6 +289,7 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Done {
             c.set_all_flags(flags, u64::MAX);
             c.more &= !(1 << 16);
             c.rip = to;
+            c.settle();
             return Ok(());
         }
         Swapgs => std::mem::swap(&mut c.gs, &mut c.kernel_gs),

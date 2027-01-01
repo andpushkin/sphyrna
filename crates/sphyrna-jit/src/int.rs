@@ -15,10 +15,17 @@ fn log2(size: usize) -> u32 { size.trailing_zeros() }
 
 impl Tr {
     pub fn add_const(&mut self, d: R, n: R, v: i64) {
+        if self.narrow { return self.add_const_narrow(d, n, v as i32) }
         if v == 0 { if d != n { self.a.mov(true, d, n) } }
         else if fits12(v as u64) { self.a.add_i(true, d, n, v as u64) }
         else if fits12(v.wrapping_neg() as u64) { self.a.sub_i(true, d, n, v.wrapping_neg() as u64) }
         else { self.a.imm(5, v as u64); self.a.add(true, d, n, 5, Lsl, 0) }
+    }
+
+    fn add_const_narrow(&mut self, d: R, n: R, v: i32) {
+        if v == 0 { if d != n { self.a.mov(false, d, n) } }
+        else if fits12(v.unsigned_abs() as u64) { if v > 0 { self.a.add_i(false, d, n, v as u64) } else { self.a.sub_i(false, d, n, v.unsigned_abs() as u64) } }
+        else { self.a.imm(5, v as u32 as u64); self.a.add(false, d, n, 5, Lsl, 0) }
     }
 
     /// The address without its segment, into `d`.
@@ -28,9 +35,10 @@ impl Tr {
         if b.is_ip() { return self.guest(d, disp as u64) }
         if b == Register::None && x == Register::None { return self.a.imm(d, disp as u64) }
         let s = log2(i.memory_index_scale() as usize);
-        let n = if b == Register::None { self.a.lsl_i(true, d, host(x), s); d }
+        let wide = !self.narrow;
+        let n = if b == Register::None { self.a.lsl_i(wide, d, host(x), s); d }
             else if x == Register::None { host(b) }
-            else { self.a.add(true, d, host(b), host(x), Lsl, s); d };
+            else { self.a.add(wide, d, host(b), host(x), Lsl, s); d };
         self.add_const(d, n, disp)
     }
     fn segment(i: &Instruction) -> Option<i64> {
@@ -39,12 +47,12 @@ impl Tr {
 
     /// In a machine: find `bytes` bytes for the instruction. May take x0, x5, x18 and x30.
     pub fn found(&mut self, bytes: u32, i: &Instruction, write: bool) -> Addr {
-        let plain = i.memory_displacement64() == 0 && i.memory_base().is_gpr64() && i.memory_index() == Register::None;
+        let plain = i.memory_displacement64() == 0 && (i.memory_base().is_gpr64() || self.narrow && i.memory_base().is_gpr32()) && i.memory_index() == Register::None;
         let seg = Self::segment(i);
         let r = if plain && seg.is_none() { host(i.memory_base()) } else { self.address_into(0, i); 0 };
         if let Some(seg) = seg {
             self.a.mem_i(true, 3, 5, CPU, seg);
-            self.a.add(true, 0, 0, 5, Lsl, 0);
+            self.a.add(!self.narrow, 0, 0, 5, Lsl, 0);
         }
         self.check(r, bytes, write);
         Addr::Index(30, r, false)
@@ -196,34 +204,38 @@ impl Tr {
                 else { self.address_into(1, i); self.set_reg(i.op0_register(), 1) }
             }
             Push => {
-                if i.stack_pointer_increment() != -8 { return false }
+                let (n, log) = self.word();
+                if i.stack_pointer_increment() != -(n as i32) { return false }
                 let v = match i.op0_kind() {
                     OpKind::Register if i.op0_register().is_gpr() => host(i.op0_register()),
                     OpKind::Register => return false,
-                    OpKind::Memory => { self.load(3, 1, i); 1 }
+                    OpKind::Memory => { self.load(log, 1, i); 1 }
                     _ => { self.a.imm(1, i.immediate(0)); 1 }
                 };
                 // Storing the register that changes has no defined result on arm64.
                 let v = if v == gpr(4) { self.a.mov(true, 1, v); 1 } else { v };
                 if self.machine {
-                    self.a.sub_i(true, 3, gpr(4), 8);
-                    self.check(3, 8, true);
-                    self.a.mem_r(false, 3, v, 30, 3, false);
+                    self.a.sub_i(!self.narrow, 3, gpr(4), n as u64);
+                    self.check(3, n, true);
+                    self.a.mem_r(false, log, v, 30, 3, false);
                     self.a.mov(true, gpr(4), 3)
                 } else { self.a.str_pre(v, gpr(4), -8) }
             }
             Pop => {
-                if i.stack_pointer_increment() != 8 || i.op0_kind() != OpKind::Register || !i.op0_register().is_gpr() { return false }
+                let (n, log) = self.word();
+                if i.stack_pointer_increment() != n as i32 || i.op0_kind() != OpKind::Register || !i.op0_register().is_gpr() { return false }
                 let d = host(i.op0_register());
                 if self.machine {
-                    self.check(gpr(4), 8, false);
-                    self.a.mem_r(true, 3, d, 30, gpr(4), false);
-                    if d != gpr(4) { self.a.add_i(true, gpr(4), gpr(4), 8) }
+                    self.check(gpr(4), n, false);
+                    self.a.mem_r(true, log, d, 30, gpr(4), false);
+                    if d != gpr(4) { self.a.add_i(!self.narrow, gpr(4), gpr(4), n as u64) }
                 } else if d == gpr(4) { self.a.mem_i(true, 3, d, d, 0); } else { self.a.ldr_post(d, gpr(4), 8) }
             }
             Leave => {
-                if self.machine { self.check(gpr(5), 8, false); self.a.mem_r(true, 3, 1, 30, gpr(5), false) } else { self.a.mem_i(true, 3, 1, gpr(5), 0); }
-                self.a.add_i(true, gpr(4), gpr(5), 8);
+                let (n, log) = self.word();
+                if i.code() == sphyrna_x86::iced_x86::Code::Leavew { return false }
+                if self.machine { self.check(gpr(5), n, false); self.a.mem_r(true, log, 1, 30, gpr(5), false) } else { self.a.mem_i(true, 3, 1, gpr(5), 0); }
+                self.a.add_i(!self.narrow, gpr(4), gpr(5), n as u64);
                 self.a.mov(true, gpr(5), 1)
             }
             Cbw => { self.a.sbfx(false, 1, gpr(0), 0, 8); self.set_reg(Register::AX, 1) }

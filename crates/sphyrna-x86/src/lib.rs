@@ -16,7 +16,7 @@ pub use iced_x86;
 pub use f80::F80;
 pub use numbers::mask;
 pub use x87::{restore as restore_fp, save as save_fp, xrestore, xsave, Fpu, XSAVE_SIZE};
-pub use interp::{cond, cpuid, level, limit, step, Trap};
+pub use interp::{cond, cpuid, level, limit, narrow, step, Trap};
 pub use simd::{Fused, base, high_imm, is_vex, shape, Shape};
 
 /// Flags are kept in the arm64 layout: N = SF, Z = ZF, C = CF, V = OF.

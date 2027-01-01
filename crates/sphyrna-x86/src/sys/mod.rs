@@ -65,6 +65,8 @@ pub struct Sys {
     asid: u64,
     next_asid: u16,
     by_pcid: Vec<u16>,
+    /// What programs ran in an address space, by its number: 1 for 64 bits, 2 for 32.
+    kinds: Vec<u8>,
     /// Entries of the TLB that supervisor code made for pages that are not global.
     soft: Vec<u16>,
     /// 2 MiB regions with entries made from large pages, and whether there was a page of 1 GiB.
@@ -91,7 +93,7 @@ impl Sys {
             dr: [0, 0, 0, 0, 0, 0, 0xffff_0ff0, 0x400], sel: [0; 6],
             gdt: Table::default(), idt: Table::default(), ldt: Table::default(), ldt_sel: 0, tss: Table::default(), tss_sel: 0,
             shadow: false, halted: false, fault: None, forget: false,
-            asid: 2, next_asid: 3, by_pcid: { let mut v = vec![0; 4096]; v[0] = 2; v }, soft: vec![], large: HashSet::new(), giant: false,
+            asid: 2, next_asid: 3, by_pcid: { let mut v = vec![0; 4096]; v[0] = 2; v }, kinds: vec![0; 4096], soft: vec![], large: HashSet::new(), giant: false,
             executed: HashSet::new(), soft_code: false, info: Some(Box::new(iced_x86::InstructionInfoFactory::new())),
         }
     }
@@ -112,6 +114,15 @@ impl Cpu {
         self.set_rflags(f);
         if may_change & 1 << 9 != 0 { self.iflag = f >> 9 & 1 }
         self.more = self.more & !may_change | f & MORE & may_change;
+    }
+
+    /// After every way into a program, which may be one for 32 bits.
+    fn settle(&mut self) {
+        let s = self.machine();
+        if s.cpl != 3 { return }
+        s.settle();
+        // Translated code relies on this.
+        if s.narrow { for v in &mut self.gpr[..8] { *v &= 0xffff_ffff } self.rip &= 0xffff_ffff }
     }
 
     fn push_super(&mut self, v: u64) -> Result<(), Fault> {
@@ -190,6 +201,7 @@ impl Cpu {
         self.set_all_flags(flags, may);
         self.gpr[4] = stack.map_or(sp.wrapping_add(3 * size), |s| s.0);
         self.rip = rip;
+        self.settle();
         Ok(())
     }
 }
