@@ -98,6 +98,7 @@ fn emulated(kernel: Option<&File>, o: Options, devices: impl FnOnce(&Arc<Ram>, &
     let mut m = Machine::new(o.memory).unwrap_or_else(|e| fail(&format!("cannot make the machine: {e}")));
     for d in devices(&m.ram, &m.kick) { m.add(d) }
     m.describe();
+    #[cfg(target_arch = "aarch64")]
     let interpret = o.interpret;
     let start = load(&mut m, kernel, o);
     let (ram, kick) = (m.ram.clone(), m.kick.clone());
