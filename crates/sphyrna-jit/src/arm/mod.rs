@@ -8,7 +8,7 @@ mod translate;
 mod tests;
 
 use crate::cache::{Memory, SIZE};
-use sphyrna_a64::{Asm, SP, ZR};
+use sphyrna_a64::{Asm, Sh, SP, ZR};
 use sphyrna_arm::mmu::{EL0, READ, RUN, WRITE};
 use sphyrna_arm::{finish, step, Cpu, Note, Sys, Trap};
 use sphyrna_mem::End;
@@ -21,7 +21,9 @@ use translate::{field, jit, make, Mode, Site, BASE, T0, T1, T2};
 const KERNEL_BITS: u32 = 10;
 const USER_BITS: u32 = 9;
 /// How many addresses of code.
-const LUT_BITS: u32 = 13;
+const LUT_BITS: u32 = 16;
+/// Of these there is one for each kind of pages.
+const LARGE_BITS: u32 = 12;
 
 // Slots of `Cpu::jit`.
 const ADDRESS: usize = 0;
@@ -34,13 +36,22 @@ const TABLE: usize = 3;
 const WHY: usize = 4;
 const STACK: usize = 5;
 const FLAGS: usize = 6;
+/// The larger tables for the kernel and for programs, and what valid entries of that for the kernel have as the last number. (For
+/// programs it is `SPACE`.)
+const LARGE: usize = 7;
+const TIME: usize = 9;
+/// Not 0: there is something in the table for programs.
+const FILLED: usize = 10;
+const SPILL: usize = 11;
 /// Not a site: the instruction at the host's address in `ADDRESS` does not exist.
 const ILLEGAL: u64 = u64::MAX;
 
 /// A page: the address divided by 4096 if it can be read, how far the host's address is from the guest's, and the first again if
-/// it can be written.
+/// it can be written. The last number is for the larger tables.
 type Entry = [u64; 4];
-const NO_PAGE: Entry = [u64::MAX, 0, u64::MAX, 0];
+const NO_PAGE: Entry = [u64::MAX, 0, u64::MAX, u64::MAX];
+/// The place in a larger table.
+fn large(va: u64) -> usize { let k = va >> 12; (k ^ k >> LARGE_BITS) as usize & ((1 << LARGE_BITS) - 1) }
 
 /// What translated code reaches from its base register, which points to `user`.
 #[repr(C)]
@@ -64,6 +75,7 @@ struct Cache {
     code: Memory,
     start: usize,
     exit: usize,
+    misses: [usize; 4],
     sites: Vec<Site>,
     /// Code of programs by physical address: it works wherever it is mapped.
     user: HashMap<u64, usize>,
@@ -73,6 +85,8 @@ struct Cache {
     kernel_pages: HashMap<u64, (u64, Vec<usize>)>,
     /// By physical page.
     pages: HashMap<u64, Vec<usize>>,
+    /// Virtual pages that programs ran code on, by any address space.
+    ran: HashSet<u64>,
     blocks: BTreeMap<usize, Block>,
     /// Address of the guest (for the kernel plus 1, for programs with the number of the address space), and the host's.
     table: Box<[[u64; 2]; 1 << LUT_BITS]>,
@@ -110,10 +124,10 @@ impl Cache {
     fn new() -> Cache {
         let mut code = Memory::new();
         let mut a = Asm::default();
-        let exit = runtime(&mut a);
+        let (exit, misses) = runtime(&mut a);
         code.write(&a.code);
         EXIT.store(code.addr(exit), Relaxed);
-        Cache { start: code.used, code, exit, sites: vec![], user: HashMap::new(), kernel: HashMap::new(), kernel_pages: HashMap::new(), pages: HashMap::new(),
+        Cache { start: code.used, code, exit, misses, sites: vec![], user: HashMap::new(), kernel: HashMap::new(), kernel_pages: HashMap::new(), pages: HashMap::new(), ran: HashSet::new(),
             blocks: BTreeMap::new(), table: vec![[u64::MAX, 0]; 1 << LUT_BITS].try_into().expect("the size of the table"), dropped: 0, emptied: 0 }
     }
     /// The code for where the guest is, which was translated before or is now. None: it cannot run there.
@@ -127,7 +141,7 @@ impl Cache {
             let mut r = Reader { c, pages: vec![] };
             r.page(pc)?;
             let from = if user { pc & 4095 } else { pc };
-            let m = make(&mut r, from, user, mode, self.code.used, self.exit, &mut self.sites);
+            let m = make(&mut r, from, user, mode, self.code.used, self.exit, self.misses, &mut self.sites);
             let at = self.code.write(&m.code);
             self.blocks.insert(at, Block { key, again: m.again, marks: m.marks, pc: from });
             for (va, pa, _) in r.pages {
@@ -138,6 +152,7 @@ impl Cache {
             at
         } };
         let host = self.code.addr(at);
+        if user { self.ran.insert(pc >> 12); }
         self.table[(pc >> 2) as usize & ((1 << LUT_BITS) - 1)] = [if user { c.jit[SPACE] | pc } else { pc | 1 }, host];
         Some(host)
     }
@@ -152,6 +167,7 @@ impl Cache {
         self.kernel_pages.clear();
         self.pages.clear();
         self.blocks.clear();
+        self.ran.clear();
         self.table.fill([u64::MAX, 0])
     }
 
@@ -169,6 +185,16 @@ impl Cache {
         let moved: Vec<u64> = self.kernel_pages.iter().filter(|(v, (p, _))| which(**v) && page(s, **v, false).map(|x| x.0) != Some(*p)).map(|(v, _)| *v).collect();
         for v in moved { for at in self.kernel_pages.remove(&v).expect("a page").1 { self.drop_block(at) } }
     }
+    /// The same for one virtual page.
+    fn check_page(&mut self, s: &Sys, va: u64) {
+        let gone = self.kernel_pages.get(&va).is_some_and(|p| page(s, va, false).map(|x| x.0) != Some(p.0));
+        if gone { for at in self.kernel_pages.remove(&va).expect("a page").1 { self.drop_block(at) } }
+        // The entries for a page are next to each other.
+        if self.ran.remove(&(va >> 12)) {
+            let from = (va >> 2) as usize & ((1 << LUT_BITS) - 1);
+            for e in &mut self.table[from..from + 1024] { if e[0] & 1 == 0 && e[0] << 16 >> 28 == va << 16 >> 28 { *e = [u64::MAX, 0] } }
+        }
+    }
     /// The guest's instruction that a host address belongs to.
     fn instruction(&self, host: u64) -> Option<u64> {
         let at = (host - self.code.rx) as usize / 4;
@@ -178,8 +204,9 @@ impl Cache {
     }
 }
 
-/// The code around all blocks: a function to enter one, at the beginning, and the way out, whose place this gives.
-fn runtime(a: &mut Asm) -> usize {
+/// The code around all blocks: a function to enter one, at the beginning. Gives the places of the way out, and of those for addresses
+/// that are not in the table.
+fn runtime(a: &mut Asm) -> (usize, [usize; 4]) {
     let state = |a: &mut Asm, load: bool| {
         // `T2` is the processor.
         for k in (0..14).step_by(2) { a.pair(load, 2, k, k + 1, T2, 8 * k as i32) }
@@ -234,7 +261,45 @@ fn runtime(a: &mut Asm) -> usize {
     for k in 0..4 { a.dpair(true, 8 + 2 * k, 9 + 2 * k, SP, 96 + 16 * k as i32) }
     a.pair(true, 1, 29, 30, SP, 160);
     a.ret(30);
-    exit
+    (exit, [(false, false), (false, true), (true, false), (true, true)].map(|(user, write)| miss(a, user, write, exit)))
+}
+
+/// Takes an entry from the larger table. `T0` is the address, `T1` the site, `T2` where to try again. The flags stay.
+fn miss(a: &mut Asm, user: bool, write: bool, exit: usize) -> usize {
+    let begin = a.here();
+    let tag = if write { 16 } else { 0 };
+    let spill = |a: &mut Asm, load| for k in 0..5 { a.mem_i(load, 3, k, BASE, jit(SPILL + k as usize)); };
+    spill(a, false);
+    a.lsr_i(true, 0, T0, 12);
+    if user { a.ubfx(true, 1, 0, 0, USER_BITS); a.add(true, 1, BASE, 1, Sh::Lsl, 5) }
+    else { a.ubfx(true, 1, 0, 0, KERNEL_BITS); a.sub(true, 1, BASE, 1, Sh::Lsl, 5); a.sub_i(true, 1, 1, 32) }
+    // If it is there, the access goes over the end of a page.
+    a.mem_i(true, 3, 2, 1, tag);
+    a.eor(true, 2, 2, 0, Sh::Lsl, 0);
+    let there = a.cbz(true, 2);
+    a.eor(true, 3, 0, 0, Sh::Lsr, LARGE_BITS);
+    a.ubfx(true, 3, 3, 0, LARGE_BITS);
+    a.mem_i(true, 3, 2, BASE, jit(LARGE + user as usize));
+    a.add(true, 3, 2, 3, Sh::Lsl, 5);
+    a.mem_i(true, 3, 2, 3, tag);
+    a.eor(true, 2, 2, 0, Sh::Lsl, 0);
+    a.mem_i(true, 3, 0, 3, 24);
+    a.mem_i(true, 3, 4, BASE, jit(if user { SPACE } else { TIME }));
+    a.eor(true, 4, 4, 0, Sh::Lsl, 0);
+    a.orr(true, 2, 2, 4, Sh::Lsl, 0);
+    let unknown = a.cbnz(true, 2);
+    a.pair(true, 2, 2, 4, 3, 0);
+    a.pair(false, 2, 2, 4, 1, 0);
+    a.mem_i(true, 3, 2, 3, 16);
+    a.mem_i(false, 3, 2, 1, 16);
+    if user { a.mem_i(false, 3, BASE, BASE, jit(FILLED)); }
+    spill(a, true);
+    a.br(T2);
+    a.fix(there);
+    a.fix(unknown);
+    spill(a, true);
+    a.b_to(exit);
+    begin
 }
 
 /// The way out, for the signal handler.
@@ -275,9 +340,10 @@ pub struct Processor {
     cache: Cache,
     spaces: Vec<Space>,
     last_space: u64,
-    /// What the table for programs is for, and whether there is something in it.
+    /// What the table for programs is for.
     now: (u64, u16),
-    filled: bool,
+    /// Larger tables for the kernel and for programs, where entries of other address spaces may stay.
+    more: [Box<[Entry; 1 << LARGE_BITS]>; 2],
     /// The table of the kernel has pages below, or pages that PAN keeps it from.
     low: bool,
     unguarded: bool,
@@ -294,8 +360,10 @@ impl Processor {
     pub fn new(cpu: Cpu) -> Processor {
         let mut hot = Box::new(Hot { kernel: [NO_PAGE; 1 << KERNEL_BITS], user: [NO_PAGE; 1 << USER_BITS], cpu });
         let cache = Cache::new();
+        let more = [(); 2].map(|_| vec![NO_PAGE; 1 << LARGE_BITS].try_into().expect("the size of the table"));
         hot.cpu.jit[TABLE] = cache.table.as_ptr() as u64;
-        Processor { hot, cache, spaces: vec![], last_space: 0, now: (u64::MAX, 0), filled: false, low: false, unguarded: false, large: HashSet::new(), top: u64::MAX,
+        for (k, m) in more.iter().enumerate() { let m: &Box<[Entry; 1 << LARGE_BITS]> = m; hot.cpu.jit[LARGE + k] = m.as_ptr() as u64 }
+        Processor { hot, cache, spaces: vec![], last_space: 0, now: (u64::MAX, 0), more, low: false, unguarded: false, large: HashSet::new(), top: u64::MAX,
             how: Default::default(), counts: [0; 6] }
     }
     /// What other threads set to get the processor's attention. It is to be used for as long as the processor runs only.
@@ -305,9 +373,12 @@ impl Processor {
     }
     pub fn cpu(&mut self) -> &mut Cpu { &mut self.hot.cpu }
 
-    fn clear_user(&mut self) { if std::mem::take(&mut self.filled) { self.hot.user.fill(NO_PAGE) } }
+    fn clear_user(&mut self) { if std::mem::take(&mut self.hot.cpu.jit[FILLED]) != 0 { self.hot.user.fill(NO_PAGE) } }
     fn clear_kernel(&mut self) { self.hot.kernel.fill(NO_PAGE); self.low = false; self.unguarded = false }
-    fn clear_all(&mut self) { self.clear_user(); self.clear_kernel(); self.large.clear() }
+    /// Nothing that is known of the kernel's pages is valid any more.
+    fn new_kernel(&mut self) { self.clear_kernel(); self.hot.cpu.jit[TIME] += 1 }
+    /// The same for all pages.
+    fn clear_all(&mut self) { self.clear_user(); self.new_kernel(); self.large.clear(); self.spaces.clear(); self.number() }
 
     /// Make the address space that the guest has now the one that our tables are for.
     fn switch(&mut self) {
@@ -323,7 +394,7 @@ impl Processor {
         let (table, asid) = self.now;
         let n = match self.spaces.iter().find(|s| (s.table, s.asid) == (table, asid)) { Some(s) => s.number, None => {
             if self.spaces.len() == 256 { self.spaces.remove(0); }
-            if self.last_space == 0xfff0 { self.spaces.clear(); self.cache.table.fill([u64::MAX, 0]); self.last_space = 0 }
+            if self.last_space == 0xfff0 { self.spaces.clear(); self.cache.table.fill([u64::MAX, 0]); self.more[1].fill(NO_PAGE); self.last_space = 0 }
             self.last_space += 1;
             self.spaces.push(Space { table, asid, number: self.last_space });
             self.last_space
@@ -338,9 +409,7 @@ impl Processor {
             match n {
                 Note::All => {
                     self.cache.check(s, |_| true);
-                    self.spaces.clear();
-                    self.clear_all();
-                    self.number()
+                    self.clear_all()
                 }
                 // Linux may have two numbers for an address space, and the pages of programs are known by either.
                 Note::Space(asid) => {
@@ -350,24 +419,20 @@ impl Processor {
                     self.number()
                 }
                 Note::Page(va, _) => {
-                    let code = va & !4095;
+                    let va = va & !4095;
                     let wide = [16, 21, 30].iter().any(|n| self.large.contains(&(va << 8 >> 8 >> n, *n)));
-                    self.cache.check(s, |v| if wide { true } else { v == code });
-                    if wide { self.clear_all(); self.spaces.clear(); self.number(); continue }
+                    self.cache.check_page(s, va);
+                    if wide { self.cache.check(s, |_| true); self.clear_all(); continue }
                     let k = (va >> 12) as usize;
                     self.hot.user[k & ((1 << USER_BITS) - 1)] = NO_PAGE;
                     self.hot.kernel[!k & ((1 << KERNEL_BITS) - 1)] = NO_PAGE;
-                    // The entries for a page of code are next to each other.
-                    if va >> 55 & 1 == 0 {
-                        let from = (k << 10) & ((1 << LUT_BITS) - 1);
-                        for e in &mut self.cache.table[from..from + 1024] { if e[0] & 1 == 0 && e[0] << 16 >> 28 == va << 16 >> 28 { *e = [u64::MAX, 0] } }
-                    }
+                    for m in &mut self.more { m[large(va)] = NO_PAGE }
                 }
                 Note::Code(pa) => self.cache.drop_page(pa & !4095),
                 Note::AllCode => self.cache.empty(),
                 Note::Switch => {
                     let top = s.ttbr[1] & 0xffff_ffff_fffe;
-                    if top != self.top { self.top = top; self.cache.check(s, |_| true); self.clear_kernel() } else { self.cache.check(s, |v| v >> 55 & 1 == 0) }
+                    if top != self.top { self.top = top; self.cache.check(s, |_| true); self.new_kernel() } else { self.cache.check(s, |v| v >> 55 & 1 == 0) }
                 }
             }
         }
@@ -384,9 +449,12 @@ impl Processor {
         if may & if write { WRITE } else { READ } == 0 || theirs && c.pan != 0 { return false }
         let Some(host) = c.sys.ram.host(l.page, 4096) else { return false };
         let tag = |w| if may & w != 0 { va >> 12 } else { u64::MAX };
-        let e = [tag(READ), (host as u64).wrapping_sub(va & !4095), tag(WRITE), 0];
+        let jit = &self.hot.cpu.jit;
+        let e = [tag(READ), (host as u64).wrapping_sub(va & !4095), tag(WRITE), if user { jit[SPACE] } else { jit[TIME] }];
         let k = (va >> 12) as usize;
-        if user { self.filled = true; self.hot.user[k & ((1 << USER_BITS) - 1)] = e } else {
+        // Entries of the kernel that hold for some time only are not for the larger table.
+        if user || !theirs && va >> 55 & 1 != 0 { self.more[user as usize][large(va)] = e }
+        if user { self.hot.cpu.jit[FILLED] = 1; self.hot.user[k & ((1 << USER_BITS) - 1)] = e } else {
             self.unguarded |= theirs;
             self.low |= va >> 55 & 1 == 0;
             self.hot.kernel[!k & ((1 << KERNEL_BITS) - 1)] = e
@@ -422,8 +490,6 @@ impl Processor {
             let how = (s.sctlr, s.tcr, [s.fp_allowed(0), s.fp_allowed(1), s.counter_allowed()]);
             if how != self.how {
                 self.how = how;
-                self.spaces.clear();
-                self.now.0 = u64::MAX;
                 self.cache.empty();
                 self.clear_all()
             }

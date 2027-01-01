@@ -4,7 +4,7 @@
 //! The guest's registers, its flags and its stack pointer are in the same registers here, except for the four that this needs for itself.
 use super::{ADDRESS, KERNEL_BITS, LUT_BITS, PAGE, SPACE, TABLE, USER_BITS};
 use sphyrna_a64::{Asm, Fix, Sh, R, SP, ZR};
-use sphyrna_arm::{bit, bits, signed, sys, Cpu};
+use sphyrna_arm::{bit, bits, signed, sys, Cpu, Sys};
 use std::mem::offset_of;
 
 /// Free for use between two instructions of the guest. Like `BASE`, the guest's registers of these names are in memory.
@@ -203,9 +203,10 @@ impl Maker<'_> {
         let (t, n, vector, user) = (bits(i, 0, 5), bits(i, 5, 5), bit(i, 26), self.user);
         match bits(i, 27, 3) {
             1 if !vector => {
-                // `ldar`, `stlr`, and `cas`. Exclusive ones are interpreted.
+                // `ldar`, `stlr`, and `cas`.
                 let (size, op, s) = (1 << bits(i, 30, 2), bits(i, 21, 3), bits(i, 16, 5));
                 let cas = matches!(op, 5 | 7);
+                if bits(i, 24, 6) == 8 && matches!(op, 0 | 2) { self.exclusive(i, pc, begin); return true }
                 if bits(i, 24, 6) != 8 || bits(i, 10, 5) != 31 || !cas && (!matches!(op, 4 | 6) || s != 31 || !bit(i, 15)) { return false }
                 let at = self.base(n, 0);
                 self.find(at, size, op != 6, user, true, pc, begin);
@@ -323,6 +324,38 @@ impl Maker<'_> {
         if t_written { self.put(t, b) }
         true
     }
+    /// `ldxr` remembers what it read, and `stxr` stores if that is still there.
+    fn exclusive(&mut self, i: u32, pc: u64, begin: usize) {
+        let (t, n, s, size, load) = (bits(i, 0, 5), bits(i, 5, 5), bits(i, 16, 5), bits(i, 30, 2), bit(i, 22));
+        let known = |k: usize| field(offset_of!(Cpu, exclusive) + 8 * k);
+        let at = self.base(n, 0);
+        self.find(at, 1 << size, !load, self.user, true, pc, begin);
+        if load {
+            self.store(at, known(0));
+            self.a.add(true, T0, T2, at, Sh::Lsl, 0);
+            if bit(i, 15) { self.a.w(0x08df_fc00 | size << 30 | (T0 as u32) << 5 | T1 as u32) } else { self.a.mem_i(true, size, T1, T0, 0); }
+            self.store(T1, known(1));
+            if kept(t) { self.a.mov(true, t as R, T1) } else { self.store(T1, slot(t)) }
+            return
+        }
+        self.load(T1, known(0));
+        self.a.eor(true, T1, T1, at, Sh::Lsl, 0);
+        let other = self.a.cbnz(true, T1);
+        self.a.add(true, T0, T2, at, Sh::Lsl, 0);
+        self.load(T1, known(1));
+        let v = self.here(T2, t);
+        self.a.casal(size, T1, v, T0);
+        self.load(T2, known(1));
+        self.a.eor(true, T1, T1, T2, Sh::Lsl, 0);
+        self.a.fix(other);
+        // 1 if there is a difference. The flags are those of the guest, so it has to be done without them.
+        self.a.sub(true, T2, ZR, T1, Sh::Lsl, 0);
+        self.a.orr(true, T1, T1, T2, Sh::Lsl, 0);
+        self.a.lsr_i(true, T1, T1, 63);
+        if kept(s) { self.a.mov(true, s as R, T1) } else { self.store(T1, slot(s)) }
+        self.a.movz(T1, 1, 0);
+        self.store(T1, known(0))
+    }
     fn atomic(&mut self, i: u32, pc: u64, begin: usize) -> bool {
         let (t, n, s, size, op) = (bits(i, 0, 5), bits(i, 5, 5), bits(i, 16, 5), 1 << bits(i, 30, 2), bits(i, 12, 4));
         let ldapr = op == 12 && s == 31 && bits(i, 22, 2) == 2;
@@ -384,6 +417,10 @@ impl Maker<'_> {
                     sys::ELR => (offset_of!(Cpu, elr), false),
                     sys::SPSR => (offset_of!(Cpu, spsr), false),
                     sys::DAIF => (offset_of!(Cpu, daif), false),
+                    sys::ESR => (offset_of!(Cpu, esr), false),
+                    sys::FAR => (offset_of!(Cpu, far), false),
+                    sys::TTBR0 if read => (offset_of!(Cpu, sys) + offset_of!(Sys, ttbr), false),
+                    sys::TTBR1 if read => (offset_of!(Cpu, sys) + offset_of!(Sys, ttbr) + 8, false),
                     sys::NZCV | sys::FPSR | sys::FPCR => {
                         if k != sys::NZCV && !s.fp { return false }
                         let r = if kept(t) { t as R } else { T0 };
@@ -454,8 +491,9 @@ pub trait Source {
     fn exists(&mut self, i: u32) -> bool;
 }
 
-/// `pc`: where it begins. `place`, `exit`: where the code will be, and the way out.
-pub fn make(from: &mut impl Source, pc: u64, user: bool, mode: Mode, place: usize, exit: usize, sites: &mut Vec<Site>) -> Made {
+/// `pc`: where it begins. `place`, `exit`: where the code will be, and the way out. `misses`: the ways out for addresses that are not in the table, of the
+/// kernel and of programs, to read and to write.
+pub fn make(from: &mut impl Source, pc: u64, user: bool, mode: Mode, place: usize, exit: usize, misses: [usize; 4], sites: &mut Vec<Site>) -> Made {
     let mut m = Maker { a: Asm::default(), sites, place, exit, user, cold: vec![] };
     let mut marks = vec![];
     // Every loop comes by the beginning of some block.
@@ -529,7 +567,15 @@ pub fn make(from: &mut impl Source, pc: u64, user: bool, mode: Mode, place: usiz
         for f in &from { m.a.fix(Fix(f.0)) }
         match what {
             Cold::Site(s) => m.out(s),
-            Cold::Address(r, s) => { if r != T0 { m.a.mov(true, T0, r) } m.out(s) }
+            Cold::Address(r, s) => {
+                let Site::Memory { at, write, user, .. } = s else { unreachable!() };
+                if r != T0 { m.a.mov(true, T0, r) }
+                let again = m.a.adr(T2);
+                m.a.fix_to(again, at as usize - place);
+                m.exit = misses[user as usize * 2 + write as usize];
+                m.out(s);
+                m.exit = exit
+            }
             Cold::Edge(to) => { let cond = (place + from[0].0) as u32; m.edge(to, cond) }
             Cold::Look => { if user { m.load(T0, jit(ADDRESS)) } m.out(Site::Go) }
         }
