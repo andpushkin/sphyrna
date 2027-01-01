@@ -14,6 +14,8 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 WORK = os.path.join(ROOT, "target/machine")
 IMAGES = "https://cloud-images.ubuntu.com/minimal/releases/resolute/release"
 KIND = {"x86-64": "amd64", "arm64": "arm64"}.get(sys.argv[1] if len(sys.argv) == 2 else "") or sys.exit(__doc__)
+# What a run writes. Each kind has its own, so that both can run at the same time.
+OWN = os.path.join(WORK, KIND)
 SPHYRNA = os.environ.get("SPHYRNA", os.path.join(ROOT, "target/release/sphyrna"))
 LIMIT = float(os.environ.get("LIMIT", 400))
 MIB = 1 << 20
@@ -31,7 +33,7 @@ def fetch(directory, name):
     return to
 def disk(name, content, size=0):
     """A disk that begins with this. What comes after a script must be nothing to its reader, so it is filled with line ends."""
-    path = os.path.join(WORK, name)
+    path = os.path.join(OWN, name)
     with open(path, "wb") as f:
         f.write(content + b"\n" * (-len(content) % 4096))
         if size: f.truncate(size)
@@ -71,7 +73,7 @@ def through_the_door(path):
     except OSError as e: check("a connection into the machine", False, e)
 
 def main():
-    os.makedirs(WORK, exist_ok=True)
+    os.makedirs(OWN, exist_ok=True)
     root = fetch("", f"ubuntu-26.04-minimal-cloudimg-{KIND}.squashfs")
     kernel = fetch("unpacked/", f"ubuntu-26.04-minimal-cloudimg-{KIND}-vmlinuz-generic")
     server = http.server.ThreadingHTTPServer((own_address(), 0), Server)
@@ -84,10 +86,10 @@ def main():
         with open(os.path.join(HERE, n)) as f: files[os.path.basename(n)] = f.read()
     settings = {"url": "http://%s:%d/" % server.server_address[:2], "sum": hashlib.sha256(DATA).hexdigest(), "files": files}
     script = disk("script", f"SETTINGS = {settings!r}\nexec(compile(SETTINGS['files']['inside.py'], 'inside.py', 'exec'))\n".encode())
-    raw, files_disk, door = disk("raw", b"", 64 * MIB), disk("files", b"", 256 * MIB), os.path.join(WORK, "door")
+    raw, files_disk, door = disk("raw", b"", 64 * MIB), disk("files", b"", 256 * MIB), os.path.join(OWN, "door")
     if os.path.exists(door): os.remove(door)
     # The socket is in the directory where this runs, since the path of a socket has to be short.
-    os.chdir(WORK)
+    os.chdir(OWN)
     command = [SPHYRNA, "boot", "--memory", "1024", "--net", "--forward", "./door=77", "--kernel", kernel, "--append",
                "console=ttyS0 quiet root=/dev/vda rootfstype=squashfs ro mitigations=off net.ifnames=0 panic=-1 init=/usr/bin/python3 -- /dev/vdb",
                "--disk", root + ",ro", "--disk", script + ",ro", "--disk", raw, "--disk", files_disk]

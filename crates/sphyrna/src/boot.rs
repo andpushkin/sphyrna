@@ -14,12 +14,11 @@ const USAGE: &str = "usage: sphyrna boot IMAGE[,ro|,temporary] [OPTION]...      
 
 /// What is around the processor, made once there is memory.
 pub type Devices = Box<dyn FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>>;
-type Engine = fn(Option<&File>, Options, Devices) -> End;
-/// For machines that need more than KVM. Only `sphyrna-emulate` has them.
-pub struct Emulators { pub x86: Engine, pub arm64: Engine }
+/// What runs the code of a machine for one architecture. Each program of sphyrna has one: `sphyrna` has KVM, a module translates and interprets.
+pub struct Engine { pub guest: &'static str, pub native: bool, pub run: fn(Option<&File>, Options, Devices) -> End }
 
-/// With the arguments after `boot`. Without emulators another program does what needs one.
-pub fn main(args: impl Iterator<Item = OsString>, emulators: Option<Emulators>) -> ! {
+/// With the arguments after `boot`. What the engine cannot do is for a module.
+pub fn main(args: impl Iterator<Item = OsString>, engine: Engine) -> ! {
     let given: Vec<OsString> = args.collect();
     let mut args = given.iter().cloned();
     let mut o = Options { interpret: false, processors: 1, memory: 2048 << 20, append: None, initrd: None, level: None, x87: None };
@@ -53,14 +52,14 @@ pub fn main(args: impl Iterator<Item = OsString>, emulators: Option<Emulators>) 
         }
     }
     if kernel.is_none() && (disks.is_empty() || o.initrd.is_some()) { fail(USAGE) }
-    // An image says by its boot loader what it is for.
-    let for_arm = match &kernel { Some(k) => arm::boot::is_kernel(k), None => disks.iter().find_map(|d| sphyrna_machine::uefi::guest(&open(path_of(d).0.into())).ok()?).is_some_and(|g| std::ptr::eq(g, &sphyrna_machine::uefi::ARM)) };
-    let engine = match emulators {
-        Some(e) => if for_arm { e.arm64 } else { e.x86 },
-        None if !o.interpret && can_run(for_arm) => native,
-        None => crate::module("sphyrna-emulate", given),
+    // An image says by its boot loader what it is for. Without one, the machine for x86-64 says what is missing.
+    let guest = match &kernel {
+        Some(k) => if arm::boot::is_kernel(k) { "aarch64" } else { "x86_64" },
+        None => disks.iter().find_map(|d| sphyrna_machine::uefi::guest(&open(path_of(d).0.into())).ok()?).map_or("x86_64", |g| g.architecture),
     };
-    // Nothing was touched until here, as the other program begins again.
+    if engine.native && (o.interpret || guest != engine.guest || !kvm()) { crate::launch::module("machine", guest, given) }
+    if guest != engine.guest { fail(&format!("this is for {guest}, and not for {}", engine.guest)) }
+    // Nothing was touched until here, as a module begins again.
     if let Some(l) = lock {
         let f = File::options().write(true).create(true).truncate(false).open(l).unwrap_or_else(|e| fail(&format!("--lock: {e}")));
         if f.try_lock().is_err() { fail("this machine runs already") }
@@ -88,7 +87,7 @@ pub fn main(args: impl Iterator<Item = OsString>, emulators: Option<Emulators>) 
         }
         all
     });
-    let end = engine(kernel.as_ref(), o, devices);
+    let end = (engine.run)(kernel.as_ref(), o, devices);
     sphyrna_machine::terminal::restore();
     std::process::exit(match end { End::Off => 0, End::Reset => 3 })
 }
@@ -101,10 +100,8 @@ pub struct Options {
     pub level: Option<String>, pub x87: Option<String>,
 }
 
-/// Whether the processor can run such a machine itself. On x86-64 a missing KVM is an error and no reason to be slow.
-fn can_run(arm: bool) -> bool {
-    if cfg!(target_arch = "aarch64") { arm && File::options().read(true).write(true).open("/dev/kvm").is_ok() } else { !arm }
-}
+/// Whether the processor can run machines itself. On x86-64 a missing KVM is an error and no reason to be slow.
+fn kvm() -> bool { cfg!(target_arch = "x86_64") || File::options().read(true).write(true).open("/dev/kvm").is_ok() }
 
 /// The file of a disk, and how it is used if that is said.
 fn path_of(d: &str) -> (&str, Option<Access>) { match d.rsplit_once(',') { Some((p, "ro")) => (p, Some(Access::Read)), Some((p, "temporary")) => (p, Some(Access::Temporary)), _ => (d, None) } }
@@ -128,20 +125,6 @@ pub fn load(m: &mut sphyrna_machine::pc::Machine, kernel: Option<&File>, o: Opti
     }
 }
 
-/// A machine that the processor of this computer runs itself.
-#[cfg(target_arch = "x86_64")]
-fn native(kernel: Option<&File>, o: Options, devices: Devices) -> End {
-    let run = move || -> std::io::Result<End> {
-        use sphyrna_machine::pc::Machine;
-        let vm = sphyrna_kvm::pc::Vm::new(o.processors)?;
-        let mut m = Machine::native(o.memory, o.processors, vm.raise()?)?;
-        for d in devices(&m.ram, &m.kick) { m.add(d) }
-        m.describe();
-        let start = load(&mut m, kernel, o);
-        vm.run(m, start)
-    };
-    run().unwrap_or_else(|e| fail(&format!("KVM: {e} (--interp does without it, slowly)")))
-}
 /// Without fixed ACPI hardware Linux prefers UEFI or the BIOS for a reset, which are not here.
 fn with_reboot(mut line: String) -> String {
     if !line.split(' ').any(|w| w.starts_with("reboot=")) {
@@ -160,18 +143,6 @@ pub fn load_arm(m: &mut arm::Machine, kernel: Option<&File>, o: &Options) -> arm
         // Kernels with random addresses keep their page tables from programs, which makes every system call slower.
         None => m.image(&format!("{line} nokaslr")).unwrap_or_else(|e| fail(&format!("cannot start: {e}"))),
     }
-}
-
-#[cfg(target_arch = "aarch64")]
-fn native(kernel: Option<&File>, o: Options, devices: Devices) -> End {
-    let run = move || -> std::io::Result<End> {
-        let vm = sphyrna_kvm::native::Vm::new(o.processors)?;
-        let mut m = arm::Machine::native(o.memory, o.processors, vm.kind, vm.raise()?)?;
-        for d in devices(&m.ram, &m.kick) { m.add(d) }
-        let start = load_arm(&mut m, kernel, &o);
-        vm.run(m, start)
-    };
-    run().unwrap_or_else(|e| fail(&format!("KVM: {e}")))
 }
 
 fn open(p: OsString) -> File { File::open(&p).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display()))) }

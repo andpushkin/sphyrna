@@ -23,14 +23,17 @@ rm -rf dist
 mkdir -p "$out" dist
 
 # The one that people start, and those that it starts.
-PROGRAMS=(sphyrna sphyrna-emulate sphyrna-program)
+MODULES=(sphyrna-machine-x86_64 sphyrna-machine-aarch64)
+[ "$machine" = x86_64 ] || MODULES+=(sphyrna-program-x86_64)
 # build FOLDER IMAGE [OPTION]...: the programs, made in a container, in FOLDER
 build() {
     local folder=$1 image=$2 p; shift 2
-    for p in "${PROGRAMS[@]}"; do [ ! -e "$folder/$p" ] || rm "$folder/$p"; done
+    rm -rf "${folder:?}/modules"; mkdir -p "$folder/modules"
     docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" -e "CARGO_HOME=$PWD/$out/cargo" "$@" "$image" \
         sh -c 'PATH=/cargo/bin:$PATH exec cargo build --release --locked -p sphyrna --target-dir "$1"' sh "$folder"
-    for p in "${PROGRAMS[@]}"; do strip -o "$folder/$p" "$folder/release/$p"; done
+    tests/modules.sh "$folder/release"
+    strip -o "$folder/sphyrna" "$folder/release/sphyrna"
+    for p in "${MODULES[@]}"; do strip -o "$folder/modules/$p" "$folder/release/$p"; done
 }
 wanted() { local k; for k in "${formats[@]}"; do case " $* " in *" $k "*) return ;; esac; done; return 1; }
 formats=("$@")
@@ -47,7 +50,7 @@ for f in "${formats[@]}"; do
     if [ "$f" = tar.gz ]; then
         name=sphyrna-$VERSION-linux-$machine
         rm -rf "${out:?}/$name"; mkdir "$out/$name"
-        cp -r "${PROGRAMS[@]/#/$FOLDER/}" README.md LICENSE docs "$out/$name/"
+        cp -r "$FOLDER/sphyrna" "$FOLDER"/modules/* README.md LICENSE docs "$out/$name/"
         tar -C "$out" --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
     else nfpm package --config packaging/nfpm.yaml --packager "$f" --target dist/; fi
 done

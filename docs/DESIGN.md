@@ -120,10 +120,9 @@ only), guests other than x86-64, i386 and arm64, nested virtualization, AVX-512,
 | `sphyrna-machine` | devices; the platform of each guest architecture, now `pc`; snapshots | little |
 | `sphyrna` | command line, configuration, control API | no |
 
-**Three programs.** Only what a job needs is loaded. `sphyrna` has the command line, containers, and the machines that KVM runs
-alone. For others it starts `sphyrna-emulate`, which translates and interprets machines, or `sphyrna-program` for a single
-program; each takes the place of `sphyrna` in the same process. They are found next to it, or in `../lib/sphyrna`. Programs and not
-libraries that are loaded at run time, because Rust has no stable interface for those, they would need `unsafe`, and the static packages could not use them.
+**Modules.** A job loads one engine only. `sphyrna` has the command line, containers and the native engine, KVM. For a guest of another architecture a module
+takes its place in the same process, such as `sphyrna-machine-x86_64`. Programs and not libraries, as
+[MODULES.md](MODULES.md) explains, with what a new architecture needs.
 
 From elsewhere: [rust-vmm](https://github.com/rust-vmm) for KVM, guest memory and
 virtio queues, `iced-x86` for decoding, and device back ends over vhost-user, so

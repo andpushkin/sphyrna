@@ -1,5 +1,6 @@
 //! One x86-64 or 32-bit x86 program, on the kernel of this computer.
 use crate::fail;
+use crate::launch::USAGE;
 use sphyrna_jit::Exit;
 use sphyrna_linux::Flow;
 use sphyrna_x86::{Cpu, Trap};
@@ -8,8 +9,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 static INTERP: AtomicBool = AtomicBool::new(false);
-
-const USAGE: &str = "usage: sphyrna [--interp] [--ordered] [--cpu v1|v2|v3] [--x87 f80|f64] [--native LIST] [--sysroot DIR] [--argv0 NAME] [--] PROGRAM [ARGUMENTS]\n       sphyrna boot --help";
 
 pub fn main(mut args: std::iter::Peekable<impl Iterator<Item = OsString>>) {
     let (mut interp, mut ordered, mut sysroot, mut argv0, mut program, mut native) = (false, false, None::<PathBuf>, None, None, None::<String>);

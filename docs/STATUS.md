@@ -227,16 +227,18 @@ translation and interpreted system instructions. box86 and box64 cannot run a wh
 
 ### Memory of sphyrna itself
 
-sphyrna is three programs, and only the one that a job needs is loaded ([why](DESIGN.md#3-parts)). How much of their files is in memory while they run,
+Only the engine that a job needs is loaded ([how](MODULES.md)). How much of the files of sphyrna is in memory while they run,
 without the guest's memory and what is allocated. Linux can drop nearly all of it at any time, as it is on the disk too:
 
-| | size of the file | in memory | as one program, 3.0 MB |
+| | size of the file | in memory | all in one program, 3.0 MB |
 |---|---|---|---|
-| `sphyrna`, also for machines that KVM runs alone | 1.3 MB | not measured | not measured |
-| `sphyrna-program`, one of the loops above | 1.8 MB | 1.6 MB | 2.4 MB |
-| `sphyrna-emulate`, Linux 5.15 for x86-64 with `--interp` | 2.6 MB | 1.9 MB | 2.5 MB |
+| `sphyrna`, also for machines that KVM runs | 1.3 MB | not measured | not measured |
+| `sphyrna-program-x86_64`, one of the loops above | 1.8 MB | 1.6 MB | 2.4 MB |
+| `sphyrna-machine-x86_64`, Linux 7.0 | 2.2 MB | 2.0 MB | not measured |
+| the same with `--interp` | | 1.9 MB | 2.5 MB, with Linux 5.15 |
+| `sphyrna-machine-aarch64`, Linux 7.0 | 1.3 MB | 1.1 MB | not measured |
 
-Starting the second program takes 0.6 ms, once.
+Starting a module takes 0.6 ms, once.
 
 - **Measured with:** the phone, Linux 7.3.10, which has no KVM
 - **Again:** the sums of `Rss` in `/proc/PID/smaps` for the lines with these files. There is no script for this table
@@ -463,6 +465,11 @@ For arm64 guests:
   through it the code of others.
 - **Large pages**, `tests/boot/pages.py`: run inside of the guest, it checks that all of such a page is forgotten when it goes.
 
+## Modules
+
+`tests/modules.sh` looks at the functions in the built programs: each has its own engine and no other. `packaging/build.sh` runs it on what it packs, in CI for both
+kinds of computer. It found a program with a foreign engine when it was given one.
+
 ## A whole machine, tested in CI
 
 `tests/machine/run.py x86-64` or `arm64` boots Ubuntu 26.04 with the installed program, and works without root. A small
@@ -502,7 +509,7 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 
 ## Unit tests
 
-`cargo test --workspace` runs 187 tests on arm64 and x86-64 together. No computer runs all of them:
+`cargo test --workspace` runs 189 tests on arm64 and x86-64 together. No computer runs all of them:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|

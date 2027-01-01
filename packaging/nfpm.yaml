@@ -20,12 +20,8 @@ contents:
     dst: /usr/bin/sphyrna
     expand: true
     file_info: { mode: 0755 }
-  - src: ${FOLDER}/sphyrna-emulate
-    dst: /usr/lib/sphyrna/sphyrna-emulate
-    expand: true
-    file_info: { mode: 0755 }
-  - src: ${FOLDER}/sphyrna-program
-    dst: /usr/lib/sphyrna/sphyrna-program
+  - src: ${FOLDER}/modules/*
+    dst: /usr/lib/sphyrna/
     expand: true
     file_info: { mode: 0755 }
   - src: README.md
