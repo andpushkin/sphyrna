@@ -1,6 +1,6 @@
 # Status
 
-31 December 2026. Unless it says otherwise, numbers are from one phone, a Galaxy S20 FE (Snapdragon 865,
+1 January 2027. Unless it says otherwise, numbers are from one phone, a Galaxy S20 FE (Snapdragon 865,
 Linux 7.3, no KVM), with Ubuntu 26.04 programs for x86-64 and arm64.
 
 ## The steps of the plan
@@ -132,26 +132,52 @@ translation and interpreted system instructions. box86 and box64 cannot run a wh
 Ubuntu 24.04 for arm64 (minimal cloud image, kernel 6.8), one processor, one engine after the other. QEMU with TCG
 had the same kernel and disk image, `-M virt,gic-version=3,dtb-randomness=off -cpu cortex-a76`. (With a random address for the kernel
 Linux keeps its page tables from programs, which slows system calls down. sphyrna gives no such number, so QEMU does not either.)
-The machine has nothing but a shell. The middle one of three runs, on the fast cores of the processor only:
+The machine has nothing but a shell. The best of five runs, on the fast cores of the processor only:
 
 - **Measured with:** the laptop, Linux 7.0.0-56-generic, QEMU 8.2.2 (TCG; its KVM cannot run arm64 on x86-64)
 - **Again:** `tests/bench/shell_host_x86-64.sh`
 
 | | sphyrna | QEMU | sphyrna is faster |
 |---|---|---|---|
-| Python, 3 million rounds of a loop | 0.67 s | 3.47 s | 5.2× |
-| `sha256sum` of 60 MB | 0.09 s | 0.41 s | 4.6× |
-| `gzip` of the Python binary | 0.35 s | 1.22 s | 3.5× |
-| `/bin/true` 300 times | 0.24 s | 6.34 s | 26× |
-| `find /usr`, first and second time | 0.20, 0.04 s | 1.68, 0.30 s | 8×, 8× |
-| `awk`, 2 million `sin` and `sqrt` | 0.23 s | 2.79 s | 12× |
-| OpenSSL AES-128-GCM, blocks of 16 KiB (more is better) | 2,427 MB/s | 229 MB/s | 11× |
+| Python, 3 million rounds of a loop | 0.58 s | 3.70 s | 6.4× |
+| `sha256sum` of 60 MB | 0.08 s | 0.40 s | 5× |
+| `gzip` of the Python binary | 0.35 s | 0.89 s | 2.5× |
+| `/bin/true` 300 times | 0.24 s | 4.68 s | 20× |
+| `find /usr`, first and second time | 0.13, 0.04 s | 0.81, 0.29 s | 6×, 7× |
+| `awk`, 2 million `sin` and `sqrt` | 0.20 s | 1.53 s | 7.7× |
+| OpenSSL AES-128-GCM, blocks of 16 KiB (more is better) | 2,518 MB/s | 240 MB/s | 10× |
 
-SHA-256 and AES use the instructions that both processors have for them. An earlier table here had higher factors for some rows: those runs
-were not kept on the fast cores.
+SHA-256 and AES use the instructions that both processors have for them. Earlier tables here had higher factors for some rows, up to 26×. They gave the
+middle of three runs, and a service of that computer (`auto-cpufreq`) turns turbo off and on, which had slowed more runs of QEMU.
 
 A boot to the login prompt took 13 to 18 s, of which 2 s or more are for the copy of the disk image that `temporary` makes.
 QEMU (as a cortex-a57) had not got there after 55 s.
+
+### A kernel built in an arm64 container on x86-64
+
+The same Ubuntu 24.04 container for arm64 builds Linux 6.18.71 with its own GCC, packs 60 MB of the sources with 7-Zip, and the new kernel boots
+until its first program runs. The configuration is `tinyconfig` and a console, with even less. One run each, one engine after the other, on the
+fast cores only. The boot is the middle one of five.
+
+- **Measured with:** the laptop, Linux 7.0.0-56-generic, Docker 29.1.3, QEMU 8.2.2; GCC 13.3.0 in all containers
+- **Again:** `tests/bench/kernel_build_host_x86-64.sh`, or with the names of some cases, such as `sphyrna qemu-system`. All of them take two hours and a half
+
+| case | where the container runs | processors | build | 7-Zip | boot | clock |
+|---|---|---|---|---|---|---|
+| `sphyrna` | Docker in a machine of sphyrna, with KVM | 1 | 518 s | 30.9 s | 0.12 s | 3.6 GHz |
+| `qemu-system` | the same disk in a machine of QEMU, without KVM | 1 | 2,875 s | 64.7 s | 0.22 s | 3.6 GHz |
+| `qemu-system-smp` | the same | 8 | 760 s | 104.3 s | 0.30 s | 3.5 GHz |
+| `qemu-system-kvm` | the same with KVM | | `invalid accelerator kvm` | | | |
+| `qemu-user` | the computer's Docker with `binfmt_misc` and QEMU | 1 | 2,131 s | 217.3 s | cannot | 3.8 GHz |
+| `qemu-user-smp` | the same | 8 | 486 s | 210.3 s | cannot | 3.5 GHz |
+| `cross` | no emulator: an x86-64 container with a cross compiler and an x86-64 7-Zip | 1 | 209 s | 19.8 s | | 3.7 GHz |
+
+- With one processor each, sphyrna builds 5.5 times as fast as QEMU's machine and 4.1 times as fast as QEMU for single programs. It needs 2.5 times as long as
+  the cross compiler, which is another program and so only a hint at what translation costs.
+- A machine of sphyrna on x86-64 has only one processor. With eight, QEMU for single programs is 6 % faster than that, and QEMU's machine still slower.
+- All arm64 compilers made the same kernel, to the last bit (`ba9b321416a16349`). That of the cross compiler differs.
+- The clock is the average of the fastest processor in each second of the build. QEMU for single programs is the one that the
+  computer's `binfmt_misc` has, here also 8.2.2.
 
 ### An arm64 machine on arm64
 

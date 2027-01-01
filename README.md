@@ -13,7 +13,8 @@ It never needs root. [Website](https://andpushkin.github.io/sphyrna/)
 | **arm64** machines, **with KVM** | run by the processor itself | translated, with KVM's page tables |
 | **arm64** machines, **without KVM** | interpreted (`--interp`), slow | interpreted (`--interp`), slow |
 
-Translated arm64 machines are 3.5 to 26 times as fast as QEMU without KVM in [what was measured](#speed). QEMU has no KVM for a machine of the
+Translated arm64 machines build a Linux kernel 5.5 times as fast as those of QEMU without KVM, and other jobs 2 to 20 times as fast
+([what was measured](#speed), with one processor each). QEMU has no KVM for a machine of the
 other architecture. The aim is the flexibility of QEMU/KVM with, where the workload allows it, the speed of box86/box64.
 
 ```sh
@@ -71,14 +72,32 @@ cargo install --git https://github.com/andpushkin/sphyrna sphyrna
 
 ## Speed
 
+An arm64 GCC in an arm64 Ubuntu container of Docker builds a small Linux kernel on an x86-64 computer, 7-Zip packs 60 MB in the same container, and the new
+kernel boots ([details](docs/STATUS.md#a-kernel-built-in-an-arm64-container-on-x86-64)):
+
+| | processors | build | 7-Zip | boot |
+|---|---|---|---|---|
+| **sphyrna**, Docker in a machine, with KVM | 1 | **518 s** | **31 s** | **0.12 s** |
+| QEMU, the same machine, without KVM | 1 | 2,875 s | 65 s | 0.22 s |
+| QEMU, the same machine, without KVM | 8 | 760 s | 104 s | 0.30 s |
+| QEMU, the same machine, with KVM | | refuses: its KVM here is for x86-64 only | | |
+| QEMU for single programs (binfmt), the computer's Docker | 1 | 2,131 s | 217 s | cannot |
+| QEMU for single programs (binfmt), the computer's Docker | 8 | 486 s | 210 s | cannot |
+| no emulator: an x86-64 cross compiler | 1 | 209 s | 20 s | |
+
+With eight processors, QEMU for single programs builds a little faster than sphyrna with its one.
+
+- **Measured with:** Core Ultra 7 155H, Linux 7.0.0-56-generic on the host, QEMU 8.2.2, Linux 6.18.71 built by GCC 13.3.0, minimal configuration
+- **Again:** `tests/bench/kernel_build_host_x86-64.sh`
+
 Small jobs in an arm64 machine on an x86-64 computer, Ubuntu 24.04 with nothing but a shell ([details](docs/STATUS.md#an-arm64-machine-on-x86-64)):
 
 | | sphyrna | QEMU | sphyrna is faster |
 |---|---|---|---|
-| Python loop | 0.67 s | 3.47 s | 5.2× |
-| start 300 programs | 0.24 s | 6.34 s | 26× |
-| `gzip` of the Python binary | 0.35 s | 1.22 s | 3.5× |
-| AES-128-GCM | 2,427 MB/s | 229 MB/s | 11× |
+| Python loop | 0.58 s | 3.70 s | 6.4× |
+| start 300 programs | 0.24 s | 4.68 s | 20× |
+| `gzip` of the Python binary | 0.35 s | 0.89 s | 2.5× |
+| AES-128-GCM | 2,518 MB/s | 240 MB/s | 10× |
 
 - **Measured with:** Core Ultra 7 155H, Linux 7.0.0-56-generic on the host, QEMU 8.2.2 without KVM (TCG)
 - **Again:** `tests/bench/shell_host_x86-64.sh`
@@ -162,7 +181,8 @@ On x86-64 the options of `sphyrna PROGRAM` do not exist, since the program just 
 On x86-64, against QEMU and against no emulator at all:
 
 ```sh
-tests/bench/shell_host_x86-64.sh              # small jobs in an arm64 machine; two minutes
+tests/bench/shell_host_x86-64.sh              # small jobs in an arm64 machine; ten minutes
+tests/bench/kernel_build_host_x86-64.sh       # a kernel, 7-Zip and a boot in an arm64 container; hours, without arguments
 tests/bench/containers_host_x86-64.sh         # x86-64 containers
 ```
 

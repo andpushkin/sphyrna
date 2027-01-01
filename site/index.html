@@ -78,10 +78,10 @@ footer{padding:28px max(5vw,20px,(100vw - 1120px)/2);display:flex;flex-wrap:wrap
   </div>
   <figure>
     <div class="race">
-      <div class="us"><i style="--part:.038"></i><span><strong>0.24 s</strong> sphyrna</span></div>
-      <div><i style="--part:1"></i><span><strong>6.34 s</strong> QEMU</span></div>
+      <div class="us"><i style="--part:.18"></i><span><strong>8.6 min</strong> sphyrna</span></div>
+      <div><i style="--part:1"></i><span><strong>47.9 min</strong> QEMU</span></div>
     </div>
-    <figcaption>Drawn to scale: starting 300 small programs in an arm64 machine on an x86-64 computer. This is the largest difference that was measured; <a href="#speed">the others</a> are between 3.5 and 12 times.</figcaption>
+    <figcaption>Drawn to scale: building a small Linux kernel in an arm64 container on an x86-64 computer, each in a machine with one processor. <a href="#speed">Other jobs</a> are 2 to 20 times as fast.</figcaption>
   </figure>
 </section>
 
@@ -137,17 +137,19 @@ sudo dnf install sphyrna</code></pre>
 
 <section class="band" id="speed">
   <h2>Speed</h2>
-  <p>Small jobs in an arm64 machine on an x86-64 computer:</p>
+  <p>Jobs in an arm64 machine with one processor on an x86-64 computer:</p>
   <div class="wide after"><table class="speed">
     <thead><tr><th></th><th>sphyrna</th><th>QEMU</th><th>faster</th></tr></thead>
     <tbody>
-      <tr><th>Start 300 programs</th><td>0.24 s</td><td>6.34 s</td><td>26×</td></tr>
-      <tr><th>AES-128-GCM</th><td>2427 MB/s</td><td>229 MB/s</td><td>11×</td></tr>
-      <tr><th>Python loop</th><td>0.67 s</td><td>3.47 s</td><td>5.2×</td></tr>
-      <tr><th>gzip</th><td>0.35 s</td><td>1.22 s</td><td>3.5×</td></tr>
+      <tr><th>Build a Linux kernel</th><td>518 s</td><td>2875 s</td><td>5.5×</td></tr>
+      <tr><th>Start 300 programs</th><td>0.24 s</td><td>4.68 s</td><td>20×</td></tr>
+      <tr><th>AES-128-GCM</th><td>2518 MB/s</td><td>240 MB/s</td><td>10×</td></tr>
+      <tr><th>Python loop</th><td>0.58 s</td><td>3.70 s</td><td>6.4×</td></tr>
+      <tr><th>gzip</th><td>0.35 s</td><td>0.89 s</td><td>2.5×</td></tr>
+      <tr><th>7-Zip, 60 MB</th><td>31 s</td><td>65 s</td><td>2.1×</td></tr>
     </tbody>
   </table></div>
-  <p class="after note">Core Ultra 7 155H, Linux 7.0.0-56-generic, QEMU 8.2.2 without KVM: QEMU cannot use KVM for a machine of another architecture. Try it yourself with <code>tests/bench/shell_host_x86-64.sh</code>.</p>
+  <p class="after note">Core Ultra 7 155H, Linux 7.0.0-56-generic, QEMU 8.2.2 without KVM: QEMU cannot use KVM for a machine of another architecture. Given eight processors, QEMU builds the kernel in 760 s. Try it yourself with <code>tests/bench/kernel_build_host_x86-64.sh</code> and <code>shell_host_x86-64.sh</code>.</p>
   <p class="after">x86-64 containers on x86-64 are as fast as with the Docker of the computer: a Python loop takes 0.96 s instead of 0.94 s.</p>
 </section>
 
