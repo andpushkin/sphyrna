@@ -58,7 +58,7 @@ From then on it is updated with the rest of the system. For others, each
 | Fedora, RHEL without the repository | `sudo dnf install ./sphyrna-*.rpm` |
 | Arch Linux | `sudo pacman -U sphyrna-*.pkg.tar.zst` |
 | Alpine | `sudo apk add --allow-untrusted ./sphyrna_*.apk` |
-| Any other | one program without libraries in the `.tar.gz` |
+| Any other | programs without libraries in the `.tar.gz`; keep the three of them together |
 
 The last two cannot take the graphics and C libraries of an arm64 computer for x86-64 programs: use `--sysroot` there.
 On x86-64, sphyrna is fast only if you may open `/dev/kvm`.

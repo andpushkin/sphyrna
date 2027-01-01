@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds all packages for the processor of this computer, arm64 or x86-64, and puts them into dist/:
-# .deb, .rpm, for Arch Linux and Alpine, and a .tar.gz with one program that needs no libraries.
+# .deb, .rpm, for Arch Linux and Alpine, and a .tar.gz with programs that need no libraries.
 #
 #   packaging/build.sh             all
 #   packaging/build.sh deb rpm     only these, of: deb rpm archlinux apk tar.gz
@@ -22,13 +22,15 @@ out=target/packages
 rm -rf dist
 mkdir -p "$out" dist
 
-# build FOLDER IMAGE [OPTION]...: the program, made in a container, as FOLDER/sphyrna
+# The one that people start, and those that it starts.
+PROGRAMS=(sphyrna sphyrna-emulate sphyrna-program)
+# build FOLDER IMAGE [OPTION]...: the programs, made in a container, in FOLDER
 build() {
-    local folder=$1 image=$2; shift 2
-    [ ! -e "$folder/sphyrna" ] || rm "$folder/sphyrna"
+    local folder=$1 image=$2 p; shift 2
+    for p in "${PROGRAMS[@]}"; do [ ! -e "$folder/$p" ] || rm "$folder/$p"; done
     docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" -e "CARGO_HOME=$PWD/$out/cargo" "$@" "$image" \
-        sh -c 'PATH=/cargo/bin:$PATH exec cargo build --release --locked --bin sphyrna --target-dir "$1"' sh "$folder"
-    strip -o "$folder/sphyrna" "$folder/release/sphyrna"
+        sh -c 'PATH=/cargo/bin:$PATH exec cargo build --release --locked -p sphyrna --target-dir "$1"' sh "$folder"
+    for p in "${PROGRAMS[@]}"; do strip -o "$folder/$p" "$folder/release/$p"; done
 }
 wanted() { local k; for k in "${formats[@]}"; do case " $* " in *" $k "*) return ;; esac; done; return 1; }
 formats=("$@")
@@ -41,11 +43,11 @@ fi
 if wanted apk tar.gz; then build "$out/static" rust:1-alpine; fi
 
 for f in "${formats[@]}"; do
-    case $f in apk | tar.gz) export PROGRAM=$out/static/sphyrna ;; *) export PROGRAM=$out/glibc/sphyrna ;; esac
+    case $f in apk | tar.gz) export FOLDER=$out/static ;; *) export FOLDER=$out/glibc ;; esac
     if [ "$f" = tar.gz ]; then
         name=sphyrna-$VERSION-linux-$machine
         rm -rf "${out:?}/$name"; mkdir "$out/$name"
-        cp -r "$PROGRAM" README.md LICENSE docs "$out/$name/"
+        cp -r "${PROGRAMS[@]/#/$FOLDER/}" README.md LICENSE docs "$out/$name/"
         tar -C "$out" --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
     else nfpm package --config packaging/nfpm.yaml --packager "$f" --target dist/; fi
 done

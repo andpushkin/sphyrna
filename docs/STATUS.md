@@ -225,6 +225,22 @@ Then the same machine with nothing but a shell, so that no other program disturb
 About 70 % of the boot is now the guest's own translated code; the rest is the TLB, page faults,
 translation and interpreted system instructions. box86 and box64 cannot run a whole machine, so they are not in this table.
 
+### Memory of sphyrna itself
+
+sphyrna is three programs, and only the one that a job needs is loaded ([why](DESIGN.md#3-parts)). How much of their files is in memory while they run,
+without the guest's memory and what is allocated. Linux can drop nearly all of it at any time, as it is on the disk too:
+
+| | size of the file | in memory | as one program, 3.0 MB |
+|---|---|---|---|
+| `sphyrna`, also for machines that KVM runs alone | 1.3 MB | not measured | not measured |
+| `sphyrna-program`, one of the loops above | 1.8 MB | 1.6 MB | 2.4 MB |
+| `sphyrna-emulate`, Linux 5.15 for x86-64 with `--interp` | 2.6 MB | 1.9 MB | 2.5 MB |
+
+Starting the second program takes 0.6 ms, once.
+
+- **Measured with:** the phone, Linux 7.3.10, which has no KVM
+- **Again:** the sums of `Rss` in `/proc/PID/smaps` for the lines with these files. There is no script for this table
+
 ### 32-bit programs in an x86-64 machine
 
 Alpine 3.25 for x86 (i386) with Linux 5.15 of Ubuntu 22.04, without KVM, on the phone. That kernel unpacks itself in 32-bit code, so up to
