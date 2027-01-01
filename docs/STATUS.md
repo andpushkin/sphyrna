@@ -282,18 +282,23 @@ x86-64. CI does both for each commit. Arch Linux has no official image for arm64
 
 The [website](https://andpushkin.github.io/sphyrna/) is `site/index.html`. The workflow *Page* publishes it, together with an apt and an
 rpm repository of the newest release's packages (`packaging/apt-repo.sh`, `packaging/rpm-repo.sh`), after it has installed from both
-(`packaging/test-repos.sh`). They are signed with the key in the secret `REPO_SIGNING_KEY`. It is made once, and must stay the same:
+(`packaging/test-repos.sh`). They are signed with the key in the secret `REPO_SIGNING_KEY`. Three things are needed once:
+
+1. *Settings, Pages, Source*: "GitHub Actions".
+2. *Settings, Environments, github-pages, Deployment branches*: only `main`. So no other branch can get the key. GitHub may have set this already, but not
+   if the environment was made by a workflow.
+3. The key, as a secret of that environment. It must stay the same:
 
 ```sh
 export GNUPGHOME=$(mktemp -d)
 gpg --batch --passphrase '' --quick-gen-key 'sphyrna packages' rsa4096 sign never
 gpg --batch --armor --export-secret-keys >sphyrna-signing-key.asc    # keep a copy in a safe place
-gh secret set REPO_SIGNING_KEY -R andpushkin/sphyrna <sphyrna-signing-key.asc
+gh secret set REPO_SIGNING_KEY --env github-pages -R andpushkin/sphyrna <sphyrna-signing-key.asc
 ```
 
 ## Unit tests
 
-`cargo test --workspace` runs 153 tests on arm64 and x86-64 together. No computer runs all of them:
+`cargo test --workspace` runs 154 tests on arm64 and x86-64 together. No computer runs all of them:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
@@ -302,7 +307,7 @@ gh secret set REPO_SIGNING_KEY -R andpushkin/sphyrna <sphyrna-signing-key.asc
 | `sphyrna-kvm` | 14 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
 | `sphyrna-x86` | 32 | the manual, FIPS 197, small programs | everywhere |
 | `sphyrna-jit` | 7 | a real x86-64 processor, kernels of a few instructions | arm64 |
-| `sphyrna-thunk`, `sphyrna-linux` | 6, 4 | the tables and structures of x86-64 | arm64 |
+| `sphyrna-thunk`, `sphyrna-linux` | 6, 5 | the tables and structures of x86-64 | arm64 |
 | `sphyrna-a64` | 3 | an assembler, the definition of logical immediates | everywhere; the assembler on arm64 only |
 | `sphyrna-mem`, `sphyrna` | 3, 3 | | everywhere; one of `sphyrna` on arm64 |
 

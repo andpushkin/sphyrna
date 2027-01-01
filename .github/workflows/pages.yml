@@ -3,8 +3,8 @@ name: Page
 # The website, and in apt/ and rpm/ repositories with the packages of the newest release. Publishing replaces everything, so
 # all are always built together.
 #
-# Needs, once: Settings, Pages, Source: "GitHub Actions"; and the secret REPO_SIGNING_KEY, an armored secret RSA key of gpg
-# without a passphrase (see docs/STATUS.md, "Packages"). Nothing is published until then. Everybody who installed from the repositories
+# Needs, once: Settings, Pages, Source: "GitHub Actions", which makes the environment github-pages for the branch main; and in that environment
+# the secret REPO_SIGNING_KEY, an armored secret RSA key of gpg without a passphrase (see docs/STATUS.md, "Packages"). Nothing is published until then. Everybody who installed from the repositories
 # trusts its public key, so a new one makes their updates fail.
 
 on:
@@ -23,8 +23,12 @@ concurrency:
 jobs:
   build:
     name: Build
+    # By hand it can be started on any branch, with what that branch makes of this file. So the key belongs to an environment that GitHub
+    # gives to jobs on main only, whatever the file says. This line is for honest mistakes.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    environment: github-pages
     outputs:
       ready: ${{ steps.key.outputs.ready }}
     steps:
