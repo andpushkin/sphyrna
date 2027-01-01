@@ -214,8 +214,8 @@ impl Asm {
         let base = if size == 4 { 0x3ca0_6800 } else { 0x3c20_6800 | size << 30 };
         self.w(base | (load as u32) << 22 | r(m) << 16 | (scaled as u32) << 12 | r(n) << 5 | r(t))
     }
-    pub fn str_pre(&mut self, t: R, n: R, off: i32) { self.w(0xf800_0c00 | (off as u32 & 0x1ff) << 12 | r(n) << 5 | r(t)) }
-    pub fn ldr_post(&mut self, t: R, n: R, off: i32) { self.w(0xf840_0400 | (off as u32 & 0x1ff) << 12 | r(n) << 5 | r(t)) }
+    pub fn str_pre(&mut self, size: u32, t: R, n: R, off: i32) { self.w(0x3800_0c00 | size << 30 | (off as u32 & 0x1ff) << 12 | r(n) << 5 | r(t)) }
+    pub fn ldr_post(&mut self, size: u32, t: R, n: R, off: i32) { self.w(0x3840_0400 | size << 30 | (off as u32 & 0x1ff) << 12 | r(n) << 5 | r(t)) }
     /// mode: 1 post-index, 2 offset, 3 pre-index.
     pub fn pair(&mut self, load: bool, mode: u32, a: R, b: R, n: R, off: i32) { self.w(0xa800_0000 | mode << 23 | (load as u32) << 22 | ((off >> 3) as u32 & 0x7f) << 15 | r(b) << 10 | r(n) << 5 | r(a)) }
     pub fn vpair(&mut self, load: bool, mode: u32, a: R, b: R, n: R, off: i32) { self.w(0xac00_0000 | mode << 23 | (load as u32) << 22 | ((off >> 4) as u32 & 0x7f) << 15 | r(b) << 10 | r(n) << 5 | r(a)) }
@@ -340,7 +340,7 @@ mod tests {
         t!("ldrsb x1, [x2]", lds_i(true, 0, 1, 2, 0)); t!("ldrsh w1, [x2, #2]", lds_i(false, 1, 1, 2, 2)); t!("ldursw x1, [x2, #-4]", lds_i(true, 2, 1, 2, -4));
         t!("ldr q1, [x2, #16]", vmem_i(true, 4, 1, 2, 16)); t!("stur q1, [x2, #-8]", vmem_i(false, 4, 1, 2, -8)); t!("ldr s1, [x2, #4]", vmem_i(true, 2, 1, 2, 4)); t!("str d1, [x2]", vmem_i(false, 3, 1, 2, 0));
         t!("ldr w1, [x2, x3, lsl #2]", mem_r(true, 2, 1, 2, 3, true)); t!("strb w1, [x2, x3]", mem_r(false, 0, 1, 2, 3, false)); t!("ldrsw x1, [x2, x3, lsl #2]", lds_r(true, 2, 1, 2, 3, true)); t!("ldr q1, [x2, x3]", vmem_r(true, 4, 1, 2, 3, false)); t!("str d1, [x2, x3, lsl #3]", vmem_r(false, 3, 1, 2, 3, true));
-        t!("str x1, [x2, #-8]!", str_pre(1, 2, -8)); t!("ldr x1, [x2], #8", ldr_post(1, 2, 8)); t!("stp x1, x2, [x3, #-16]!", pair(false, 3, 1, 2, 3, -16)); t!("ldp x1, x2, [x3], #16", pair(true, 1, 1, 2, 3, 16)); t!("ldp x1, x2, [x3, #16]", pair(true, 2, 1, 2, 3, 16)); t!("stp q1, q2, [x3, #32]", vpair(false, 2, 1, 2, 3, 32));
+        t!("str w1, [x2, #-4]!", str_pre(2, 1, 2, -4)); t!("ldr w1, [x2], #4", ldr_post(2, 1, 2, 4)); t!("str x1, [x2, #-8]!", str_pre(3, 1, 2, -8)); t!("ldr x1, [x2], #8", ldr_post(3, 1, 2, 8)); t!("stp x1, x2, [x3, #-16]!", pair(false, 3, 1, 2, 3, -16)); t!("ldp x1, x2, [x3], #16", pair(true, 1, 1, 2, 3, 16)); t!("ldp x1, x2, [x3, #16]", pair(true, 2, 1, 2, 3, 16)); t!("stp q1, q2, [x3, #32]", vpair(false, 2, 1, 2, 3, 32));
         t!("ldapr x1, [x2]", ldapr(3, 1, 2)); t!("ldaprb w1, [x2]", ldapr(0, 1, 2)); t!("stlr w1, [x2]", stlr(2, 1, 2)); t!("dmb ish", dmb_ish()); t!("dmb ishld", dmb_ishld());
         t!("ldaddal x1, x2, [x3]", atomic(0, 3, 1, 2, 3)); t!("ldclralb w1, w2, [x3]", atomic(1, 0, 1, 2, 3)); t!("ldeoral w1, w2, [x3]", atomic(2, 2, 1, 2, 3)); t!("ldsetalh w1, w2, [x3]", atomic(3, 1, 1, 2, 3)); t!("swpal x1, x2, [x3]", atomic(8, 3, 1, 2, 3)); t!("casal x1, x2, [x3]", casal(3, 1, 2, 3));
         t!("and v1.16b, v2.16b, v3.16b", vand(1, 2, 3)); t!("bic v1.16b, v2.16b, v3.16b", vbic(1, 2, 3)); t!("orr v1.16b, v2.16b, v3.16b", vorr(1, 2, 3)); t!("eor v1.16b, v2.16b, v3.16b", veor(1, 2, 3)); t!("bsl v1.16b, v2.16b, v3.16b", vbsl(1, 2, 3)); t!("mvn v1.16b, v2.16b", vnot(1, 2)); t!("movi v1.2d, #0", vzero(1)); t!("movi v1.4s, #0x4f, lsl #24", movi_top(1, 0x4f)); t!("movi v1.4s, #0x80, lsl #24", movi_top(1, 0x80));

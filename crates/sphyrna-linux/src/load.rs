@@ -1,4 +1,4 @@
-use crate::mem::{map, up, PAGE};
+use crate::mem::{map, narrow, set_narrow, up, PAGE, TOP};
 use crate::syscall::set_brk;
 use sphyrna_x86::Cpu;
 use std::ffi::{CString, OsStr};
@@ -6,6 +6,11 @@ use std::io::{Error, ErrorKind, Result};
 use std::os::fd::AsRawFd;
 use std::os::unix::{ffi::OsStrExt, fs::FileExt};
 use std::path::Path;
+
+/// Places and sizes of the fields that are needed, in files for 64 and for 32 bits: type, flags, offset, address, size in the file and in memory.
+struct Layout { size: usize, number: usize, fields: [(usize, usize); 6] }
+const WIDE: Layout = Layout { size: 56, number: 8, fields: [(0, 4), (4, 4), (8, 8), (16, 8), (32, 8), (40, 8)] };
+const SMALL: Layout = Layout { size: 32, number: 4, fields: [(0, 4), (24, 4), (4, 4), (8, 4), (16, 4), (20, 4)] };
 
 struct Image { entry: u64, base: u64, phdr: u64, phnum: u64, end: u64, interp: Option<String>, wx: Vec<(u64, u64)>, stack_x: bool }
 
@@ -18,16 +23,24 @@ fn map_elf(path: &Path, base_for_pie: u64) -> Result<Image> {
     let f = std::fs::File::open(path)?;
     let mut h = [0u8; 64];
     f.read_exact_at(&mut h, 0)?;
-    if &h[..6] != b"\x7fELF\x02\x01" || num(&h, 18, 2) != 62 { return Err(bad("not an x86-64 ELF program")) }
-    let (kind, entry, phoff, phnum) = (num(&h, 16, 2), num(&h, 24, 8), num(&h, 32, 8), num(&h, 56, 2));
-    if num(&h, 54, 2) != 56 { return Err(bad("unexpected program header size")) }
-    let mut table = vec![0u8; phnum as usize * 56];
+    let l = match (&h[..6], num(&h, 18, 2)) {
+        (b"\x7fELF\x02\x01", 62) if !narrow() => WIDE,
+        // The first file says what kind of program it is.
+        (b"\x7fELF\x01\x01", 3) if narrow() || base_for_pie != 0 => { set_narrow(); SMALL }
+        _ => return Err(bad(if narrow() { "not a 32-bit x86 ELF file" } else { "not an x86-64 ELF program" })),
+    };
+    let base_for_pie = if narrow() && base_for_pie != 0 { 0x5655_5000 } else { base_for_pie };
+    // After the entry point there are two numbers of the same size, then flags and the size of this, and then the size and number of headers.
+    let after = 24 + 3 * l.number;
+    let (kind, entry, phoff, phnum) = (num(&h, 16, 2), num(&h, 24, l.number), num(&h, 24 + l.number, l.number), num(&h, after + 8, 2));
+    if num(&h, after + 6, 2) != l.size as u64 { return Err(bad("unexpected program header size")) }
+    let mut table = vec![0u8; phnum as usize * l.size];
     f.read_exact_at(&mut table, phoff)?;
-    let field = |k: usize, at: usize, n: usize| num(&table, k * 56 + at, n);
-    let loads: Vec<usize> = (0..phnum as usize).filter(|k| field(*k, 0, 4) == 1).collect();
+    let field = |k: usize, n: usize| num(&table, k * l.size + l.fields[n].0, l.fields[n].1);
+    let loads: Vec<usize> = (0..phnum as usize).filter(|k| field(*k, 0) == 1).collect();
     let (first, last) = match (loads.first(), loads.last()) { (Some(a), Some(b)) => (*a, *b), _ => return Err(bad("nothing to load")) };
-    let low = field(first, 16, 8) & !(PAGE - 1);
-    let high = up(field(last, 16, 8) + field(last, 40, 8));
+    let low = field(first, 3) & !(PAGE - 1);
+    let high = up(field(last, 3) + field(last, 5));
 
     // Reserve the whole range first, so that the parts stay together.
     let fixed = kind == 2;
@@ -39,8 +52,7 @@ fn map_elf(path: &Path, base_for_pie: u64) -> Result<Image> {
 
     let mut image = Image { entry: base + entry, base, phdr: 0, phnum, end: base + high, interp: None, wx: Vec::new(), stack_x: false };
     for k in 0..phnum as usize {
-        let (kind, flags, off, va, filesz, memsz) = (field(k, 0, 4), field(k, 4, 4), field(k, 8, 8),
-            base + field(k, 16, 8), field(k, 32, 8), field(k, 40, 8));
+        let (kind, flags, off, va, filesz, memsz) = (field(k, 0), field(k, 1), field(k, 2), base + field(k, 3), field(k, 4), field(k, 5));
         if kind == 3 {
             let mut s = vec![0u8; filesz as usize];
             f.read_exact_at(&mut s, off)?;
@@ -84,7 +96,7 @@ pub fn load(path: &Path, args: &[impl AsRef<OsStr>], env: &[(impl AsRef<OsStr>, 
     set_brk(main.end)?;
 
     const STACK: u64 = 8 << 20;
-    let s = map(0x7fff_ff00_0000 - STACK, STACK, 3, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0);
+    let s = map(if narrow() { TOP } else { 0x7fff_ff00_0000 } - STACK, STACK, 3, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0);
     if s < 0 { return Err(Error::from_raw_os_error(-s as i32)) }
     let mut sp = s as u64 + STACK - 16;
     let mut put = |b: &[u8]| {
@@ -101,7 +113,7 @@ pub fn load(path: &Path, args: &[impl AsRef<OsStr>], env: &[(impl AsRef<OsStr>, 
         l.push(v);
         envp.push(put(&text(&l)?));
     }
-    let platform = put(b"x86_64\0");
+    let platform = put(if narrow() { &b"i686\0"[..] } else { &b"x86_64\0"[..] });
     let execfn = put(&text(path.as_os_str())?);
     let mut seed = [0u8; 16];
     unsafe { libc::getrandom(seed.as_mut_ptr() as _, 16, 0) };
@@ -114,17 +126,18 @@ pub fn load(path: &Path, args: &[impl AsRef<OsStr>], env: &[(impl AsRef<OsStr>, 
     words.extend(&envp);
     words.push(0);
     for (k, v) in [
-        (3, main.phdr), (4, 56), (5, main.phnum), (6, PAGE), (7, linker.as_ref().map_or(0, |l| l.base)), (8, 0),
+        (3, main.phdr), (4, if narrow() { SMALL.size } else { WIDE.size } as u64), (5, main.phnum), (6, PAGE), (7, linker.as_ref().map_or(0, |l| l.base)), (8, 0),
         (9, main.entry), (11, ids[0] as u64), (12, ids[1] as u64), (13, ids[2] as u64), (14, ids[3] as u64),
         (15, platform), (16, sphyrna_x86::cpuid(1, 0)[3] as u64), (17, 100), (23, 0), (25, random), (31, execfn), (0, 0),
     ] { words.extend([k, v]) }
-    let sp = (sp - words.len() as u64 * 8) & !15;
-    unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), sp as *mut u64, words.len()) }
+    let bytes: Vec<u8> = if narrow() { words.iter().flat_map(|w| (*w as u32).to_le_bytes()).collect() } else { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
+    let sp = (sp - bytes.len() as u64) & !15;
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), sp as *mut u8, bytes.len()) }
 
     let mut wx = main.wx;
     if let Some(l) = &linker { wx.extend(&l.wx) }
     if main.stack_x { wx.push((s as u64, STACK)) }
-    let mut cpu = Cpu { rip: linker.map_or(main.entry, |l| l.entry), ..Cpu::default() };
+    let mut cpu = Cpu { rip: linker.map_or(main.entry, |l| l.entry), ..if narrow() { Cpu::narrow_program() } else { Cpu::default() } };
     cpu.gpr[4] = sp;
     Ok((cpu, wx))
 }

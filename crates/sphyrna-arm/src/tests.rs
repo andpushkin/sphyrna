@@ -106,8 +106,8 @@ fn loads_and_stores() {
         a.lds_i(false, 0, 5, 1, 7);
         a.mem_r(true, 2, 6, 1, 2, false);
         a.vmem_i(true, 3, 7, 1, 0);
-        a.str_pre(6, 1, -8);
-        a.ldr_post(7, 1, 16);
+        a.str_pre(3, 6, 1, -8);
+        a.ldr_post(3, 7, 1, 16);
         // Across the end of a page.
         a.imm(8, 0x2ffd);
         a.mem_i(false, 3, 4, 8, 0);

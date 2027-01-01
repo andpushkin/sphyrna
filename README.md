@@ -9,7 +9,7 @@ It never needs root. [Website](https://andpushkin.github.io/sphyrna/)
 |---|---|---|
 | **x86-64** machines and Docker containers, **with KVM** | KVM is not used | run by the processor itself |
 | **x86-64** machines, **without KVM** | translated, containers too | interpreted (`--interp`), slow |
-| **x86-64** programs | translated | started as they are |
+| **x86-64** and 32-bit x86 programs | translated | started as they are |
 | **arm64** machines, **with KVM** | run by the processor itself | translated, with KVM's page tables |
 | **arm64** machines, **without KVM** | translated | interpreted (`--interp`), slow |
 
@@ -242,7 +242,7 @@ cargo run --release -- 7    # the number of the CPU to measure; arm64 Linux with
 
 ```sh
 cargo test --release --workspace
-cargo build --release && tests/programs.sh    # on arm64; needs gcc-x86-64-linux-gnu
+cargo build --release && tests/programs.sh    # on arm64; needs gcc-x86-64-linux-gnu, gcc-i686-linux-gnu and libc6-dev-i386-cross
 tests/machine/run.py arm64                    # boots Ubuntu and tests the whole machine; or x86-64
 tests/machine/image.py arm64                  # boots the image of a CD with its own boot loader; or x86-64
 tests/docker.sh cargo test --release --workspace    # the first two in a container that has all they need, as in CI

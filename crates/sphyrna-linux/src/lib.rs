@@ -1,9 +1,11 @@
-//! An x86-64 Linux process on an arm64 Linux kernel: loading programs, and
+//! An x86-64 or 32-bit x86 Linux process on an arm64 Linux kernel: loading programs, and
 //! system calls. Guest addresses are host addresses.
 // It runs programs for x86-64 on arm64 only.
 #![cfg(target_arch = "aarch64")]
 mod load;
 mod mem;
+mod narrow;
+mod narrow_signal;
 mod numbers;
 mod signal;
 mod syscall;

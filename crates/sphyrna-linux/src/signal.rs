@@ -2,17 +2,17 @@
 //!
 //! The host's handler only notes that a signal came. It is delivered where the
 //! guest's state is whole: between blocks, or after a system call.
-use crate::mem::errno;
+use crate::mem::{errno, narrow};
 use crate::numbers::bit;
 use sphyrna_x86::Cpu;
 use std::cell::{Cell, UnsafeCell};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::Mutex;
 
-const SA_SIGINFO: u64 = 4;
+pub(crate) const SA_SIGINFO: u64 = 4;
 const SA_ONSTACK: u64 = 0x0800_0000;
 const SA_RESTART: u64 = 0x1000_0000;
-const SA_NODEFER: u64 = 0x4000_0000;
+pub(crate) const SA_NODEFER: u64 = 0x4000_0000;
 const SA_RESETHAND: u64 = 0x8000_0000;
 const DFL: u64 = 0;
 const IGN: u64 = 1;
@@ -20,7 +20,7 @@ const IGN: u64 = 1;
 /// As x86-64 programs give it to the kernel.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Action { handler: u64, flags: u64, restorer: u64, mask: u64 }
+pub(crate) struct Action { pub handler: u64, pub flags: u64, pub restorer: u64, pub mask: u64 }
 
 static ACTIONS: Mutex<[Action; 65]> = Mutex::new([Action { handler: 0, flags: 0, restorer: 0, mask: 0 }; 65]);
 
@@ -28,7 +28,7 @@ static ACTIONS: Mutex<[Action; 65]> = Mutex::new([Action { handler: 0, flags: 0,
 const OWN: u64 = bit(libc::SIGSEGV) | bit(libc::SIGBUS) | bit(libc::SIGILL);
 const XSTATE: u32 = 0x4650_5853;
 const XSTATE_END: u32 = 0x4650_5845;
-type Info = [u64; 16];
+pub(crate) type Info = [u64; 16];
 
 thread_local! {
     static CPU: Cell<*mut Cpu> = const { Cell::new(std::ptr::null_mut()) };
@@ -92,17 +92,23 @@ extern "C" fn on_signal(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_
     }
 }
 
-fn raw(nr: i64, a: u64, b: u64, c: u64) -> i64 {
+pub(crate) fn raw(nr: i64, a: u64, b: u64, c: u64) -> i64 {
     let r = unsafe { libc::syscall(nr, a, b, c, 8) };
     if r == -1 { -(errno() as i64) } else { r as i64 }
 }
 
 pub(crate) fn sigaction(sig: u64, new: u64, old: u64) -> i64 {
-    if sig == 0 || sig > 64 || new != 0 && (sig == libc::SIGKILL as u64 || sig == libc::SIGSTOP as u64) { return -(libc::EINVAL as i64) }
+    match set_action(sig, (new != 0).then(|| unsafe { (new as *const Action).read_unaligned() })) {
+        Ok(before) => { if old != 0 { unsafe { (old as *mut Action).write_unaligned(before) } } 0 }
+        Err(e) => e,
+    }
+}
+/// Gives back what it was before.
+pub(crate) fn set_action(sig: u64, new: Option<Action>) -> Result<Action, i64> {
+    if sig == 0 || sig > 64 || new.is_some() && (sig == libc::SIGKILL as u64 || sig == libc::SIGSTOP as u64) { return Err(-(libc::EINVAL as i64)) }
     let mut t = ACTIONS.lock().unwrap();
     let before = t[sig as usize];
-    if new != 0 {
-        let a = unsafe { (new as *const Action).read_unaligned() };
+    if let Some(a) = new {
         if OWN & bit(sig as i32) == 0 {
             // As the arm64 kernel wants it. No SA_RESTART: calls end, and are repeated here if need be.
             #[repr(C)]
@@ -110,12 +116,11 @@ pub(crate) fn sigaction(sig: u64, new: u64, old: u64) -> i64 {
             let handler = match a.handler { DFL | IGN => a.handler, _ => on_signal as *const () as u64 };
             let h = Host { handler, flags: SA_SIGINFO | a.flags & 3, restorer: 0, mask: u64::MAX & !OWN };
             let r = raw(libc::SYS_rt_sigaction, sig, &h as *const _ as u64, 0);
-            if r < 0 { return r }
+            if r < 0 { return Err(r) }
         }
         t[sig as usize] = a;
     }
-    if old != 0 { unsafe { (old as *mut Action).write_unaligned(before) } }
-    0
+    Ok(before)
 }
 
 pub(crate) fn sigprocmask(how: u64, new: u64, old: u64) -> i64 {
@@ -131,16 +136,17 @@ pub(crate) fn sigprocmask(how: u64, new: u64, old: u64) -> i64 {
     if r == 0 && old != 0 { unsafe { (old as *mut u64).write_unaligned(was | mine) } }
     r
 }
-fn mask() -> u64 { let mut m = 0u64; sigprocmask(0, 0, &raw mut m as u64); m }
-fn set_mask(m: u64) { sigprocmask(libc::SIG_SETMASK as u64, &raw const m as u64, 0); }
+pub(crate) fn mask() -> u64 { let mut m = 0u64; sigprocmask(0, 0, &raw mut m as u64); m }
+pub(crate) fn set_mask(m: u64) { sigprocmask(libc::SIG_SETMASK as u64, &raw const m as u64, 0); }
 
-const SS_ONSTACK: u32 = 1;
-const SS_DISABLE: u32 = 2;
+pub(crate) const SS_ONSTACK: u32 = 1;
+pub(crate) const SS_DISABLE: u32 = 2;
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Stack { sp: u64, flags: u32, pad: u32, size: u64 }
+pub(crate) struct Stack { pub sp: u64, pub flags: u32, pad: u32, pub size: u64 }
 
-fn alt_stack(sp: u64) -> Stack {
+pub(crate) fn set_alt_stack(s: (u64, u64)) { ALT.set(s) }
+pub(crate) fn alt_stack(sp: u64) -> Stack {
     let (base, size) = ALT.get();
     let flags = if size == 0 { SS_DISABLE } else if sp.wrapping_sub(base) < size { SS_ONSTACK } else { 0 };
     Stack { sp: base, flags, pad: 0, size }
@@ -217,17 +223,17 @@ fn handle(c: &mut Cpu, sig: i32, info: &Info, restart: &mut Option<u64>, address
     let old = mask();
     let stack = alt_stack(c.gpr[4]);
     // Below the 128 bytes that a function may use without moving RSP.
-    let mut sp = if a.flags & SA_ONSTACK != 0 && stack.flags == 0 { stack.sp + stack.size } else { c.gpr[4] - 128 };
+    let red = if narrow() { 0 } else { 128 };
+    let mut sp = if a.flags & SA_ONSTACK != 0 && stack.flags == 0 { stack.sp + stack.size } else { c.gpr[4] - red };
+    if narrow() {
+        // What the processor says of a fault: a page that is not there, or something that is not allowed.
+        let trap = match sig { libc::SIGSEGV if info[1] as i32 == 128 => 13, libc::SIGSEGV => 14, libc::SIGILL => 6, libc::SIGTRAP => 3, _ => 0 };
+        return crate::narrow_signal::enter(c, sig, info, &a, old, sp, (trap, address))
+    }
     // As `xsave` leaves it, with a note of that where programs look for it.
     sp = (sp - sphyrna_x86::XSAVE_SIZE - 4) & !63;
     let fp = sp;
-    unsafe {
-        std::ptr::write_bytes(fp as *mut u8, 0, 576);
-        sphyrna_x86::xsave(c, fp, 7, false);
-        let note = (fp + 464) as *mut u32;
-        for (k, v) in [XSTATE, sphyrna_x86::XSAVE_SIZE as u32 + 4, 7, 0, sphyrna_x86::XSAVE_SIZE as u32].into_iter().enumerate() { note.add(k).write_unaligned(v) }
-        ((fp + sphyrna_x86::XSAVE_SIZE) as *mut u32).write_unaligned(XSTATE_END);
-    }
+    save_floats(c, fp);
     let at = ((sp - std::mem::size_of::<Frame>() as u64) & !15) - 8;
     let g = &c.gpr;
     let frame = Frame {
@@ -256,9 +262,21 @@ pub(crate) fn sigreturn(c: &mut Cpu) {
     c.gpr = [m.ax, m.cx, m.dx, m.bx, m.sp, m.bp, m.si, m.di, m.r8_15[0], m.r8_15[1], m.r8_15[2], m.r8_15[3], m.r8_15[4], m.r8_15[5], m.r8_15[6], m.r8_15[7]];
     c.rip = m.ip;
     c.set_rflags(m.flags);
-    if m.fp != 0 {
-        let whole = unsafe { ((m.fp + 464) as *const u32).read_unaligned() == XSTATE && ((m.fp + sphyrna_x86::XSAVE_SIZE) as *const u32).read_unaligned() == XSTATE_END };
-        if whole { sphyrna_x86::xrestore(c, m.fp, 7) } else { sphyrna_x86::restore_fp(c, m.fp); c.high = [0; 16] }
-    }
+    if m.fp != 0 { restore_floats(c, m.fp) }
     set_mask(f.mask);
+}
+
+/// The floating point and vector registers, with room for `XSAVE_SIZE` and 4 bytes.
+pub(crate) fn save_floats(c: &mut Cpu, fp: u64) {
+    unsafe {
+        std::ptr::write_bytes(fp as *mut u8, 0, 576);
+        sphyrna_x86::xsave(c, fp, 7, false);
+        let note = (fp + 464) as *mut u32;
+        for (k, v) in [XSTATE, sphyrna_x86::XSAVE_SIZE as u32 + 4, 7, 0, sphyrna_x86::XSAVE_SIZE as u32].into_iter().enumerate() { note.add(k).write_unaligned(v) }
+        ((fp + sphyrna_x86::XSAVE_SIZE) as *mut u32).write_unaligned(XSTATE_END);
+    }
+}
+pub(crate) fn restore_floats(c: &mut Cpu, fp: u64) {
+    let whole = unsafe { ((fp + 464) as *const u32).read_unaligned() == XSTATE && ((fp + sphyrna_x86::XSAVE_SIZE) as *const u32).read_unaligned() == XSTATE_END };
+    if whole { sphyrna_x86::xrestore(c, fp, 7) } else { sphyrna_x86::restore_fp(c, fp); c.high = [0; 16] }
 }

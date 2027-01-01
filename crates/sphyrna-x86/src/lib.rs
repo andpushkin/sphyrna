@@ -4,7 +4,7 @@
 mod f80;
 mod interp;
 mod numbers;
-mod segments;
+pub mod segments;
 mod simd;
 mod sse;
 mod strings;

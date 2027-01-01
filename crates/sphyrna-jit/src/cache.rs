@@ -42,13 +42,16 @@ pub struct Cache {
 /// What an address stands for.
 pub enum Special { No, Native, Return, Resolver(Patch) }
 
-/// The bytes at `pc` that can be read, up to 15.
-pub fn decode(pc: u64) -> Instruction {
-    let here = 4096 - (pc & 4095) as usize;
+/// The instruction at `pc`, in a program with code of the usual size for its kind.
+pub fn decode(pc: u64) -> Instruction { decode_as(WIDTH.load(Relaxed), pc, pc) }
+/// `at` is where the instruction is, and `pc` its address in its segment.
+pub fn decode_as(bits: u32, at: u64, pc: u64) -> Instruction {
+    // Of the bytes there, those that can be read, up to 15.
+    let here = 4096 - (at & 4095) as usize;
     let mut buf = [0u8; 15];
-    let n = if here >= 15 || page_readable(pc + here as u64) { 15 } else { here };
-    unsafe { std::ptr::copy_nonoverlapping(pc as *const u8, buf.as_mut_ptr(), n) }
-    Decoder::with_ip(64, &buf[..n], pc, DecoderOptions::NONE).decode()
+    let n = if here >= 15 || page_readable(at + here as u64) { 15 } else { here };
+    unsafe { std::ptr::copy_nonoverlapping(at as *const u8, buf.as_mut_ptr(), n) }
+    Decoder::with_ip(bits, &buf[..n], pc, DecoderOptions::NONE).decode()
 }
 
 /// Asks the kernel, so that a wild address is no fault.

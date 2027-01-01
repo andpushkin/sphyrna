@@ -574,12 +574,12 @@ impl Tr {
     pub fn word(&self) -> (u32, u32) { if self.narrow { (4, 2) } else { (8, 3) } }
 
     fn ret(&mut self, more: u64) {
+        let (n, log) = self.word();
         if self.machine {
-            let (n, log) = self.word();
             self.check(gpr(4), n, false);
             self.a.mem_r(true, log, 0, 30, gpr(4), false);
             self.a.add_i(!self.narrow, gpr(4), gpr(4), n as u64);
-        } else { self.a.ldr_post(0, gpr(4), 8) }
+        } else { self.a.ldr_post(log, 0, gpr(4), n as i32) }
         if more != 0 {
             self.a.imm(1, more);
             self.a.add(!self.narrow, gpr(4), gpr(4), 1, Sh::Lsl, 0);
@@ -763,8 +763,8 @@ impl Tr {
                         if direct && i.near_branch_target() <= i.ip() { self.poll(i.ip()) }
                         if !direct { self.target(i) }
                         self.guest(1, i.next_ip());
+                        let (n, log) = self.word();
                         let after = if self.machine {
-                            let (n, log) = self.word();
                             self.a.sub_i(!self.narrow, 3, gpr(4), n as u64);
                             self.check(3, n, true);
                             self.a.mem_r(false, log, 1, 30, 3, false);
@@ -774,7 +774,7 @@ impl Tr {
                             self.a.pair(false, 3, 1, 2, RETURNS, -16);
                             after
                         } else {
-                            self.a.str_pre(1, gpr(4), -8);
+                            self.a.str_pre(log, 1, gpr(4), -(n as i32));
                             let after = self.a.adr(2);
                             self.a.pair(false, 3, 1, 2, RAS, -16);
                             after

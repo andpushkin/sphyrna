@@ -31,7 +31,8 @@ pub struct Segment {
 impl Segment {
     pub const fn flat(sel: u16, rights: u16) -> Segment { Segment { sel, rights, limit: u32::MAX, base: 0 } }
     pub(crate) const NULL: Segment = Segment { sel: 0, rights: 0, limit: 0, base: 0 };
-    pub fn of(sel: u16, d: u64) -> Segment { Segment { sel, rights: (d >> 40) as u16, limit: limit_of(d), base: base_of(d) } }
+    /// The rights are without the part of the limit that is between them.
+    pub fn of(sel: u16, d: u64) -> Segment { Segment { sel, rights: (d >> 40) as u16 & 0xf0ff, limit: limit_of(d), base: base_of(d) } }
     /// As code for 8086 sees it.
     fn real(sel: u16, rights: u16) -> Segment { Segment { sel, rights, limit: 0xffff, base: (sel as u64) << 4 } }
     /// Code is for 32 bits, and a stack uses all of ESP.
@@ -73,6 +74,8 @@ pub static LOCAL: RwLock<Vec<u64>> = RwLock::new(Vec::new());
 pub const USER_CODE: u16 = 0x23;
 pub const USER_DATA: u16 = 0x2b;
 pub const FIRST_TLS: usize = 12;
+/// Marks the number of a descriptor as one of `LOCAL`.
+pub const LOCAL_ONE: u16 = 1 << 15;
 
 impl Cpu {
     /// A 32-bit program of Linux.
@@ -121,6 +124,21 @@ impl Cpu {
         if d == 0 { Err(general(sel)) } else { Ok(d) }
     }
 
+    /// A program has changed a descriptor, and wants to see that in the registers that it is loaded in. `entry` is its number.
+    pub fn descriptor_changed(&mut self, entry: u16) {
+        for k in [ES, SS, DS, FS, GS] {
+            let sel = self.seg[k].sel;
+            if sel >> 3 | (sel & 4) << 13 == entry && self.set_segment(k, sel).is_err() && k != SS { self.put_segment(k, Segment::NULL) }
+        }
+    }
+
+    /// All of them for a 32-bit program, in the order of `seg`, as the kernel finds them in a signal's frame. Those that are not allowed are empty.
+    pub fn load_segments(&mut self, sel: [u16; 6]) {
+        if self.seg[CS].sel != sel[CS] && self.enter(sel[CS], How::Jump).is_err() { self.seg[CS] = Segment::flat(USER_CODE, 0xc0fb) }
+        if self.set_segment(SS, sel[SS]).is_err() { self.seg[SS] = Segment::flat(USER_DATA, 0xc0f3) }
+        for k in [ES, DS, FS, GS] { if self.set_segment(k, sel[k]).is_err() { self.put_segment(k, Segment::NULL) } }
+        self.update();
+    }
     /// Load a segment register, but not CS.
     pub(crate) fn set_segment(&mut self, k: usize, sel: u16) -> Done {
         let cpl = self.cpl();

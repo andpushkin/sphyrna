@@ -66,7 +66,14 @@ impl Tr {
         if let Some(seg) = Self::segment(i) {
             self.address_into(0, i);
             self.a.mem_i(true, 3, 5, CPU, seg);
+            if self.narrow { self.a.add(false, 0, 0, 5, Lsl, 0); return Addr::Off(0, 0) }
             return Addr::Index(5, 0, false);
+        }
+        // In 32-bit code addresses begin again at 0 after 4 GiB. With such a small distance only one that is no address anyway can do that.
+        if self.narrow && b.is_gpr32() && fits_mem(size, disp) {
+            if x == Register::None { return Addr::Off(host(b), disp) }
+            self.a.add(false, 0, host(b), host(x), Lsl, log2(i.memory_index_scale() as usize));
+            return Addr::Off(0, disp);
         }
         if b.is_gpr64() && x == Register::None && fits_mem(size, disp) { return Addr::Off(host(b), disp) }
         if b.is_gpr64() && x.is_gpr64() {
@@ -156,7 +163,7 @@ impl Tr {
         let size = if i.op_count() > 0 { Self::op_size(i, 0) } else { 0 };
         let (wide, sz) = (size == 8, if size.is_power_of_two() { log2(size) } else { 0 });
         match m {
-            Nop | Endbr64 | Pause | Rdsspd | Rdsspq | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Prefetchw | Prefetch => {}
+            Nop | Endbr64 | Endbr32 | Pause | Rdsspd | Rdsspq | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Prefetchw | Prefetch => {}
             // A machine has one processor, and devices do their part on its thread.
             Lfence | Mfence | Sfence if self.machine => {}
             Lfence | Sfence if !self.ordered => {}
@@ -219,7 +226,7 @@ impl Tr {
                     self.check(3, n, true);
                     self.a.mem_r(false, log, v, 30, 3, false);
                     self.a.mov(true, gpr(4), 3)
-                } else { self.a.str_pre(v, gpr(4), -8) }
+                } else { self.a.str_pre(log, v, gpr(4), -(n as i32)) }
             }
             Pop => {
                 let (n, log) = self.word();
@@ -229,12 +236,12 @@ impl Tr {
                     self.check(gpr(4), n, false);
                     self.a.mem_r(true, log, d, 30, gpr(4), false);
                     if d != gpr(4) { self.a.add_i(!self.narrow, gpr(4), gpr(4), n as u64) }
-                } else if d == gpr(4) { self.a.mem_i(true, 3, d, d, 0); } else { self.a.ldr_post(d, gpr(4), 8) }
+                } else if d == gpr(4) { self.a.mem_i(true, log, d, d, 0); } else { self.a.ldr_post(log, d, gpr(4), n as i32) }
             }
             Leave => {
                 let (n, log) = self.word();
                 if i.code() == sphyrna_x86::iced_x86::Code::Leavew { return false }
-                if self.machine { self.check(gpr(5), n, false); self.a.mem_r(true, log, 1, 30, gpr(5), false) } else { self.a.mem_i(true, 3, 1, gpr(5), 0); }
+                if self.machine { self.check(gpr(5), n, false); self.a.mem_r(true, log, 1, 30, gpr(5), false) } else { self.a.mem_i(true, log, 1, gpr(5), 0); }
                 self.a.add_i(!self.narrow, gpr(4), gpr(5), n as u64);
                 self.a.mov(true, gpr(5), 1)
             }

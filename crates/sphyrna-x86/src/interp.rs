@@ -482,7 +482,7 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
         return Ok(());
     }
     match m {
-        Nop | Endbr64 | Pause | Rdsspd | Rdsspq | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Prefetchw | Prefetch => {}
+        Nop | Endbr64 | Endbr32 | Pause | Rdsspd | Rdsspq | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Prefetchw | Prefetch => {}
         Lfence | Mfence | Sfence => fence(SeqCst),
         Mov | Movnti => { let v = get(c, i, 1); put(c, i, 0, v) }
         Movzx => { let v = get(c, i, 1); put(c, i, 0, v) }

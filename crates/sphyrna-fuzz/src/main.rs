@@ -12,6 +12,8 @@
 //!
 //!     sphyrna-fuzz --narrow --cases 20000 "qemu-i386" "tests/machine/narrow.py --interp" "tests/machine/narrow.py"
 //!
+//! `--tiny` is the same, but what is tested is in segments of 16-bit code, which the program makes with `modify_ldt`.
+//!
 //! The first engine is the reference. Flags that x86 leaves undefined are ignored.
 use iced_x86::*;
 use std::collections::BTreeMap;
@@ -23,10 +25,16 @@ const BUF: i64 = 416;
 const HIGH: i64 = BUF + 256;
 const CODE_AT: u64 = 0x1000_0000;
 const DATA_AT: u64 = 0x2000_0000;
+/// The 16-bit code, in segments of this size.
+const TINY_AT: u64 = 0x1800_0000;
+const TINY_SIZE: usize = 0x1_0000;
 
 /// Whether the program is one of 32 bits.
 static NARROW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 fn narrow() -> bool { *NARROW.get().unwrap() }
+/// Whether what is tested is 16-bit code.
+static TINY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn tiny() -> bool { *TINY.get().unwrap() }
 /// The register that holds the address of the buffer.
 fn buffer() -> Register { if narrow() { Register::EBP } else { Register::R15 } }
 
@@ -99,6 +107,8 @@ fn codes(level: u32, new: bool) -> Vec<Code> {
         let mov = c.mnemonic() == Mov && !(0..c.op_code().op_count()).any(|k| matches!(c.op_code().op_kind(k),
             OpCodeOperandKind::seg_reg | OpCodeOperandKind::cr_reg | OpCodeOperandKind::dr_reg)
             || !narrow() && c.op_code().op_kind(k) == OpCodeOperandKind::mem_offs);
+        // QEMU 10.2 takes the size for these from the prefix alone, which means the other one in 16-bit code.
+        if tiny() && matches!(c.mnemonic(), Movbe | Crc32) { return false }
         // What these do is undefined, or they are second encodings that some engines refuse.
         let odd = matches!(c, Code::Bswap_r16) || matches!(c.mnemonic(), Shld | Shrd) && o.operand_size() == 16
             || format!("{c:?}").contains("_F6r1") || format!("{c:?}").contains("_F7r1") || matches!(c.mnemonic(), Lfs | Lgs | Lss);
@@ -261,6 +271,8 @@ fn x87_case(r: &mut Rng) -> Case {
 }
 
 fn bits() -> u32 { if narrow() { 32 } else { 64 } }
+/// Of what is tested.
+fn inner_bits() -> u32 { if tiny() { 16 } else { bits() } }
 
 struct Case { code: Vec<Instruction>, undefined: u32 }
 
@@ -275,13 +287,13 @@ fn case(r: &mut Rng, all: &BTreeMap<Mnemonic, Vec<Code>>, only: &Option<String>,
         if tries > 10_000 { eprintln!("cannot make that instruction"); exit(2) }
         let m = r.pick(&names);
         let code = r.pick(&all[&m]);
-        let mut enc = Encoder::new(bits());
+        let mut enc = Encoder::new(inner_bits());
         let mut push = |c: &mut Case, i: Instruction| -> bool {
             if i.rflags_read() & c.undefined != 0 { return false }
-            let n = match enc.encode(&i, CODE_AT) { Ok(n) => n, Err(e) => { if tries > 9_990 { eprintln!("{i}: {e}") } return false } };
+            let n = match enc.encode(&i, if tiny() { 0 } else { CODE_AT }) { Ok(n) => n, Err(e) => { if tries > 9_990 { eprintln!("{i}: {e}") } return false } };
             let b = enc.take_buffer();
             // What the bytes mean is what counts.
-            let d = Decoder::with_ip(bits(), &b, CODE_AT, 0).decode();
+            let d = Decoder::with_ip(inner_bits(), &b, if tiny() { 0 } else { CODE_AT }, 0).decode();
             if d.is_invalid() || d.len() != n || d.mnemonic() != i.mnemonic() { return false }
             // A shift by zero leaves undefined flags as they are, and so does a repetition that does not begin.
             c.undefined = c.undefined & !(if matches!(i.mnemonic(), Mnemonic::Shl | Mnemonic::Sal | Mnemonic::Shr | Mnemonic::Sar | Mnemonic::Shld | Mnemonic::Shrd
@@ -351,6 +363,9 @@ fn case(r: &mut Rng, all: &BTreeMap<Mnemonic, Vec<Code>>, only: &Option<String>,
 fn build(cases: &[Case], r: &mut Rng, high: bool) -> (Vec<u8>, Vec<u8>) {
     let mut list = Vec::new();
     let mut data = Vec::new();
+    // What is in segments of its own, each with a far jump to it that gets its address later.
+    let mut inside = Vec::new();
+    let far = |selector: u16, at: u32| Instruction::with_far_branch(Code::Jmp_ptr1632, selector, at).unwrap();
     // 32-bit code has no register left for the address of the state.
     let (regs, load, store, lea, pop, push) = if narrow() { (Register::EAX, Code::Mov_r32_rm32, Code::Mov_rm32_r32, Code::Lea_r32_m, Code::Popfd, Code::Pushfd) }
         else { (Register::RAX, Code::Mov_r64_rm64, Code::Mov_rm64_r64, Code::Lea_r64_m, Code::Popfq, Code::Pushfq) };
@@ -382,14 +397,15 @@ fn build(cases: &[Case], r: &mut Rng, high: bool) -> (Vec<u8>, Vec<u8>) {
             list.push(Instruction::with4(Code::VEX_Vinsertf128_ymm_ymm_xmmm128_imm8, y, y, at(HIGH + 16 * x as i64), 1).unwrap())
         } }
         for g in 0..count { if g != 14 { list.push(Instruction::with2(load, regs + g, at(8 * g as i64)).unwrap()) } }
-        list.extend(c.code.iter().map(|i| {
+        let inner = c.code.iter().map(|i| {
             let mut i = *i;
             // An address without registers is that of the buffer.
             if (0..i.op_count()).any(|k| i.op_kind(k) == OpKind::Memory && i.op_code().op_kind(k) == OpCodeOperandKind::mem_offs) {
                 i.set_memory_displacement64(i.memory_displacement64() + base + BUF as u64)
             }
             i
-        }));
+        });
+        if tiny() { inside.push(inner.collect::<Vec<_>>()); list.push(far(0, 0)) } else { list.extend(inner) }
         for g in 0..count { list.push(Instruction::with2(store, at(8 * g as i64), regs + g).unwrap()) }
         list.push(Instruction::with2(lea, sp, at(128 + word)).unwrap());
         list.push(Instruction::with(push));
@@ -406,29 +422,56 @@ fn build(cases: &[Case], r: &mut Rng, high: bool) -> (Vec<u8>, Vec<u8>) {
         list.extend([mov(Register::ESI, DATA_AT as u32), mov(Register::EDX, data.len() as u32), mov(Register::EDI, 1), mov(Register::EAX, 1),
             Instruction::with(Code::Syscall), mov(Register::EDI, 0), mov(Register::EAX, 231), Instruction::with(Code::Syscall)]);
     }
-    let mut enc = Encoder::new(bits());
+    let mut code = Vec::new();
+    let put = |code: &mut Vec<u8>, bits, i: &Instruction, ip| {
+        let mut enc = Encoder::new(bits);
+        let n = enc.encode(i, ip).unwrap_or_else(|e| panic!("{i}: {e}")) as u64;
+        code.extend(enc.take_buffer());
+        ip + n
+    };
     let mut ip = CODE_AT;
-    for i in &list { ip += enc.encode(i, ip).unwrap_or_else(|e| panic!("{i}: {e}")) as u64 }
-    let code = enc.take_buffer();
+    let mut blob = Vec::new();
+    if tiny() {
+        // The descriptors: one for each part of the code, more than there will be. modify_ldt(0x11, descriptor, 16) for every one.
+        let count = inside.iter().map(|c| c.len() * 15 + 8).sum::<usize>() / (TINY_SIZE - 1024) + 1;
+        let at = DATA_AT + data.len() as u64;
+        for k in 0..count {
+            // Code that can be read, and 16 bits.
+            for v in [k as u32, TINY_AT as u32 + (k * TINY_SIZE) as u32, 0xffff, 2 << 1 | 1 << 6] { data.extend(v.to_le_bytes()) }
+            for i in [mov(Register::EBX, 0x11), mov(Register::ECX, at as u32 + 16 * k as u32), mov(Register::EDX, 16), mov(Register::EAX, 123),
+                Instruction::with1(Code::Int_imm8, 0x80).unwrap()] { ip = put(&mut code, 32, &i, ip) }
+        }
+    }
+    let mut inside = inside.into_iter();
+    for i in &list {
+        if i.code() != Code::Jmp_ptr1632 { ip = put(&mut code, bits(), i, ip); continue }
+        let body = inside.next().unwrap();
+        if blob.len() % TINY_SIZE + body.len() * 15 + 8 > TINY_SIZE { blob.resize(blob.len().next_multiple_of(TINY_SIZE), 0) }
+        let (part, mut at) = (blob.len() / TINY_SIZE, (blob.len() % TINY_SIZE) as u64);
+        ip = put(&mut code, 32, &far(part as u16 * 8 + 7, at as u32), ip);
+        for i in body.iter().chain([&far(0x23, ip as u32)]) { at = put(&mut blob, 16, i, at) }
+    }
 
     let mut elf = vec![0u8; 0x1000];
     let mut put = |at: usize, b: &[u8]| elf[at..at + b.len()].copy_from_slice(b);
     let data_off = 0x1000 + code.len().next_multiple_of(0x1000);
-    let parts = [(5u32, 0x1000, CODE_AT, code.len()), (6, data_off, DATA_AT, data.len())];
+    let blob_off = data_off + data.len().next_multiple_of(0x1000);
+    let parts = [(5u32, 0x1000, CODE_AT, code.len()), (6, data_off, DATA_AT, data.len()), (5, blob_off, TINY_AT, blob.len())];
+    let parts = &parts[..if tiny() { 3 } else { 2 }];
     if narrow() {
         put(0, b"\x7fELF\x01\x01\x01");
-        for (at, v) in [(16, 2u16), (18, 3), (40, 52), (42, 32), (44, 2)] { put(at, &v.to_le_bytes()) }
+        for (at, v) in [(16, 2u16), (18, 3), (40, 52), (42, 32), (44, parts.len() as u16)] { put(at, &v.to_le_bytes()) }
         for (at, v) in [(20, 1u32), (24, CODE_AT as u32), (28, 52)] { put(at, &v.to_le_bytes()) }
-        for (k, (flags, off, va, len)) in parts.into_iter().enumerate() {
+        for (k, (flags, off, va, len)) in parts.iter().copied().enumerate() {
             for (j, v) in [1, off as u32, va as u32, va as u32, len as u32, len as u32, flags, 0x1000].into_iter().enumerate() { put(52 + 32 * k + 4 * j, &v.to_le_bytes()) }
         }
     } else {
         put(0, b"\x7fELF\x02\x01\x01");
-        for (at, v) in [(16, 2u16), (18, 62), (52, 64), (54, 56), (56, 2)] { put(at, &v.to_le_bytes()) }
+        for (at, v) in [(16, 2u16), (18, 62), (52, 64), (54, 56), (56, parts.len() as u16)] { put(at, &v.to_le_bytes()) }
         put(20, &1u32.to_le_bytes());
         put(24, &CODE_AT.to_le_bytes());
         put(32, &64u64.to_le_bytes());
-        for (k, (flags, off, va, len)) in parts.into_iter().enumerate() {
+        for (k, (flags, off, va, len)) in parts.iter().copied().enumerate() {
             let p = 64 + 56 * k;
             put(p, &1u32.to_le_bytes());
             put(p + 4, &flags.to_le_bytes());
@@ -438,11 +481,12 @@ fn build(cases: &[Case], r: &mut Rng, high: bool) -> (Vec<u8>, Vec<u8>) {
     elf.extend(&code);
     elf.resize(data_off, 0);
     elf.extend(&data);
+    if tiny() { elf.resize(blob_off, 0); elf.extend(&blob); data.truncate(cases.len() * CASE) }
     (elf, data)
 }
 
 fn main() {
-    let (mut list, mut any_nan, mut x87, mut small) = (false, false, false, false);
+    let (mut list, mut any_nan, mut x87, mut small, mut smaller) = (false, false, false, false, false);
     let (mut level, mut new) = (3, false);
     let (mut seed, mut count, mut len, mut only, mut engines, mut keep) = (1, 2000, 1, None, vec![], None);
     let mut args = std::env::args().skip(1);
@@ -455,6 +499,7 @@ fn main() {
             "--x87" => x87 = true,
             "--list" => list = true,
             "--narrow" => small = true,
+            "--tiny" => (small, smaller) = (true, true),
             "--seed" => seed = v().parse().unwrap(),
             "--cases" => count = v().parse().unwrap(),
             "--len" => len = v().parse().unwrap(),
@@ -464,6 +509,7 @@ fn main() {
         }
     }
     NARROW.set(small).unwrap();
+    TINY.set(smaller).unwrap();
     let mut all: BTreeMap<Mnemonic, Vec<Code>> = BTreeMap::new();
     for c in codes(level, new) { all.entry(c.mnemonic()).or_default().push(c) }
     // Drop what `random` cannot build.

@@ -20,7 +20,7 @@ use sphyrna_x86::{Cpu, Trap};
 use cache::{page_readable, Special};
 use sphyrna_thunk::{Patch, ME};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
 // Slots of `Cpu::jit`.
@@ -50,6 +50,8 @@ static RX: AtomicU64 = AtomicU64::new(u64::MAX);
 static GUARDED: AtomicU64 = AtomicU64::new(0);
 /// Counts changes of the memory map and of what is special in it. Counted after the change.
 static CHANGES: AtomicU64 = AtomicU64::new(0);
+/// What code the program has, 64 or 32 bits.
+static WIDTH: AtomicU32 = AtomicU32::new(64);
 static LEAVE: AtomicU64 = AtomicU64::new(0);
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 fn cache() -> &'static Mutex<Cache> { CACHE.get_or_init(|| Mutex::new(Cache::new())) }
@@ -112,9 +114,12 @@ impl Thread {
             if self.interpret && c.jit[WHY] != 2 { c.jit[WHY] = 1 }
             if c.jit[WHY] == 2 { let (s, code, a) = FAULT.get(); return Exit::Fault(s, code, a) }
             if c.pending != 0 { return Exit::Pending }
-            let known = if self.interpret { self.known(c.rip) } else { None };
+            // Code that has segments or 16 bits is never translated.
+            let odd = is_odd(c);
+            if odd { c.jit[WHY] = 1 }
+            let known = if self.interpret && !odd { self.known(c.rip) } else { None };
             // The lock must be free again before a resolver runs.
-            let what = if c.jit[WHY] == 1 && known.is_none() { cache().lock().unwrap().what_is(c.rip) } else { Special::No };
+            let what = if c.jit[WHY] == 1 && known.is_none() && !odd { cache().lock().unwrap().what_is(c.rip) } else { Special::No };
             let special = match what {
                 Special::No => false,
                 Special::Native => true,
@@ -123,8 +128,9 @@ impl Thread {
             };
             if c.jit[WHY] == 1 && !special {
                 // Not worth translating, or it cannot be.
-                let i = match known.or_else(|| self.decode(c.rip)) { Some(i) => i, None => return Exit::Fault(libc::SIGSEGV, 1, c.rip) };
-                if matches!(i.mnemonic(), Mnemonic::Syscall) {
+                let i = match known.or_else(|| if odd { self.decode_odd(c) } else { self.decode(c.rip) }) { Some(i) => i, None => return Exit::Fault(libc::SIGSEGV, 1, c.code_at()) };
+                if matches!(i.mnemonic(), Mnemonic::Syscall | Mnemonic::Int) {
+                    if i.mnemonic() == Mnemonic::Int { return Exit::Trap(sphyrna_x86::step(c, &i).err().unwrap_or(Trap::Unsupported)) }
                     let _ = sphyrna_x86::step(c, &i);
                     return Exit::Trap(Trap::Syscall);
                 }
@@ -135,7 +141,8 @@ impl Thread {
                     2 => continue,
                     _ => {}
                 }
-                if self.interpret { c.jit[WHY] = 1; continue }
+                // It may just have gone to such code, too.
+                if self.interpret || odd || is_odd(c) { continue }
             }
             let host = {
                 let mut k = cache().lock().unwrap();
@@ -167,10 +174,18 @@ impl Thread {
         Some(i)
     }
 }
+impl Thread {
+    fn decode_odd(&mut self, c: &Cpu) -> Option<Instruction> {
+        let at = c.code_at();
+        cache().lock().unwrap().can_read(at).then(|| cache::decode_as(c.bits as u32, at, c.rip))
+    }
+}
 impl Drop for Thread {
     fn drop(&mut self) { unsafe { libc::munmap(self.shadow as _, SHADOW_SIZE + 8192); } }
 }
 
+/// What code the program has, before any of it runs: 64 or 32 bits.
+pub fn set_width(bits: u32) { WIDTH.store(bits, Relaxed) }
 /// The guest changed its memory map or its code there.
 /// `writable`: the guest can write there as well as run what is there, so watch for that.
 pub fn changed(from: u64, len: u64, writable: bool) {
@@ -218,6 +233,9 @@ fn resolve(c: &mut Cpu, p: Patch) {
 /// The guest's thread that runs here, for callbacks.
 pub fn current() -> *mut Thread { CURRENT.get() }
 
+/// Does this code have segments or 16 bits?
+fn is_odd(c: &Cpu) -> bool { c.bits == 16 || !c.flat }
+
 /// Called from translated code for an instruction without a template.
 extern "C" fn step(c: &mut Cpu, i: &Instruction) -> u64 {
     c.rip = i.ip();
@@ -225,7 +243,9 @@ extern "C" fn step(c: &mut Cpu, i: &Instruction) -> u64 {
     c.outside = i.ip();
     let r = sphyrna_x86::step(c, i);
     c.outside = 0;
-    if r.is_err() { c.rip = i.ip(); c.jit[WHY] = 1; 1 } else { 0 }
+    if r.is_err() { c.rip = i.ip(); c.jit[WHY] = 1; return 1 }
+    // What comes next may have another size, or segments that count, and then it is not for translated code.
+    if c.bits == 64 || c.bits == 32 && c.flat && c.rip == i.next_ip() { 0 } else { c.jit[WHY] = 0; 1 }
 }
 
 /// Counts for `SPHYRNA_STATS`.

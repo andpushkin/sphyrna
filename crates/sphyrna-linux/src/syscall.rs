@@ -1,6 +1,6 @@
 //! x86-64 Linux system calls. Most have the same arguments on arm64 under
 //! another number. The rest differ in flags, structures or argument order.
-use crate::mem::{errno, map, up};
+use crate::mem::{errno, map, narrow, remap, unmap, up};
 use crate::numbers::open_flags;
 use crate::{host_path, process, signal};
 use libc::*;
@@ -20,6 +20,8 @@ pub enum Flow {
     /// Translations of this range are not valid any more.
     /// Memory was mapped or changed: address, length, can it be both written and run?
     CodeChanged(u64, u64, bool),
+    /// Memory has moved: from where, how much was there, where to, and how much is there now.
+    Moved(u64, u64, u64, u64),
     /// Code was mapped from a file: address, length, file, offset.
     Mapped(u64, u64, i32, u64),
 }
@@ -30,10 +32,10 @@ struct Brk { start: u64, now: u64, end: u64 }
 static BRK: Mutex<Brk> = Mutex::new(Brk { start: 0, now: 0, end: 0 });
 
 pub(crate) fn set_brk(after: u64) -> std::io::Result<()> {
-    const ROOM: u64 = 1 << 32;
-    let a = map(up(after), ROOM, 0, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    let room: u64 = if narrow() { 1 << 30 } else { 1 << 32 };
+    let a = map(up(after), room, 0, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if a < 0 { return Err(std::io::Error::from_raw_os_error(-a as i32)) }
-    *BRK.lock().unwrap() = Brk { start: a as u64, now: a as u64, end: a as u64 + ROOM };
+    *BRK.lock().unwrap() = Brk { start: a as u64, now: a as u64, end: a as u64 + room };
     Ok(())
 }
 fn brk(to: u64) -> u64 {
@@ -54,7 +56,7 @@ fn brk(to: u64) -> u64 {
 /// A path of the guest, changed if the file is in the sysroot.
 /// Open a library that only exists in memory.
 fn library(p: u64, flags: u64) -> Option<i64> {
-    if p == 0 { return None }
+    if p == 0 || narrow() { return None }
     let b = (process().library)(Path::new(OsStr::from_bytes(unsafe { CStr::from_ptr(p as _) }.to_bytes())))?;
     unsafe {
         let fd = memfd_create(c"native library".as_ptr(), if flags as i32 & O_CLOEXEC != 0 { MFD_CLOEXEC } else { 0 });
@@ -64,7 +66,7 @@ fn library(p: u64, flags: u64) -> Option<i64> {
     }
 }
 
-fn path(p: u64) -> CString {
+pub(crate) fn path(p: u64) -> CString {
     if p == 0 { return CString::default() }
     let s = unsafe { CStr::from_ptr(p as _) };
     let b = s.to_bytes();
@@ -109,14 +111,18 @@ fn thread_ended(clear_tid: u64) {
     }
 }
 
-fn clone(c: &mut Cpu, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> i64 {
+fn set_tls(c: &mut Cpu, tls: u64) -> Result<(), i64> {
+    if narrow() { crate::narrow::set_thread_area(c, tls) } else { c.fs = tls; Ok(()) }
+}
+
+pub(crate) fn clone(c: &mut Cpu, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> i64 {
     const THREAD: u64 = 0x10000;
     let clear = if flags & CLONE_CHILD_CLEARTID as u64 != 0 { ctid } else { 0 };
     if flags & THREAD != 0 {
         let mut child = c.clone();
         child.gpr[0] = 0;
         child.gpr[4] = stack;
-        if flags & CLONE_SETTLS as u64 != 0 { child.fs = tls }
+        if flags & CLONE_SETTLS as u64 != 0 { if let Err(e) = set_tls(&mut child, tls) { return e } }
         // From here on two threads share the memory.
         c.ordered = 1;
         child.ordered = 1;
@@ -127,7 +133,7 @@ fn clone(c: &mut Cpu, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) ->
     match (process().fork)() {
         0 => {
             if stack != 0 { c.gpr[4] = stack }
-            if flags & CLONE_SETTLS as u64 != 0 { c.fs = tls }
+            if flags & CLONE_SETTLS as u64 != 0 { if let Err(e) = set_tls(c, tls) { return e } }
             if flags & CLONE_CHILD_SETTID as u64 != 0 { unsafe { (ctid as *mut i32).write(getpid()) } }
             CLEAR_TID.set(clear);
             0
@@ -143,9 +149,10 @@ fn clone(c: &mut Cpu, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) ->
 fn strings(mut p: u64) -> Vec<CString> {
     let mut v = Vec::new();
     unsafe {
-        while p != 0 && (p as *const u64).read_unaligned() != 0 {
-            v.push(CStr::from_ptr((p as *const u64).read_unaligned() as _).to_owned());
-            p += 8;
+        let next = |p: u64| if narrow() { (p as *const u32).read_unaligned() as u64 } else { (p as *const u64).read_unaligned() };
+        while p != 0 && next(p) != 0 {
+            v.push(CStr::from_ptr(next(p) as _).to_owned());
+            p += if narrow() { 4 } else { 8 };
         }
     }
     v
@@ -173,7 +180,7 @@ fn execve(p: u64, argv: u64, envp: u64) -> i64 {
             file = CString::new(host_path(Path::new(prog)).as_os_str().as_bytes()).unwrap();
             continue;
         }
-        if n > 20 && head.starts_with(b"\x7fELF") && head[18] == 62 {
+        if n > 20 && head.starts_with(b"\x7fELF") && matches!((head[4], head[18]), (2, 62) | (1, 3)) {
             let mut new: Vec<CString> = process().again.iter().map(|s| CString::new(s.as_str()).unwrap()).collect();
             new.push(CString::from(c"--argv0"));
             new.push(args.first().cloned().unwrap_or_default());
@@ -190,13 +197,13 @@ fn execve(p: u64, argv: u64, envp: u64) -> i64 {
     -(errno() as i64)
 }
 
-fn six(a: &[u64]) -> [u64; 6] {
+pub(crate) fn six(a: &[u64]) -> [u64; 6] {
     let mut r = [0; 6];
     r[..a.len()].copy_from_slice(a);
     r
 }
 /// What can be an argument of a system call.
-trait Arg { fn arg(self) -> u64; }
+pub(crate) trait Arg { fn arg(self) -> u64; }
 impl Arg for u64 { fn arg(self) -> u64 { self } }
 impl Arg for i64 { fn arg(self) -> u64 { self as u64 } }
 impl Arg for i32 { fn arg(self) -> u64 { self as i64 as u64 } }
@@ -204,12 +211,24 @@ impl Arg for usize { fn arg(self) -> u64 { self as u64 } }
 impl<T> Arg for *const T { fn arg(self) -> u64 { self as u64 } }
 impl<T> Arg for *mut T { fn arg(self) -> u64 { self as u64 } }
 
-fn name(n: u64) -> String { format!("system call {n}") }
 
 /// Do the system call in `c`, whose `rip` is already after it.
 pub fn syscall(c: &mut Cpu) -> Flow {
     let n = c.gpr[0];
-    let [a, b, d, e, f, g] = [c.gpr[7], c.gpr[6], c.gpr[2], c.gpr[10], c.gpr[8], c.gpr[9]];
+    let (r, flow) = if narrow() { crate::narrow::call(c, n as u32) } else { call(c, n, [c.gpr[7], c.gpr[6], c.gpr[2], c.gpr[10], c.gpr[8], c.gpr[9]]) };
+    let Some(r) = r else { return flow };
+    c.gpr[0] = if narrow() { r as u32 as u64 } else { r as u64 };
+    if c.pending != 0 { signal::deliver(c, (r == -(EINTR as i64)).then_some(n)) }
+    flow
+}
+
+pub(crate) fn unknown(n: u64) -> i64 {
+    if std::env::var_os("SPHYRNA_TRACE").is_some() { eprintln!("sphyrna: system call {n} is not implemented") }
+    -(ENOSYS as i64)
+}
+
+/// A call by its number on x86-64. No result: the registers are what they have to be.
+pub(crate) fn call(c: &mut Cpu, n: u64, [a, b, d, e, f, g]: [u64; 6]) -> (Option<i64>, Flow) {
     let mut flow = Flow::Next;
     // SAFETY: the guest has the rights of this process; see section 8 of the design.
     // One expression, so that a path made for an argument lives until the call is over.
@@ -243,7 +262,7 @@ pub fn syscall(c: &mut Cpu) -> Flow {
                 // Another process may share it.
                 c.ordered = 1;
                 flow = Flow::CodeChanged(0, u64::MAX, false);
-            } else if r > 0 && d as i32 & (PROT_EXEC | PROT_WRITE) == PROT_EXEC && f as i32 >= 0 { flow = Flow::Mapped(r as u64, up(b), f as i32, g)
+            } else if r > 0 && d as i32 & (PROT_EXEC | PROT_WRITE) == PROT_EXEC && f as i32 >= 0 && !narrow() { flow = Flow::Mapped(r as u64, up(b), f as i32, g)
             } else if r > 0 { flow = Flow::CodeChanged(r as u64, up(b), wx(d)) }
             r
         }
@@ -252,11 +271,11 @@ pub fn syscall(c: &mut Cpu) -> Flow {
             flow = Flow::CodeChanged(a, up(b), wx(d));
             host!(SYS_mprotect, a, b, p)
         }
-        11 => { flow = Flow::CodeChanged(a, up(b), false); host!(SYS_munmap, a, b) }
+        11 => { flow = Flow::CodeChanged(a, up(b), false); unmap(a, b, || host!(SYS_munmap, a, b)) }
         12 => brk(a) as i64,
         13 => signal::sigaction(a, b, d),
         14 => signal::sigprocmask(a, b, d),
-        15 => { signal::sigreturn(c); return Flow::Next }
+        15 => { signal::sigreturn(c); return (None, Flow::Next) }
         16 => host!(SYS_ioctl, a, b, d),
         17 => host!(SYS_pread64, a, b, d, e),
         18 => host!(SYS_pwrite64, a, b, d, e),
@@ -272,7 +291,12 @@ pub fn syscall(c: &mut Cpu) -> Flow {
         24 => host!(SYS_sched_yield),
         25 => {
             flow = Flow::CodeChanged(a, up(b), false);
-            if e as i32 & (MREMAP_MAYMOVE | MREMAP_FIXED) == MREMAP_MAYMOVE && up(d) > up(b) {
+            if narrow() {
+                let r = remap(a, b, d, e as i32, f, |flags, to| host!(SYS_mremap, a, b, d, flags, to));
+                // Code can have moved as well.
+                if r > 0 { flow = Flow::Moved(a, up(b), r as u64, up(d)) }
+                r
+            } else if e as i32 & (MREMAP_MAYMOVE | MREMAP_FIXED) == MREMAP_MAYMOVE && up(d) > up(b) {
                 // Grow in place, or choose the new place ourselves, below 2^47.
                 match host!(SYS_mremap, a, b, d, 0) {
                     r if r > 0 => r,
@@ -319,12 +343,12 @@ pub fn syscall(c: &mut Cpu) -> Flow {
         }
         57 | 58 => clone(c, 0, 0, 0, 0, 0),
         59 => execve(a, b, d),
-        60 => return Flow::ThreadExit,
+        60 => return (None, Flow::ThreadExit),
         61 => host!(SYS_wait4, a as i32 as i64, b, d, e),
         62 => host!(SYS_kill, a, b),
         63 => unsafe {
             let r = host!(SYS_uname, a);
-            let m = b"x86_64\0";
+            let m = if narrow() { &b"i686\0"[..] } else { &b"x86_64\0"[..] };
             if r == 0 { std::ptr::copy_nonoverlapping(m.as_ptr(), (a + 65 * 4) as *mut u8, m.len()) }
             r
         },
@@ -388,6 +412,22 @@ pub fn syscall(c: &mut Cpu) -> Flow {
         128 => host!(SYS_rt_sigtimedwait, a, b, d, e),
         130 => host!(SYS_rt_sigsuspend, a, b),
         131 => signal::sigaltstack(c, a, b),
+        113 => host!(SYS_setreuid, a, b),
+        114 => host!(SYS_setregid, a, b),
+        116 => host!(SYS_setgroups, a, b),
+        117 => host!(SYS_setresuid, a, b, d),
+        119 => host!(SYS_setresgid, a, b, d),
+        122 => host!(SYS_setfsuid, a),
+        123 => host!(SYS_setfsgid, a),
+        125 => host!(SYS_capget, a, b),
+        126 => host!(SYS_capset, a, b),
+        129 => host!(SYS_rt_sigqueueinfo, a, b, d),
+        132 | 235 => {
+            let t = two_times(b, if n == 132 { 0 } else { 1000 });
+            host!(SYS_utimensat, CWD, path(a).as_ptr(), t.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()), 0)
+        }
+        133 => host!(SYS_mknodat, CWD, path(a).as_ptr(), b, d),
+        135 => host!(SYS_personality, a),
         137 => host!(SYS_statfs, path(a).as_ptr(), b),
         138 => host!(SYS_fstatfs, a, b),
         140 => host!(SYS_getpriority, a, b),
@@ -398,6 +438,11 @@ pub fn syscall(c: &mut Cpu) -> Flow {
         145 => host!(SYS_sched_getscheduler, a),
         146 => host!(SYS_sched_get_priority_max, a),
         147 => host!(SYS_sched_get_priority_min, a),
+        148 => host!(SYS_sched_rr_get_interval, a, b),
+        149 => host!(SYS_mlock, a, b),
+        150 => host!(SYS_munlock, a, b),
+        151 => host!(SYS_mlockall, a),
+        152 => host!(SYS_munlockall),
         157 => host!(SYS_prctl, a, b, d, e, f),
         158 => match a {
             0x1001 => { c.gs = b; 0 }
@@ -406,8 +451,27 @@ pub fn syscall(c: &mut Cpu) -> Flow {
             0x1004 => { unsafe { (b as *mut u64).write_unaligned(c.gs) }; 0 }
             _ => -(EINVAL as i64),
         },
+        160 => host!(SYS_prlimit64, 0, a, b, 0),
+        161 => host!(SYS_chroot, path(a).as_ptr()),
         162 => host!(SYS_sync),
+        164 => host!(SYS_settimeofday, a, b),
+        165 => host!(SYS_mount, path(a).as_ptr(), path(b).as_ptr(), d, e, f),
+        166 => host!(SYS_umount2, path(a).as_ptr(), b),
+        170 => host!(SYS_sethostname, a, b),
         186 => host!(SYS_gettid),
+        187 => host!(SYS_readahead, a, b, d),
+        188 => host!(SYS_setxattr, path(a).as_ptr(), b, d, e, f),
+        189 => host!(SYS_lsetxattr, path(a).as_ptr(), b, d, e, f),
+        190 => host!(SYS_fsetxattr, a, b, d, e, f),
+        191 => host!(SYS_getxattr, path(a).as_ptr(), b, d, e),
+        192 => host!(SYS_lgetxattr, path(a).as_ptr(), b, d, e),
+        193 => host!(SYS_fgetxattr, a, b, d, e),
+        194 => host!(SYS_listxattr, path(a).as_ptr(), b, d),
+        195 => host!(SYS_llistxattr, path(a).as_ptr(), b, d),
+        196 => host!(SYS_flistxattr, a, b, d),
+        197 => host!(SYS_removexattr, path(a).as_ptr(), b),
+        198 => host!(SYS_lremovexattr, path(a).as_ptr(), b),
+        199 => host!(SYS_fremovexattr, a, b),
         200 => host!(SYS_tkill, a, b),
         201 => unsafe { time(a as *mut _) },
         202 => host!(SYS_futex, a, b, d, e, f, g),
@@ -416,11 +480,17 @@ pub fn syscall(c: &mut Cpu) -> Flow {
         213 => host!(SYS_epoll_create1, 0),
         217 => host!(SYS_getdents64, a, b, d),
         218 => { CLEAR_TID.set(a); host!(SYS_gettid) }
+        221 => host!(SYS_fadvise64, a, b, d, e),
+        222 => host!(SYS_timer_create, a, b, d),
+        223 => host!(SYS_timer_settime, a, b, d, e),
+        224 => host!(SYS_timer_gettime, a, b),
+        225 => host!(SYS_timer_getoverrun, a),
+        226 => host!(SYS_timer_delete, a),
         227 => host!(SYS_clock_settime, a, b),
         228 => unsafe { if clock_gettime(a as i32, b as *mut _) == 0 { 0 } else { -(errno() as i64) } },
         229 => host!(SYS_clock_getres, a, b),
         230 => host!(SYS_clock_nanosleep, a, b, d, e),
-        231 => return Flow::Exit(a as i32),
+        231 => return (None, Flow::Exit(a as i32)),
         232 | 281 => {
             let count = (d as i32).clamp(0, 1024) as usize;
             let mut buf = vec![epoll_event { events: 0, u64: 0 }; count];
@@ -436,8 +506,13 @@ pub fn syscall(c: &mut Cpu) -> Flow {
             host!(SYS_epoll_ctl, a, b, d, &ev as *const _)
         }
         234 => host!(SYS_tgkill, a, b, d),
+        247 => host!(SYS_waitid, a, b, d, e, f),
+        253 => host!(SYS_inotify_init1, 0),
+        254 => host!(SYS_inotify_add_watch, a, path(b).as_ptr(), d),
+        255 => host!(SYS_inotify_rm_watch, a, b),
         257 => library(b, d).unwrap_or_else(|| host!(SYS_openat, a as i32 as i64, path(b).as_ptr(), open_flags(d), e)),
         258 => host!(SYS_mkdirat, a as i32 as i64, path(b).as_ptr(), d),
+        259 => host!(SYS_mknodat, a as i32 as i64, path(b).as_ptr(), d, e),
         260 => host!(SYS_fchownat, a as i32 as i64, path(b).as_ptr(), d, e, f),
         263 => host!(SYS_unlinkat, a as i32 as i64, path(b).as_ptr(), d),
         264 => host!(SYS_renameat2, a as i32 as i64, path(b).as_ptr(), d as i32 as i64, path(e).as_ptr(), 0),
@@ -448,17 +523,34 @@ pub fn syscall(c: &mut Cpu) -> Flow {
         270 => host!(SYS_pselect6, a, b, d, e, f, g),
         271 => host!(SYS_ppoll, a, b, d, e, f),
         273 => 0,
+        275 => host!(SYS_splice, a, b, d, e, f, g),
+        276 => host!(SYS_tee, a, b, d, e),
+        277 => host!(SYS_sync_file_range, a, b, d, e),
+        278 => host!(SYS_vmsplice, a, b, d, e),
         280 => {
             let p = path(b);
             host!(SYS_utimensat, a as i32 as i64, if b == 0 { std::ptr::null() } else { p.as_ptr() }, d, e)
         }
+        282 => host!(SYS_signalfd4, a, b, d, 0),
+        283 => host!(SYS_timerfd_create, a, open_flags(b)),
         284 => host!(SYS_eventfd2, a, 0),
         285 => host!(SYS_fallocate, a, b, d, e),
+        286 => host!(SYS_timerfd_settime, a, b, d, e),
+        287 => host!(SYS_timerfd_gettime, a, b),
+        289 => host!(SYS_signalfd4, a, b, d, open_flags(e)),
         288 => host!(SYS_accept4, a, b, d, e),
         290 => host!(SYS_eventfd2, a, b),
         291 => host!(SYS_epoll_create1, a),
         292 => host!(SYS_dup3, a, b, open_flags(d)),
         293 => host!(SYS_pipe2, a, open_flags(b)),
+        294 => host!(SYS_inotify_init1, open_flags(a)),
+        299 => host!(SYS_recvmmsg, a, b, d, e, f),
+        307 => host!(SYS_sendmmsg, a, b, d, e),
+        309 => host!(SYS_getcpu, a, b),
+        314 => host!(SYS_sched_setattr, a, b, d),
+        315 => host!(SYS_sched_getattr, a, b, d, e),
+        324 => host!(SYS_membarrier, a, b, d),
+        326 => host!(SYS_copy_file_range, a, b, d, e, f, g),
         295 => host!(SYS_preadv, a, b, d, e, f),
         296 => host!(SYS_pwritev, a, b, d, e, f),
         302 => host!(SYS_prlimit64, a, b, d, e),
@@ -470,14 +562,16 @@ pub fn syscall(c: &mut Cpu) -> Flow {
         439 => host!(SYS_faccessat2, a as i32 as i64, path(b).as_ptr(), d, e),
         // rseq and clone3: programs fall back to older calls.
         334 | 435 => -(ENOSYS as i64),
-        _ => {
-            if std::env::var_os("SPHYRNA_TRACE").is_some() { eprintln!("sphyrna: {} is not implemented", name(n)) }
-            -(ENOSYS as i64)
-        }
+        _ => unknown(n),
     };
-    c.gpr[0] = r as u64;
-    if c.pending != 0 { signal::deliver(c, (r == -(EINTR as i64)).then_some(n)) }
-    flow
+    (Some(r), flow)
+}
+/// The times that older calls take, for `utimensat`. 0 stands for now.
+pub(crate) fn two_times(at: u64, unit: i64) -> Option<[timespec; 2]> {
+    if at == 0 { return None }
+    let v = unsafe { (at as *const [i64; 4]).read_unaligned() };
+    Some(if unit == 0 { [timespec { tv_sec: v[0], tv_nsec: 0 }, timespec { tv_sec: v[1], tv_nsec: 0 }] }
+        else { [timespec { tv_sec: v[0], tv_nsec: v[1] * unit }, timespec { tv_sec: v[2], tv_nsec: v[3] * unit }] })
 }
 
 #[cfg(test)]

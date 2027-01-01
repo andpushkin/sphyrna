@@ -356,9 +356,15 @@ An idle machine takes 1 to 2 % of one processor, and about 1 GB of memory after 
   as many places as change nothing; and `pcmpestri` and `pcmpestrm` with lengths of 64 bits, of which QEMU takes 32
   (these four are left out of the runs). That is from reading Intel's manual:
   **no real x86 processor was at hand**, which the design asks for.
-- **32-bit instruction sequences**, `sphyrna-fuzz --narrow`: 709 kinds of instructions, run by `tests/machine/narrow.py` as the only
+- **32-bit instruction sequences**, `sphyrna-fuzz --narrow`: 709 kinds of instructions, run directly and by `tests/machine/narrow.py` as the only
   program of a machine, give the same as QEMU, translated and interpreted. Two more things are left out, which QEMU 10.2 seems to get
   wrong: `aam` with a number above 127, and the `rcl` and `rcr` above.
+- **16-bit instruction sequences**, `sphyrna-fuzz --tiny`: 707 kinds in segments that the program makes for them. Here `movbe` and `crc32` are left
+  out as well: QEMU takes their size from the prefix alone.
+- **The processor before 64 bits**, `tests/test386.sh`: a test suite for the 80386 that starts in real mode, like a BIOS, and goes through segments, privilege
+  levels, gates, paging, task switches, code for the 8086, and arithmetic. All of its 44,926 lines of results are as expected.
+- **32-bit programs**, `tests/x86/narrow.c`, with musl and with glibc: segments of a program's own with limits, far calls to 32- and 16-bit code, both forms of a
+  signal's frame, threads. QEMU fails three of its checks: it does not look at limits, and gives other numbers for two faults.
 - **Memory ordering**, `tests/x86/litmus.c`: ten tests, 27 to 47 million rounds each, and no
   outcome that x86 forbids. The same source built for arm64 shows 8 of the 10 forbidden outcomes on this
   phone, so the test can find them. It never shows LB and IRIW, so for these two the test says little.
@@ -579,14 +585,13 @@ With `sphyrna docker`:
 - Only raw disk images.
 - No SMEP and SMAP, no nested virtualization, no performance counters.
 - Without KVM the translator's correctness is what holds a hostile guest. Do not run one.
-- Without KVM, x86-64 machines run 32-bit programs, and as much 32-bit code of a kernel as it takes to start one. There are no 32-bit
-  kernels, no 16-bit code and no code segments with a base; the bases of DS, ES and SS are ignored; `les`, `lds`, `bound`,
-  `into`, and `enter` with a nesting level are missing.
+- Without KVM, the code of 32-bit kernels is interpreted, and so is all code of 16 bits or in segments with a base or a limit.
 
 In both:
 
 - No AVX-512, SHA, ADX or MMX, also not the forms of SSSE3 with MMX registers.
-- 32-bit programs run in machines only, not with `sphyrna PROGRAM`.
+- Code of 16 bits, or in segments with a base or a limit, is interpreted.
+- 32-bit programs cannot use native libraries of the computer.
 - No tier 1: loops are not optimised across blocks.
 - The rounding modes and flush-to-zero of `MXCSR` are ignored in translated code, also by `roundps` and the like if they ask for the current mode.
 - The cache for translated code is 128 MiB and never emptied; when full, the program ends.

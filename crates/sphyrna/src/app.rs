@@ -1,4 +1,4 @@
-//! One x86-64 program, on the kernel of this computer.
+//! One x86-64 or 32-bit x86 program, on the kernel of this computer.
 use crate::fail;
 use sphyrna_jit::Exit;
 use sphyrna_linux::Flow;
@@ -49,6 +49,7 @@ pub fn main(mut args: std::iter::Peekable<impl Iterator<Item = OsString>>) {
     sphyrna_linux::init(sphyrna_linux::Process { exe: path.clone(), sysroot, again, fork: sphyrna_jit::fork, spawn, unguard: sphyrna_jit::unguard, library: sphyrna_thunk::library });
     let env: Vec<_> = std::env::vars_os().collect();
     let (mut cpu, wx) = sphyrna_linux::load(&path, &argv, &env).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
+    sphyrna_jit::set_width(cpu.bits as u32);
     for (at, len) in wx { sphyrna_jit::changed(at, len, true) }
     // Without this, x86 ordering starts with the first thread or shared mapping.
     cpu.ordered = ordered as u64;
@@ -100,6 +101,7 @@ fn go(t: &mut sphyrna_jit::Thread, c: &mut Cpu) -> bool {
                     unsafe { libc::_exit(n) }
                 }
                 Flow::CodeChanged(at, len, wx) => sphyrna_jit::changed(at, len, wx),
+                Flow::Moved(at, len, to, now) => { sphyrna_jit::changed(at, len, false); sphyrna_jit::changed(to, now, false) }
                 Flow::Mapped(at, len, fd, offset) => sphyrna_jit::mapped(at, len, fd, offset),
             },
             Exit::Return => return true,
