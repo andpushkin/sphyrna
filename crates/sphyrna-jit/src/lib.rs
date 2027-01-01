@@ -6,6 +6,7 @@
 //! date gets a jump to a fresh translation as its first instruction.
 // It runs programs for x86-64 on arm64 only.
 #![cfg(target_arch = "aarch64")]
+pub mod arm;
 mod block;
 mod cache;
 pub mod full;

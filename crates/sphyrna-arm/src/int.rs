@@ -13,6 +13,15 @@ pub fn step(c: &mut Cpu) -> R {
     r
 }
 
+/// Whether an instruction that works with registers only is one that this processor has: the host may have more.
+pub fn exists(c: &mut Cpu, i: u32) -> bool {
+    let d = bits(i, 0, 5) as usize;
+    let old = (c.x[d], c.v[d], c.flags, c.fpsr);
+    let r = match bits(i, 25, 4) { 5 | 13 => register(c, i), 7 | 15 => crate::simd::exec(c, i), _ => Err(Trap::Undefined) };
+    (c.x[d], c.v[d], c.flags, c.fpsr) = old;
+    r.is_ok()
+}
+
 fn exec(c: &mut Cpu, i: u32, pc: u64) -> R {
     match bits(i, 25, 4) {
         8 | 9 => immediate(c, i, pc),

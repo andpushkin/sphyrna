@@ -13,7 +13,7 @@ pub mod sys;
 #[cfg(test)]
 mod tests;
 
-pub use int::{mask as logical_mask, step};
+pub use int::{exists, mask as logical_mask, step};
 pub use numbers::{bit, bits, cond_holds, flags, signed};
 pub use run::{finish, run};
 pub use simd::constant;

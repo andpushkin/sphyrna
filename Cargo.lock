@@ -193,6 +193,7 @@ dependencies = [
  "iced-x86",
  "libc",
  "sphyrna-a64",
+ "sphyrna-arm",
  "sphyrna-mem",
  "sphyrna-thunk",
  "sphyrna-x86",

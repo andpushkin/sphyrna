@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 iced-x86.workspace = true
+sphyrna-arm.workspace = true
 sphyrna-x86.workspace = true
 sphyrna-mem.workspace = true
 sphyrna-a64.workspace = true

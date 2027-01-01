@@ -169,7 +169,7 @@ fn load_arm(m: &mut arm::Machine, kernel: Option<&File>, o: &Options) -> arm::bo
 fn arm64(kernel: Option<&File>, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
     use sphyrna_arm::{Cpu, Sys};
     #[cfg(target_arch = "aarch64")]
-    if !o.interpret { return native(kernel, o, devices).unwrap_or_else(|e| fail(&format!("KVM: {e} (--interp does without it, slowly)"))) }
+    if !o.interpret && std::fs::OpenOptions::new().read(true).write(true).open("/dev/kvm").is_ok() { return native(kernel, o, devices).unwrap_or_else(|e| fail(&format!("KVM: {e}"))) }
     if o.processors > 1 { fail("a translated machine has one processor only") }
     let mut m = arm::Machine::new(o.memory).unwrap_or_else(|e| fail(&format!("cannot make the machine: {e}")));
     for d in devices(&m.ram, &m.kick) { m.add(d) }
@@ -187,6 +187,12 @@ fn arm64(kernel: Option<&File>, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc
         let mut p = sphyrna_kvm::x86::Processor::new(&ram, make).unwrap_or_else(|e| broken(e));
         kick.attach(p.pending());
         return p.run().unwrap_or_else(|e| broken(e))
+    }
+    #[cfg(target_arch = "aarch64")]
+    if !o.interpret {
+        let mut p = sphyrna_jit::arm::Processor::new(make());
+        kick.attach(p.pending());
+        return p.run()
     }
     let mut c = make();
     static PENDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
