@@ -1,63 +1,113 @@
 #!/usr/bin/env python3
-"""Boots a whole image, Ubuntu's small installer CD, as on a real computer: its own boot loaders, kernel and first programs.
+"""Boots a whole image as on a real computer, with its own boot loader, kernel and first programs, and uses it in a terminal.
 
-   SPHYRNA  the program to test, by default target/release/sphyrna
-   LIMIT    how many seconds all of it may take, by default 200
+   image.py x86-64  Ubuntu's small installer CD: its menu of versions, which it gets from the network
+   image.py arm64   Alpine's CD: a login, and the network
 
-Needs curl. The image is kept in target/machine."""
-import hashlib, os, re, select, subprocess, sys, time
+   SPHYRNA    the program to test, by default target/release/sphyrna
+   OPTIONS    more options for it
+   INSTALLER  not empty: the small CD also has to get a whole CD of 2 GB and start its installer. Needs 7 GB of memory
+   LIMIT      how many seconds all of it may take, by default 300
+
+Needs curl. The images are kept in target/machine."""
+import codecs, fcntl, hashlib, os, pty, re, select, struct, subprocess, sys, termios, time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WORK = os.path.join(ROOT, "target/machine")
-FROM, NAME = "https://cdimage.ubuntu.com/ubuntu-mini-iso/resolute/daily-live/current", "resolute-mini-iso-amd64.iso"
 SPHYRNA = os.environ.get("SPHYRNA", os.path.join(ROOT, "target/release/sphyrna"))
-LIMIT = float(os.environ.get("LIMIT", 200))
+LIMIT = float(os.environ.get("LIMIT", 300))
+INSTALLER = bool(os.environ.get("INSTALLER"))
 
-def fetch():
-    to = os.path.join(WORK, NAME)
+# What to wait for, and what to type then.
+UBUNTU = [
+    ("the menu of the boot loader", r"Choose an Ubuntu version to install", "\r"),
+    # It gets them from the network.
+    ("the menu of versions", r"\[ Ubuntu Server \d\d\.\d\d[^\]]*\]", "\r" * INSTALLER),
+]
+CHOSEN = [
+    ("the whole CD arrives", r"/dev/pmem0' saved", ""),
+    ("its installer", r"Willkommen! Bienvenue! Welcome!", ""),
+]
+ALPINE = [
+    ("the boot loader", r"Booting `Linux virt'", ""),
+    ("the first programs", r"OpenRC [\d.]+ is starting up Linux", ""),
+    ("a login", r"localhost login:", "root\r"),
+    ("a shell", r"localhost:~# ", "ip link set eth0 up && udhcpc -q -i eth0\r"),
+    ("the network", r"lease of 10\.0\.2\.15 obtained", ""),
+    ("a shell again", r"localhost:~# ", "wget -q -O - http://dl-cdn.alpinelinux.org/alpine/ | grep -c latest-stable; echo $((6 * 7))-done\r"),
+    ("a page from the network", r"\n[1-9]\d*\r+\n42-done", "poweroff\r"),
+]
+GUESTS = {
+    "x86-64": ("https://cdimage.ubuntu.com/ubuntu-mini-iso/resolute/daily-live/current", "resolute-mini-iso-amd64.iso", "SHA256SUMS",
+               ["--memory", "5120" if INSTALLER else "1536"], UBUNTU + CHOSEN * INSTALLER, False),
+    "arm64": ("https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64", "alpine-virt-3.25.1-aarch64.iso", "alpine-virt-3.25.1-aarch64.iso.sha256",
+              [], ALPINE, True),
+}
+
+def fetch(base, name, sums):
+    to = os.path.join(WORK, name)
     if os.path.exists(to): return to
     os.makedirs(WORK, exist_ok=True)
     curl = ["curl", "-fsSL", "--retry", "5", "--retry-all-errors"]
-    subprocess.run(curl + ["-o", to + ".part", f"{FROM}/{NAME}"], check=True)
-    sums = subprocess.run(curl + [f"{FROM}/SHA256SUMS"], check=True, capture_output=True, text=True).stdout
+    subprocess.run(curl + ["-o", to + ".part", f"{base}/{name}"], check=True)
+    sums = subprocess.run(curl + [f"{base}/{sums}"], check=True, capture_output=True, text=True).stdout
     with open(to + ".part", "rb") as f: own = hashlib.file_digest(f, "sha256").hexdigest()
-    if f"{own} *{NAME}\n" not in sums: sys.exit(f"{NAME} arrived damaged")
+    if not any(line.replace("*", "").split() == [own, name] for line in sums.splitlines()): sys.exit(f"{name} arrived damaged")
     os.rename(to + ".part", to)
     return to
 
-# What to wait for, and what to type then.
-STEPS = [
-    ("the menu of the boot loader", rb"Choose an Ubuntu version to install", b"\x1b[A\x1b[B\r"),
-    ("the kernel knows its firmware", rb"efi: EFI v2\.\d+ by sphyrna", b""),
-    ("the kernel has the words it was given", rb"Kernel command line: .*console=ttyS0", b""),
-    ("the first program", rb"Run /init as init process", b""),
-    ("the network", rb"leased 10\.0\.2\.15", b""),
-    # Its menu wants a screen. Without one it gives a shell.
-    ("a shell", rb"debug shell", b"mkdir /m; mount -t iso9660 /dev/vda /m; echo read $(cat /m/casper/vmlinuz | wc -c); echo $((6 * 7))-done\n"),
-    ("the CD can be read", rb"read \d{8}", b""),
-    ("commands", rb"42-done", b"echo o > /proc/sysrq-trigger\n"),
-]
+def plain(t):
+    """The text without colors. A move to the beginning of a line is a new line."""
+    t = re.sub(r"\x1b\[\d*(;1)?H", "\n", t)
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()].|\x1b[=>78cM]", "", t)
+
 def main():
-    image = fetch()
+    guest = sys.argv[1] if sys.argv[1:] else "x86-64"
+    *source, options, steps, ends = GUESTS[guest]
+    image = fetch(*source)
+    command = [SPHYRNA, "boot", image, "--net", *options, *os.environ.get("OPTIONS", "").split()]
     start = time.monotonic()
-    p = subprocess.Popen([SPHYRNA, "boot", image, "--memory", "1536", "--net"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    said, seen, failed = b"", 0, None
-    for name, wanted, typed in STEPS:
+    pid, fd = pty.fork()
+    if pid == 0:
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 25, 80, 0, 0))
+        os.execvp(command[0], command)
+    said, seen, failed = "", 0, None
+    decode, rest = codecs.getincrementaldecoder("utf-8")("replace").decode, ""
+    def more():
+        nonlocal said, rest
+        left = start + LIMIT - time.monotonic()
+        if left <= 0 or not select.select([fd], [], [], left)[0]: return False
+        try: b = os.read(fd, 65536)
+        except OSError: return False
+        # The end may be a part of something that the next piece completes.
+        rest += decode(b)
+        cut = m.start() if (m := re.search(r"\x1b[\[()]?[0-9;?]*$", rest)) else len(rest)
+        said, rest = said + plain(rest[:cut]), rest[cut:]
+        return bool(b)
+    for name, wanted, typed in steps:
         while not (m := re.search(wanted, said[seen:])):
-            left = start + LIMIT - time.monotonic()
-            b = os.read(p.stdout.fileno(), 65536) if left > 0 and select.select([p.stdout], [], [], left)[0] else b""
-            if not b: failed = name; break
-            said += b
+            # Progress bars are long, and nothing in them is looked for.
+            seen = max(seen, len(said) - 20000)
+            if not more(): failed = name; break
         if failed: break
         seen += m.end()
         print(f"ok      {name}, {time.monotonic() - start:.1f} s", flush=True)
-        if typed: p.stdin.write(typed); p.stdin.flush()
+        # A menu that is just there may still forget keys.
+        if typed: time.sleep(0.5); os.write(fd, typed.encode())
+    if not failed and ends:
+        while more(): pass
+        if time.monotonic() - start >= LIMIT: failed = "power off"
+    if failed or not ends:
+        try: os.write(fd, b"\x01x")
+        except OSError: pass
+        for _ in range(20):
+            if select.select([fd], [], [], 0.1)[0]:
+                try: os.read(fd, 65536)
+                except OSError: break
+    gone, status = os.waitpid(pid, os.WNOHANG)
+    if not gone: os.kill(pid, 9); _, status = os.waitpid(pid, 0)
     if not failed:
-        try: p.communicate(timeout=60)
-        except subprocess.TimeoutExpired: pass
-        if p.poll() == 0: print("ok      power off")
-        else: failed = f"power off (exit code {p.poll()})"
-    p.kill()
-    if failed:
-        print(f"FAILED  {failed}\n\nThe last that the machine said:\n{said[-4000:].decode(errors='replace')}")
+        if os.waitstatus_to_exitcode(status) == 0: print("ok      the end")
+        else: failed = f"the end (exit code {os.waitstatus_to_exitcode(status)})"
+    if failed: print(f"FAILED  {failed}\n\nThe last that the machine said:\n{(said + plain(rest))[-4000:]}")
     sys.exit(bool(failed))
 main()

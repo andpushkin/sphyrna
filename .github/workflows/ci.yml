@@ -127,10 +127,11 @@ jobs:
         env:
           SPHYRNA: sphyrna
       - name: Boot a CD with its own boot loader
-        if: matrix.guest == 'x86-64'
-        run: tests/machine/image.py
+        run: tests/machine/image.py ${{ matrix.guest }}
         env:
           SPHYRNA: sphyrna
+          # Only these have the memory and the speed for the whole CD that the small one gets.
+          INSTALLER: ${{ matrix.guest == 'x86-64' && matrix.arch == 'amd64' && '1' || '' }}
 
   docker:
     name: sphyrna docker (${{ matrix.arch }})
