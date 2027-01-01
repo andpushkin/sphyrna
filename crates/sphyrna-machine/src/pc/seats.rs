@@ -1,48 +1,26 @@
-//! The places of the processors: what others can reach of them, and what each of them sees of the machine.
+//! What each of the processors sees of the machine.
 use super::apic::{Local, Message};
 use super::{Machine, LOCAL};
-use crate::kick::{Alarm, Budget, Kick};
+use crate::kick::Kick;
+use crate::seats::Own;
 use sphyrna_mem::{clock, Bus, Call, End, PcBus};
-use std::sync::atomic::{AtomicU8, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
-struct Seat { local: Mutex<Local>, kick: Arc<Kick>, alarm: Alarm }
+pub type Seats = crate::seats::Seats<Local>;
+impl Own for Local { fn due(&self) -> u64 { self.due } }
+pub fn seats(processors: usize) -> Seats { Seats::new(processors, clock::until, Local::new) }
 
-/// All of them. Each has its interrupt controller behind a lock of its own, so that interrupts between processors do not wait for devices.
-pub struct Seats {
-    all: Vec<Seat>,
-    /// How the machine has ended: 1 by power off, 2 by a reset.
-    over: AtomicU8,
-}
 impl Seats {
-    pub fn new(processors: usize) -> Seats {
-        let seat = |k| { let kick = Arc::new(Kick::default()); Seat { local: Mutex::new(Local::new(k)), alarm: Alarm::new(kick.clone(), clock::until), kick } };
-        let all: Vec<Seat> = (0..processors).map(seat).collect();
-        if processors > 1 && std::thread::available_parallelism().is_ok_and(|n| n.get() >= processors) {
-            let budget = Arc::new(Budget::default());
-            for s in &all { s.kick.expect_others(budget.clone()) }
-        }
-        Seats { all, over: AtomicU8::new(0) }
-    }
-    /// That of the first processor, which looks after the devices.
-    pub fn kick(&self) -> Arc<Kick> { self.all[0].kick.clone() }
-
     /// Bring this to all it is for. `from`: on whose thread, who will look by itself. `own`: whether that processor sends it, and not a device.
     pub fn send(&self, m: Message, from: usize, own: bool) {
-        for (k, s) in self.all.iter().enumerate() {
-            let mut l = s.local.lock().unwrap();
+        for k in 0..self.count() {
+            let mut l = self.local(k);
             if !m.is_for(k, own.then_some(from), &l) { continue }
             l.receive(m);
             drop(l);
-            if k != from { s.kick.now() }
+            if k != from { self.call(k) }
             if m.is_for_one() { return }
         }
-    }
-    /// Stop all processors, if they have not been stopped before.
-    pub fn end(&self, how: End) {
-        let _ = self.over.compare_exchange(0, match how { End::Off => 1, End::Reset => 2 }, SeqCst, SeqCst);
-        for s in &self.all { s.kick.now() }
     }
 }
 
@@ -51,18 +29,11 @@ pub struct Processor { id: usize, seats: Arc<Seats>, board: Arc<Mutex<Machine>>,
 
 impl Processor {
     pub(super) fn new(id: usize, seats: Arc<Seats>, board: Arc<Mutex<Machine>>) -> Processor { Processor { id, seats, board, used: false } }
-    pub fn kick(&self) -> Arc<Kick> { self.seats.all[self.id].kick.clone() }
+    pub fn kick(&self) -> Arc<Kick> { self.seats.kick(self.id) }
     /// To stop the machine from elsewhere.
     pub fn seats(&self) -> Arc<Seats> { self.seats.clone() }
-    fn local(&self) -> MutexGuard<'_, Local> { self.seats.all[self.id].local.lock().unwrap() }
-    /// Do something with this processor's own controller, and set its alarm if that has changed the time.
-    fn with<T>(&self, f: impl FnOnce(&mut Local) -> T) -> T {
-        let mut l = self.local();
-        let due = l.due;
-        let r = f(&mut l);
-        if l.due != due { self.seats.all[self.id].alarm.set(l.due) }
-        r
-    }
+    fn local(&self) -> MutexGuard<'_, Local> { self.seats.local(self.id) }
+    fn with<T>(&self, f: impl FnOnce(&mut Local) -> T) -> T { self.seats.with(self.id, f) }
     fn board<T>(&mut self, f: impl FnOnce(&mut Machine) -> T) -> T {
         self.used = true;
         let mut b = self.board.lock().unwrap();
@@ -79,17 +50,13 @@ impl Bus for Processor {
         if at & !0xfff != LOCAL { return self.board(|b| b.write(at, v)) }
         if let Some(m) = self.with(|l| l.write(at & 0xfff, v as u32)) { self.seats.send(m, self.id, true) }
     }
-    fn over(&self) -> Option<End> { match self.seats.over.load(SeqCst) { 0 => None, 1 => Some(End::Off), _ => Some(End::Reset) } }
+    fn over(&self) -> Option<End> { self.seats.over() }
     fn poll(&mut self) -> bool {
         // The first one looks after the devices, and whoever has just used one.
         if self.id == 0 || self.used { self.board(|b| b.poll()); self.used = false }
         self.with(|l| { l.tick(); l.waits() })
     }
-    fn sleep(&mut self) {
-        let due = self.local().due;
-        let left = if due == u64::MAX { Duration::from_secs(10) } else { clock::until(due) };
-        if !left.is_zero() { self.kick().sleep(left) }
-    }
+    fn sleep(&mut self) { self.seats.sleep(self.id) }
 }
 
 impl PcBus for Processor {
@@ -102,12 +69,13 @@ impl PcBus for Processor {
     }
     fn interrupt(&mut self) -> Option<u8> { self.local().accept() }
     fn call(&mut self) -> Option<Call> { self.local().call() }
-    fn number(&self) -> (usize, usize) { (self.id, self.seats.all.len()) }
+    fn number(&self) -> (usize, usize) { (self.id, self.seats.count()) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering::SeqCst;
 
     /// The first processor starts the second, which sends an interrupt back. Then it switches the machine off for both.
     #[test]

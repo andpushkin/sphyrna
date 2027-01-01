@@ -3,17 +3,19 @@
 //! The guest's registers are in the registers of the same name for as long as translated code runs, and most instructions are
 //! those of the guest. Its addresses are looked up in a table in front of every access. All that is rare comes back here, where
 //! the interpreter does it.
+//!
+//! Each processor of a machine has its own translated code. To make it is cheap here, and so nobody changes code that somebody else may be running.
 mod translate;
 
 use crate::cache::{Memory, SIZE};
 use sphyrna_a64::{Asm, Sh, SP, ZR};
 use sphyrna_arm::mmu::{EL0, READ, RUN, WRITE};
-use sphyrna_arm::{finish, step, Cpu, Note, Sys, Trap};
+use sphyrna_arm::{attend, finish, step, Cpu, Note, Sys, Trap};
 use sphyrna_mem::End;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::offset_of;
-use std::sync::atomic::{AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use translate::{field, jit, make, Mode, Site, BASE, T0, T1, T2};
 
 /// How many pages the tables have, as powers of two.
@@ -478,7 +480,7 @@ impl Processor {
     fn mode(&self) -> Mode {
         let (s, el) = (&self.hot.cpu.sys, self.hot.cpu.el);
         let on = |b: u32| el == 1 || s.sctlr >> b & 1 != 0;
-        Mode { fp: s.fp_allowed(el), counter: el == 1 || s.counter_allowed(), zero: on(14), caches: on(26), cache_type: on(15) }
+        Mode { fp: s.fp_allowed(el), counter: el == 1 || s.counter_allowed(), zero: on(14), caches: on(26), cache_type: on(15), many: s.many() }
     }
 
     /// Until the guest switches off.
@@ -494,9 +496,7 @@ impl Processor {
         loop {
             let c = &mut self.hot.cpu;
             if c.sys.asked || pending.load(Relaxed) != 0 {
-                pending.store(0, SeqCst);
-                c.poll();
-                if let Some(e) = c.sys.bus.over() { if trace { eprintln!("sphyrna: {}", self.stats()) } return e }
+                if let Some(e) = attend(c, pending) { if trace { eprintln!("sphyrna: {}", self.stats()) } return e }
             }
             c.interrupt();
             let s = &c.sys;

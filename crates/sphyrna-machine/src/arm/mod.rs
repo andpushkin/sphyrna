@@ -1,13 +1,15 @@
 //! A machine for arm64: GICv3, the processor's timers, PSCI, a serial port, a clock and virtio devices, described by a device tree.
 pub mod boot;
 mod gic;
+mod seats;
 mod tree;
 
-use crate::kick::{Alarm, Kick};
+pub use seats::{Processor, Seats};
+
+use crate::kick::Kick;
 use crate::{serial, uefi, virtio};
-use sphyrna_mem::{clock, ArmBus, Bus, End, Ram};
-use std::sync::Arc;
-use std::time::Duration;
+use sphyrna_mem::{Bus, End, Ram};
+use std::sync::{Arc, Mutex};
 
 /// Where the memory that the kernel is told of begins. What is below has the device tree, and is left out because the translator
 /// for x86-64 has no fast way to it.
@@ -34,25 +36,21 @@ pub use crate::numbers::number;
 
 /// What brings interrupts to the processors.
 enum Controller {
-    /// The one here, for a processor that is emulated.
-    Own(gic::Gic),
+    /// Those here, for processors that are emulated, and which of them gets each interrupt of a device.
+    Own(Arc<Seats>, [usize; gic::LINES]),
     /// One elsewhere, such as in the kernel, which is told about an interrupt of a device.
     Other(Box<dyn FnMut(u32) + Send>),
 }
 
-#[derive(Clone, Copy, Default)]
-struct Timer { control: u64, at: u64 }
-impl Timer { fn due(&self) -> u64 { if self.control & 3 == 1 { self.at } else { u64::MAX } } }
-
+/// Memory and devices. What belongs to a processor is in `seats`.
 pub struct Machine {
     pub ram: Arc<Ram>,
     pub kick: Arc<Kick>,
     processors: usize,
     controller: Controller,
     kind: Interrupts,
-    alarm: Alarm,
-    timers: [Timer; 2],
-    due: u64,
+    /// The processor that uses the devices now.
+    user: usize,
     serial: serial::Serial,
     over: Option<End>,
     windows: Vec<virtio::Window>,
@@ -61,16 +59,27 @@ pub struct Machine {
 }
 
 impl Machine {
-    pub fn new(memory: u64) -> std::io::Result<Machine> { Machine::with(memory, 1, Controller::Own(gic::Gic::new()), Interrupts::V3) }
+    pub fn new(memory: u64, processors: usize) -> std::io::Result<Machine> {
+        let seats = Arc::new(seats::seats(processors));
+        let m = Machine::with(memory, processors, seats.kick(0), Controller::Own(seats, [0; gic::LINES]), Interrupts::V3)?;
+        m.ram.crew.set(processors);
+        Ok(m)
+    }
     /// A machine whose interrupt controller, timers and calls to the firmware are somebody else's work.
     /// `raise` gets the number of a device's interrupt, from 0.
-    pub fn native(memory: u64, processors: usize, kind: Interrupts, raise: Box<dyn FnMut(u32) + Send>) -> std::io::Result<Machine> { Machine::with(memory, processors, Controller::Other(raise), kind) }
+    pub fn native(memory: u64, processors: usize, kind: Interrupts, raise: Box<dyn FnMut(u32) + Send>) -> std::io::Result<Machine> { Machine::with(memory, processors, Arc::default(), Controller::Other(raise), kind) }
 
-    fn with(memory: u64, processors: usize, controller: Controller, kind: Interrupts) -> std::io::Result<Machine> {
+    fn with(memory: u64, processors: usize, kick: Arc<Kick>, controller: Controller, kind: Interrupts) -> std::io::Result<Machine> {
         if memory > crate::MOST_MEMORY { return Err(std::io::Error::other("no more than 63 GiB of memory")) }
-        let kick = Arc::new(Kick::default());
-        Ok(Machine { ram: Arc::new(Ram::new(memory)?), alarm: Alarm::new(kick.clone(), clock::until_host), processors, controller, kind, timers: Default::default(), due: u64::MAX,
+        Ok(Machine { ram: Arc::new(Ram::new(memory)?), processors, controller, kind, user: 0,
             serial: serial::Serial::new(kick.clone()), kick, over: None, windows: vec![], disks: vec![], firmware: None })
+    }
+    /// The machine as each of its processors sees it. When all devices are there and the memory is filled.
+    pub fn processors(self) -> Vec<Processor> {
+        let Controller::Own(seats, _) = &self.controller else { panic!("these processors are not ours") };
+        let (seats, n) = (seats.clone(), self.processors);
+        let board = Arc::new(Mutex::new(self));
+        (0..n).map(|k| Processor::new(k, seats.clone(), board.clone())).collect()
     }
     pub fn add(&mut self, d: Box<dyn virtio::Device>) {
         assert!(self.windows.len() < MOST, "too many devices");
@@ -167,18 +176,44 @@ impl Machine {
         t.finish()
     }
 
-    fn raise(&mut self, pin: usize) { match &mut self.controller { Controller::Own(g) => g.raise(gic::DEVICES + pin), Controller::Other(f) => f(pin as u32) } }
-    /// Set the alarm for the timer that is due next.
-    fn plan(&mut self) {
-        let due = self.timers[0].due().min(self.timers[1].due());
-        if due != self.due { self.due = due; self.alarm.set(due) }
+    fn raise(&mut self, pin: usize) {
+        match &mut self.controller {
+            Controller::Own(seats, to) => {
+                let (n, user) = (gic::DEVICES + pin, self.user);
+                seats.local(to[n]).gic.raise(n);
+                if to[n] != user { seats.call(to[n]) }
+            }
+            Controller::Other(f) => f(pin as u32),
+        }
     }
-    fn tick(&mut self) {
-        let Controller::Own(g) = &mut self.controller else { return };
-        if self.due == u64::MAX && g.lines == 0 { return }
-        let now = clock::host();
-        g.lines = 0;
-        for (t, n) in self.timers.iter().zip(TIMERS) { if t.due() <= now { g.lines |= 1 << n } }
+    /// The part of the interrupt controller that is for interrupts of devices. None: it is not here, or this is something else.
+    fn board_read(&self, at: u64, size: usize) -> Option<u64> {
+        let Controller::Own(seats, to) = &self.controller else { return None };
+        let at = at.checked_sub(BOARD).filter(|at| *at < 0x1_0000)?;
+        Some(match at {
+            0x6000..=0x7fff => to.get((at as usize - 0x6000) / 8).map_or(0, |k| if at & 4 == 0 { number(*k) as u64 } else { 0 }),
+            // Whether an interrupt waits or is in work is known by the processor that it went to.
+            0x200..=0x3ff => (0..seats.count()).fold(0, |v, k| v | seats.local(k).gic.board_read(at, size)),
+            _ => seats.local(0).gic.board_read(at, size),
+        })
+    }
+    fn board_write(&mut self, at: u64, size: usize, v: u64) -> Option<()> {
+        let Controller::Own(seats, to) = &mut self.controller else { return None };
+        let at = at.checked_sub(BOARD).filter(|at| *at < 0x1_0000)?;
+        if let 0x6000..=0x7fff = at {
+            let n = (at as usize - 0x6000) / 8;
+            if at & 7 != 0 || !(gic::DEVICES..gic::LINES).contains(&n) { return Some(()) }
+            // To one that does not exist, or to any: the first one.
+            let new = (0..seats.count()).find(|k| number(*k) as u64 == v & 0xffff && v >> 31 & 1 == 0).unwrap_or(0);
+            let old = std::mem::replace(&mut to[n], new);
+            if old != new && seats.local(old).gic.take(n) { seats.local(new).gic.raise(n); seats.call(new) }
+            return Some(())
+        }
+        for k in 0..seats.count() {
+            let waits = { let mut l = seats.local(k); l.gic.board_write(at, size, v, |n| to[n] == k); l.gic.waits() };
+            if waits && k != self.user { seats.call(k) }
+        }
+        Some(())
     }
 
     /// Whether there is text that nobody has seen yet.
@@ -194,14 +229,7 @@ impl Bus for Machine {
             CLOCK..0xe101_1000 => return clock_register(at - CLOCK),
             _ => {}
         }
-        if let Controller::Own(g) = &self.controller {
-            match at {
-                // The kernel reads some registers of 64 bits.
-                BOARD..0xe001_0000 => return g.board_read(at - BOARD, size),
-                LOCAL..0xe012_0000 => return g.local_read(at - LOCAL, size),
-                _ => {}
-            }
-        }
+        if let Some(v) = self.board_read(at, size) { return v }
         match self.windows.get_mut((at.wrapping_sub(WINDOWS) >> 12) as usize) { Some(w) => w.read(at & 0xfff, size), None => 0 }
     }
     fn write(&mut self, at: u64, size: usize, v: u64) {
@@ -211,87 +239,18 @@ impl Bus for Machine {
             DOOR => { if let Some(f) = &mut self.firmware { if let Some(how) = f.ask(&mut self.serial) { self.over = Some(how) } } return }
             _ => {}
         }
-        if let Controller::Own(g) = &mut self.controller {
-            match at {
-                BOARD..0xe001_0000 => return g.board_write(at - BOARD, size, v),
-                LOCAL..0xe012_0000 => return g.local_write(at - LOCAL, size, v),
-                _ => {}
-            }
-        }
+        if self.board_write(at, size, v).is_some() { return }
         let k = (at.wrapping_sub(WINDOWS) >> 12) as usize;
         if self.windows.get_mut(k).is_some_and(|w| w.write(at & 0xfff, v as u32, &self.ram)) { self.raise(PINS + k) }
     }
     fn over(&self) -> Option<End> { self.over }
+    /// Only the devices. Interrupts are in the seats, or somebody else's work.
     fn poll(&mut self) -> bool {
-        self.tick();
         if self.serial.poll() { self.raise(SERIAL_PIN) }
         for k in 0..self.windows.len() { if self.windows[k].work(&self.ram) { self.raise(PINS + k) } }
-        match &self.controller { Controller::Own(g) => g.waits(), _ => false }
+        false
     }
-    fn sleep(&mut self) {
-        let left = if self.due == u64::MAX { Duration::from_secs(10) } else { clock::until_host(self.due) };
-        if !left.is_zero() { self.kick.sleep(left) }
-    }
-}
-
-impl ArmBus for Machine {
-    fn reg_read(&mut self, name: (u32, u32, u32, u32)) -> Option<u64> {
-        let Controller::Own(g) = &mut self.controller else { return None };
-        match name {
-            (0, 4, 6, 0) => g.reg_read((0, 0)),
-            (0, 12, m, n) => g.reg_read((m, n)),
-            (3, 14, 0, 0) => Some(clock::host_hz()),
-            (3, 14, 0, 1 | 2) => Some(clock::host()),
-            (3, 14, m @ (2 | 3), n) => {
-                let t = self.timers[3 - m as usize];
-                match n {
-                    0 => Some(t.at.wrapping_sub(clock::host()) as u32 as u64),
-                    1 => Some(t.control | (t.control & 1 != 0 && t.at <= clock::host()) as u64 * 4),
-                    2 => Some(t.at),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-    fn reg_write(&mut self, name: (u32, u32, u32, u32), v: u64) -> Option<()> {
-        let Controller::Own(g) = &mut self.controller else { return None };
-        match name {
-            (0, 4, 6, 0) => g.reg_write((0, 0), v),
-            (0, 12, m, n) => g.reg_write((m, n), v),
-            (3, 14, m @ (2 | 3), n) => {
-                let t = &mut self.timers[3 - m as usize];
-                match n {
-                    0 => t.at = clock::host().wrapping_add(v as i32 as u64),
-                    1 => t.control = v & 3,
-                    2 => t.at = v,
-                    _ => return None,
-                }
-                self.plan();
-                self.tick();
-                Some(())
-            }
-            _ => None,
-        }
-    }
-    /// For one processor.
-    fn call(&mut self, x: &mut [u64; 4]) {
-        const UNKNOWN: u64 = -1i64 as u64;
-        let known = |n: u32| matches!(n, 0x8400_0000 | 0x8400_0002 | 0x8400_0006 | 0x8400_0008..=0x8400_000a | 0x8400_0001 | 0xc400_0001 | 0xc400_0003 | 0xc400_0004 | 0x8000_0000);
-        x[0] = match x[0] as u32 {
-            0x8400_0000 => 0x1_0000,
-            0x8000_0000 => 0x1_0001,
-            0x8400_0001 | 0xc400_0001 => 0,
-            // There is no other processor to start: a wrong parameter.
-            0xc400_0003 => -2i64 as u64,
-            0xc400_0004 => if x[1] == 0 { 0 } else { -2i64 as u64 },
-            0x8400_0006 => 2,
-            0x8400_0008 => { self.over = Some(End::Off); 0 }
-            0x8400_0009 => { self.over = Some(End::Reset); 0 }
-            0x8400_000a => if known(x[1] as u32) { 0 } else { UNKNOWN },
-            _ => UNKNOWN,
-        }
-    }
+    fn sleep(&mut self) {}
 }
 
 /// The clock PL031: seconds since 1970, and the numbers that say what it is.
@@ -309,55 +268,15 @@ mod tests {
     use super::*;
 
     /// A machine that does not read from the terminal.
-    fn machine() -> Machine {
-        let kick = Arc::new(Kick::default());
-        Machine { ram: Arc::new(Ram::new(4 << 20).unwrap()), alarm: Alarm::new(kick.clone(), clock::until_host), processors: 1, controller: Controller::Own(gic::Gic::new()), kind: Interrupts::V3,
-            timers: Default::default(), due: u64::MAX, serial: serial::Serial::quiet(), kick, over: None, windows: vec![], disks: vec![], firmware: None }
-    }
-
-    #[test]
-    fn timers() {
-        let mut m = machine();
-        let (control, at, left) = ((3, 14, 3, 1), (3, 14, 3, 2), (3, 14, 3, 0));
-        m.reg_write(at, 0).unwrap();
-        assert_eq!(m.reg_read(control), Some(0));
-        // On, and due long ago: bit 2 says so, and the line is up. Bit 1 keeps the line down.
-        m.reg_write(control, 1).unwrap();
-        assert_eq!(m.reg_read(control), Some(5));
-        let lines = |m: &Machine| match &m.controller { Controller::Own(g) => g.lines, _ => unreachable!() };
-        assert_eq!(lines(&m), 1 << 27);
-        m.reg_write(control, 3).unwrap();
-        assert_eq!(lines(&m), 0);
-        // An hour from now, by the register that counts down.
-        let hour = 3600 * clock::host_hz();
-        let v = hour.min(i32::MAX as u64);
-        m.reg_write(left, v).unwrap();
-        m.reg_write(control, 1).unwrap();
-        assert_eq!((m.reg_read(control), lines(&m)), (Some(1), 0));
-        let r = m.reg_read(left).unwrap();
-        assert!(r <= v && r > v / 2);
-        // The physical timer has a line of its own.
-        m.reg_write((3, 14, 2, 1), 1).unwrap();
-        assert_eq!(lines(&m), 1 << 30);
-        assert_eq!(m.reg_read((3, 14, 5, 0)), None);
-    }
-
-    #[test]
-    fn firmware() {
-        let mut m = machine();
-        let mut call = |f: u64, a: u64| { let mut x = [f, a, 0, 0]; m.call(&mut x); (x[0] as i32, m.over()) };
-        assert_eq!(call(0x8400_0000, 0), (0x1_0000, None));
-        assert_eq!(call(0x8400_000a, 0x8400_0008), (0, None));
-        assert_eq!(call(0x8400_000a, 0x8400_00ff), (-1, None));
-        assert_eq!(call(0xc400_0003, 1), (-2, None));
-        assert_eq!(call(0x1234, 0), (-1, None));
-        assert_eq!(call(0x8400_0009, 0), (0, Some(End::Reset)));
-        assert_eq!(call(0x8400_0008, 0), (0, Some(End::Off)));
+    pub fn machine(processors: usize) -> Machine {
+        let seats = Arc::new(seats::seats(processors));
+        Machine { ram: Arc::new(Ram::new(4 << 20).unwrap()), kick: seats.kick(0), processors, controller: Controller::Own(seats, [0; gic::LINES]), kind: Interrupts::V3, user: 0,
+            serial: serial::Serial::quiet(), over: None, windows: vec![], disks: vec![], firmware: None }
     }
 
     #[test]
     fn devices_at_their_places() {
-        let mut m = machine();
+        let mut m = machine(1);
         m.add(Box::new(virtio::Entropy::new().unwrap()));
         m.write(SERIAL + 7, 1, 0x5a);
         assert_eq!((m.read(SERIAL + 7, 1), m.read(SERIAL + 5, 1)), (0x5a, 0x60));
@@ -371,7 +290,7 @@ mod tests {
 
     #[test]
     fn description() {
-        let mut m = machine();
+        let mut m = machine(1);
         m.add(Box::new(virtio::Entropy::new().unwrap()));
         m.processors = 2;
         let t = tree::read(&m.describe("console=ttyS0", Some((0x30_0000, 0x1_0000_0000))));

@@ -203,10 +203,18 @@ impl Maker<'_> {
         let (t, n, vector, user) = (bits(i, 0, 5), bits(i, 5, 5), bit(i, 26), self.user);
         match bits(i, 27, 3) {
             1 if !vector => {
-                // `ldar`, `stlr`, and `cas`.
+                // `ldar`, `stlr`, `cas` and `casp`.
                 let (size, op, s) = (1 << bits(i, 30, 2), bits(i, 21, 3), bits(i, 16, 5));
                 let cas = matches!(op, 5 | 7);
                 if bits(i, 24, 6) == 8 && matches!(op, 0 | 2) { self.exclusive(i, pc, begin); return true }
+                // Linux takes each small piece of memory with this. Registers that are elsewhere are left to the interpreter.
+                if bits(i, 24, 8) == 8 | bits(i, 30, 1) << 6 && matches!(op, 1 | 3) && bits(i, 10, 5) == 31 && (s | t) & 1 == 0 && [s, s + 1, t, t + 1].into_iter().all(kept) {
+                    let at = self.base(n, 0);
+                    self.find(at, 8 << bits(i, 30, 1), true, user, true, pc, begin);
+                    self.a.add(true, T0, T2, at, Sh::Lsl, 0);
+                    self.a.w(i & !(31 << 5) | (T0 as u32) << 5);
+                    return true
+                }
                 if bits(i, 24, 6) != 8 || bits(i, 10, 5) != 31 || !cas && (!matches!(op, 4 | 6) || s != 31 || !bit(i, 15)) { return false }
                 let at = self.base(n, 0);
                 self.find(at, size, op != 6, user, true, pc, begin);
@@ -378,8 +386,17 @@ impl Maker<'_> {
             0 if read || t != 31 => false,
             0 => match (crn, op1) {
                 (2, 3) => (crm, op2) != (0, 3),
-                // Barriers. Devices see the order of what is written, and there is no other processor.
-                (3, 3) if matches!(op2, 4 | 5) => { self.a.dmb_ish(); true }
+                // Barriers. Devices see the order of what is written.
+                (3, 3) if matches!(op2, 4 | 5) => {
+                    self.a.dmb_ish();
+                    // `dsb` waits until other processors have forgotten what this one has changed.
+                    if op2 == 4 && s.many {
+                        self.load(T0, field(offset_of!(Cpu, owes)));
+                        let f = self.a.cbnz(true, T0);
+                        self.later(f, Cold::Site(Site::Interpret { pc }))
+                    }
+                    true
+                }
                 (3, 3) => op2 == 6,
                 (4, 3) if !user && op2 == 6 => {
                     self.load(T0, field(offset_of!(Cpu, daif)));
@@ -484,7 +501,7 @@ impl Maker<'_> {
 
 /// What else the translation depends on.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub struct Mode { pub fp: bool, pub counter: bool, pub zero: bool, pub caches: bool, pub cache_type: bool }
+pub struct Mode { pub fp: bool, pub counter: bool, pub zero: bool, pub caches: bool, pub cache_type: bool, pub many: bool }
 
 const MOST: usize = 96;
 

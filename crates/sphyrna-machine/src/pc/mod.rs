@@ -53,8 +53,8 @@ pub struct Machine {
 
 impl Machine {
     pub fn new(memory: u64, processors: usize) -> std::io::Result<Machine> {
-        let seats = Arc::new(Seats::new(processors));
-        let m = Machine::with(memory, processors, seats.kick(), Carrier::Own(seats))?;
+        let seats = Arc::new(seats::seats(processors));
+        let m = Machine::with(memory, processors, seats.kick(0), Carrier::Own(seats))?;
         m.ram.crew.set(processors);
         Ok(m)
     }

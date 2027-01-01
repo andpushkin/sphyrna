@@ -282,7 +282,8 @@ fn memory(c: &mut Cpu, i: u32, pc: u64) -> R {
     let (t, n, vector) = (bits(i, 0, 5), bits(i, 5, 5), bit(i, 26));
     if vector { c.fp_allowed()? }
     match bits(i, 27, 3) {
-        1 if !vector => exclusive(c, i),
+        // All of them are in order, whether they ask for it or not.
+        1 if !vector => { c.sys.order(); exclusive(c, i)?; c.sys.order(); Ok(()) }
         1 => structures(c, i),
         3 if !bit(i, 24) => {
             let at = pc.wrapping_add(signed(bits(i, 5, 19) as u64, 19) << 2);
@@ -375,7 +376,7 @@ fn exclusive(c: &mut Cpu, i: u32) -> R {
             let v = c.r(t);
             let mut done = false;
             c.check(at, bytes, true)?;
-            if c.exclusive[0] == at { done = c.compare_swap(at, bytes, c.exclusive[1], v)? }
+            if c.exclusive[0] == at { let old = c.exclusive[1]; done = c.update(at, bytes, |x| (x == old).then_some(v))? == old }
             c.exclusive[0] = 1;
             c.set(s, !done as u64)
         }
@@ -388,9 +389,8 @@ fn exclusive(c: &mut Cpu, i: u32) -> R {
             let (a, b) = (c.r(t), c.r(u));
             let mut done = false;
             if c.exclusive[0] == at {
-                let old = (c.load(at, bytes, false)?, c.load(at + bytes as u64, bytes, false)?);
-                done = old == (c.exclusive[1], c.exclusive[2]);
-                if done { c.store(at, bytes, a, false)?; c.store(at + bytes as u64, bytes, b, false)? }
+                let old = [c.exclusive[1], c.exclusive[2]];
+                done = c.update_pair(at, bytes, old, [a, b])? == old
             }
             c.exclusive[0] = 1;
             c.set(s, !done as u64)
@@ -407,13 +407,9 @@ fn exclusive(c: &mut Cpu, i: u32) -> R {
             let bytes = 4usize << (size & 1);
             aligned(2 * bytes, true)?;
             c.check(at, 2 * bytes, true)?;
-            let (a, b) = (c.load(at, bytes, false)?, c.load(at + bytes as u64, bytes, false)?);
             let cut = |v: u64| if bytes == 4 { v as u32 as u64 } else { v };
-            if (a, b) == (cut(c.r(s)), cut(c.r(s + 1))) {
-                let (x, y) = (c.r(t), c.r(t + 1));
-                c.store(at, bytes, x, false)?;
-                c.store(at + bytes as u64, bytes, y, false)?
-            }
+            let (old, new) = ([cut(c.r(s)), cut(c.r(s + 1))], [c.r(t), c.r(t + 1)]);
+            let [a, b] = c.update_pair(at, bytes, old, new)?;
             c.set(s, a);
             c.set(s + 1, b)
         }
@@ -424,9 +420,9 @@ fn exclusive(c: &mut Cpu, i: u32) -> R {
         5 | 7 if u == 31 => {
             aligned(bytes, true)?;
             c.check(at, bytes, true)?;
-            let old = c.load(at, bytes, false)?;
             let want = if bytes == 8 { c.r(s) } else { c.r(s) & ((1 << (8 * bytes)) - 1) };
-            if old == want { let v = c.r(t); c.store(at, bytes, v, false)? }
+            let v = c.r(t);
+            let old = c.update(at, bytes, |x| (x == want).then_some(v))?;
             c.set(s, old)
         }
         _ => return Err(Trap::Undefined),
@@ -439,19 +435,21 @@ fn atomic(c: &mut Cpu, i: u32) -> R {
     let (at, bytes) = (c.x[n as usize], 1usize << size);
     let op = bits(i, 12, 4);
     // ldapr
-    if op == 12 && s == 31 && bits(i, 22, 2) == 2 { let v = c.load(at, bytes, false)?; c.set(t, v); return Ok(()) }
+    if op == 12 && s == 31 && bits(i, 22, 2) == 2 { let v = c.load(at, bytes, false)?; c.sys.order(); c.set(t, v); return Ok(()) }
     if op > 8 { return Err(Trap::Undefined) }
     if at % bytes as u64 != 0 { return Err(Trap::Data(at, 0x61)) }
     c.check(at, bytes, true)?;
-    let old = c.load(at, bytes, false)?;
     let n = 8 * bytes as u32;
     let b = c.r(s) << (64 - n) >> (64 - n);
-    let (x, y) = (signed(old, n) as i64, signed(b, n) as i64);
-    let new = match op {
-        0 => old.wrapping_add(b), 1 => old & !b, 2 => old ^ b, 3 => old | b,
-        4 => x.max(y) as u64, 5 => x.min(y) as u64, 6 => old.max(b), 7 => old.min(b), _ => b,
-    };
-    c.store(at, bytes, new, false)?;
+    c.sys.order();
+    let old = c.update(at, bytes, |old| {
+        let (x, y) = (signed(old, n) as i64, signed(b, n) as i64);
+        Some(match op {
+            0 => old.wrapping_add(b), 1 => old & !b, 2 => old ^ b, 3 => old | b,
+            4 => x.max(y) as u64, 5 => x.min(y) as u64, 6 => old.max(b), 7 => old.min(b), _ => b,
+        })
+    })?;
+    c.sys.order();
     c.set(t, old);
     Ok(())
 }

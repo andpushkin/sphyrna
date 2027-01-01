@@ -8,8 +8,9 @@
 #   tests/bench/kernel_build_host_arm64.sh [CASE...]      without a case: sphyrna qemu-system cross native
 #
 #   sphyrna           an x86-64 machine of `sphyrna boot`, which translates. One processor, make -j1
+#   sphyrna-smp       the same with $CPUS processors and make -j$CPUS
 #   qemu-system       the same machine from the same disk in qemu-system-x86_64 (TCG). One processor, make -j1
-#   qemu-system-smp   the same with $CPUS processors and make -j$CPUS. A machine of sphyrna has only one
+#   qemu-system-smp   the same with $CPUS processors and make -j$CPUS
 #   cross             nothing is emulated: an arm64 container with a cross compiler and an arm64 7-Zip. make -j1. Needs Docker
 #   cross-smp         the same with $CPUS processors and make -j$CPUS
 #   native            the same container with its own compiler, which builds the kernel for arm64: what this computer does without x86-64
@@ -38,7 +39,7 @@ fastest() {
     for f in /sys/devices/system/cpu/cpu[0-9]*; do echo "$(cat "$f/cpufreq/cpuinfo_max_freq" 2>/dev/null || echo 0) ${f##*cpu}"; done |
         sort -k1,1rn -k2,2n | awk -v n="$1" 'NR <= n { printf "%s%s", sep, $2; sep = "," }'
 }
-ALL="sphyrna qemu-system qemu-system-smp cross cross-smp native native-smp"
+ALL="sphyrna sphyrna-smp qemu-system qemu-system-smp cross cross-smp native native-smp"
 for c in "$@"; do [[ " $ALL " == *" $c "* ]] || { sed -n '2,/^set /{s/^# \{0,1\}//p}' "$0"; exit 2; }; done
 [ "$(uname -m)" = aarch64 ] || { echo "this is for arm64 computers" >&2; exit 1; }
 mkdir -p "$WORK"; cd "$WORK"
@@ -187,10 +188,14 @@ qemu() {
 qemu_work() {
     qemu "$1" -m 2560 -kernel $BASE-vmlinuz-generic -append "$(machine "$1")" -drive "file=$DISK,format=raw,if=virtio,snapshot=on" -drive file=result.tar,format=raw,if=virtio
 }
+sphyrna_work() {
+    "$SPHYRNA" boot --memory 2560 --cpus "$1" --kernel $BASE-vmlinuz-generic --append "$(machine "$1")" --disk "$DISK,temporary" --disk result.tar
+}
 # work CASE: the first two parts
 work() {
     case $1 in
-        sphyrna) "$SPHYRNA" boot --memory 2560 --kernel $BASE-vmlinuz-generic --append "$(machine 1)" --disk "$DISK,temporary" --disk result.tar ;;
+        sphyrna) sphyrna_work 1 ;;
+        sphyrna-smp) sphyrna_work "$CPUS" ;;
         qemu-system) qemu_work 1 ;;
         qemu-system-smp) qemu_work "$CPUS" ;;
         cross) here 1 x86_64 CROSS_COMPILE=x86_64-linux-gnu- ;;
@@ -210,6 +215,7 @@ boot() {
     local line="console=ttyS0 quiet reboot=t"
     case $1 in
         sphyrna) "$SPHYRNA" boot --memory 256 --kernel result/kernel --append "$line" ;;
+        sphyrna-smp) "$SPHYRNA" boot --memory 256 --cpus "$CPUS" --kernel result/kernel --append "$line" ;;
         qemu-system) qemu 1 -m 256 -kernel result/kernel -append "$line" ;;
         qemu-system-smp) qemu "$CPUS" -m 256 -kernel result/kernel -append "$line" ;;
     esac </dev/null 2>&1
@@ -250,7 +256,7 @@ measure() {
 }
 [ $# -gt 0 ] || set -- sphyrna qemu-system cross native
 for c; do case $c in
-    sphyrna | qemu-system*) need_disk ;;
+    sphyrna* | qemu-system*) need_disk ;;
     cross* | native*)
         fetch_sources
         [ -d "linux-$KERNEL" ] || { say "unpacking the sources"; mkdir -p unpack; tar xf "linux-$KERNEL.tar.xz" -C unpack; mv "unpack/linux-$KERNEL" .; rmdir unpack; }
@@ -261,7 +267,7 @@ RUN apt-get update -q && apt-get install -qy --no-install-recommends $PACKAGES g
 X
 esac; done
 # `timeout` starts a program, which finds these there.
-export SPHYRNA QEMU KERNEL CPUS PART BASE DISK USE; export -f work here boot qemu qemu_work machine
+export SPHYRNA QEMU KERNEL CPUS PART BASE DISK USE; export -f work here boot qemu qemu_work sphyrna_work machine
 { echo "$(tr -d '\0' 2>/dev/null </proc/device-tree/model || echo arm64), Linux $(uname -r); $($QEMU --version 2>/dev/null | head -1 || true); builds of Linux $KERNEL: $PART; load $(cut -d' ' -f1 /proc/loadavg)"
     printf '%-16s %9s %9s %9s %6s   %-16s   %s\n' "in seconds" build 7-Zip boot GHz "the sum" compiler; } | tee -a results-arm64.txt
 for _ in $(seq "$RUNS"); do for c; do measure "$c"; done; done

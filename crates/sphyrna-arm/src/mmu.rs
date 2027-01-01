@@ -204,16 +204,35 @@ impl Cpu {
         self.store(at, 8, v as u64, false)?;
         self.store(at.wrapping_add(8), 8, (v >> 64) as u64, false)
     }
-    /// Whether it was `old` and is `new` now.
-    pub(crate) fn compare_swap(&mut self, at: u64, n: usize, old: u64, new: u64) -> R<bool> {
-        let Place::Memory(p) = self.find(at, Access::Write, false)? else { return Ok(false) };
-        // SAFETY: aligned, which the caller has checked, and in the guest's memory.
-        Ok(unsafe { match n {
-            1 => (*(p as *const AtomicU8)).compare_exchange(old as u8, new as u8, Relaxed, Relaxed).is_ok(),
-            2 => (*(p as *const AtomicU16)).compare_exchange(old as u16, new as u16, Relaxed, Relaxed).is_ok(),
-            4 => (*(p as *const AtomicU32)).compare_exchange(old as u32, new as u32, Relaxed, Relaxed).is_ok(),
-            _ => (*(p as *const AtomicU64)).compare_exchange(old, new, Relaxed, Relaxed).is_ok(),
-        } })
+    /// Change a number in one step: to what `f` says, if it says something. Gives what was there.
+    pub(crate) fn update(&mut self, at: u64, n: usize, f: impl Fn(u64) -> Option<u64>) -> R<u64> {
+        let p = match self.find(at, Access::Write, false)? {
+            Place::Memory(p) => p,
+            Place::Device(_) => { let old = self.load(at, n, false)?; if let Some(v) = f(old) { self.store(at, n, v, false)? } return Ok(old) }
+        };
+        macro_rules! of { ($number:ty, $atomic:ty) => { {
+            // SAFETY: aligned, which the caller has checked, and in the guest's memory.
+            let a = unsafe { &*(p as *const $atomic) };
+            let mut old = a.load(Relaxed);
+            while let Some(v) = f(old as u64) { match a.compare_exchange_weak(old, v as $number, Relaxed, Relaxed) { Ok(_) => break, Err(now) => old = now } }
+            old as u64
+        } } }
+        Ok(match n { 1 => of!(u8, AtomicU8), 2 => of!(u16, AtomicU16), 4 => of!(u32, AtomicU32), _ => of!(u64, AtomicU64) })
+    }
+    /// The same for two numbers of `n` bytes each, from `old` to `new`.
+    pub(crate) fn update_pair(&mut self, at: u64, n: usize, old: [u64; 2], new: [u64; 2]) -> R<[u64; 2]> {
+        if n == 4 {
+            let one = |v: [u64; 2]| v[0] as u32 as u64 | v[1] << 32;
+            let was = self.update(at, 8, |v| (v == one(old)).then_some(one(new)))?;
+            return Ok([was as u32 as u64, was >> 32])
+        }
+        if let Place::Memory(p) = self.find(at, Access::Write, false)? {
+            // SAFETY: as above.
+            return Ok(unsafe { sphyrna_mem::swap_pair(p, old, new) })
+        }
+        let was = [self.load(at, 8, false)?, self.load(at + 8, 8, false)?];
+        if was == old { self.store(at, 8, new[0], false)?; self.store(at + 8, 8, new[1], false)? }
+        Ok(was)
     }
 }
 

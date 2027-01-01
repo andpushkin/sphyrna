@@ -8,12 +8,14 @@ mod kick;
 pub mod net;
 mod numbers;
 pub mod pc;
+mod seats;
 mod serial;
 pub mod terminal;
 pub mod uefi;
 pub mod virtio;
 
 pub use kick::Kick;
+pub use seats::Seats;
 
 /// With the gap for the devices, all is below 64 GiB then.
 pub const MOST_MEMORY: u64 = 63 << 30;

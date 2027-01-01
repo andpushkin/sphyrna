@@ -2,7 +2,7 @@
 
 How a machine that is translated or interpreted gets more than one processor. With KVM it has them already: there the host's kernel does all of this.
 
-**State:** x86-64 machines have it. What is still to do says [the last section](#steps).
+**State:** x86-64 machines have it, and arm64 machines on arm64. What is still to do says [the last section](#steps).
 
 ## One program for each core, or one thread?
 
@@ -26,9 +26,9 @@ QEMU does it with threads too, and so does KVM. Programs without a machine (`sph
 | of each processor | shared |
 |---|---|
 | registers, control registers, its clock's offset | the guest's memory |
-| the table of pages in front of memory (TLB), address spaces | translated code |
+| the table of pages in front of memory (TLB), address spaces | translated code for x86-64 |
 | the table of jumps, the stack of returns | devices, the board's interrupt controller |
-| decoded instructions of the interpreter | |
+| decoded instructions of the interpreter, translated code for arm64 | |
 | its interrupt controller and timer (local APIC) | |
 
 In Rust, `Cpu` with its `Sys` belongs to one thread, and nobody else can reach it. What others want of a processor they leave in a small shared part, `Seat`: a word
@@ -42,7 +42,8 @@ A machine with more than one processor uses the same, after the lookup of the ad
 
 [MEASUREMENTS.md](MEASUREMENTS.md#memory-accesses) says what it costs: nothing for 8 bytes on the large cores, 2.4 times as much for 16 bytes.
 
-An arm64 guest on arm64 needs none of this: its own instructions say what it wants, and they are copied.
+An arm64 guest on arm64 needs none of this: its own instructions say what it wants, and they are copied. Where the interpreter does one of them, it puts a fence
+before and after everything that could ask for an order.
 
 ## Atomic instructions
 
@@ -72,7 +73,9 @@ begin, in 16-bit code. That has worked since machines can run 16-bit code.
 
 A guest that takes a page away from a program tells the other processors by an interrupt, and each forgets it itself: x86 has no other way. So nothing is needed here:
 the other one runs `invlpg`, and that clears its own table. arm64 is different: `tlbi …is` is for all processors at once, and waits at the next `dsb`. There sphyrna has to do the
-work, in the way of the next section.
+work: a processor notes what it has told all, and at its next `dsb` it puts that into the seats of the others and waits until they have done it, or are *outside*, which
+the next section explains. So a kernel that forgets 100 pages and then says `dsb` interrupts the others once. Changed code goes the same way, as a guest for arm64
+has to say `ic ivau` for it, which is for all processors too.
 
 ## Changed code
 
@@ -82,7 +85,7 @@ several processors:
 1. **A page becomes watched.** Another processor may have it in its TLB for writing. It has to forget that before the page's code is read, or its next write is missed.
    `Ram` has a number for each page with a bit for each processor that has ever taken it for writing since it was last asked. Mostly that is only the processor that translates, or none.
    The others get a request in their seats, and this one waits until they have done it. Only then the code is read. The other way round, a write
-   between the two would be missed, and the old code would stay for ever. (That was a mistake in the first version. `tests/x86/processors.c` found it.)
+   between the two would be missed, and the old code would stay for ever. (That was a mistake in the first version. `tests/processors.c` found it.)
 2. **Somebody writes to a watched page.** The blocks from it are dropped by the one that writes, before its next instruction: under the lock of the store, the first instruction of each
    becomes a jump to the dispatcher. So every link and every table that leads to it is harmless at once, in all processors, and nobody has to wait.
    A processor inside of such a block finishes it, as a real one may finish what it has fetched.
@@ -107,6 +110,10 @@ One for all, behind a lock, which is only taken when the tables of a processor d
 
 A store for each processor was the other choice. It needs no lock, but a kernel with four processors would be translated four times, and a boot is mostly code that runs for the first time.
 
+**For arm64 on arm64 it is that other choice.** There most instructions are copied, so translating is cheap, and code needs no watched pages, because the guest says when it has
+changed some. With a store of its own a processor waits for nobody, and no code is changed while another one may run it. A kernel with four processors does not boot slower than one with a
+single one.
+
 ## Time
 
 All processors read the same clock of the host, so their counters agree without any work. Each has its own timer.
@@ -123,9 +130,9 @@ All processors read the same clock of the host, so their counters agree without 
 
 ## Tests
 
-- `tests/x86/litmus.c` with its ten orders of memory accesses, inside of a machine.
+- `tests/litmus.c` with its ten orders of memory accesses, inside of a machine. For arm64 with the accesses that have an order there.
 - `tests/machine/run.py` with four processors: eight threads with programs and pipes, the network, the disk.
-- `tests/x86/processors.c`: all kinds of atomic instructions in the same place, in a page with code too; code that one thread changes and others run; pages
+- `tests/processors.c`: all kinds of atomic instructions in the same place, in a page with code too; code that one thread changes and others run; pages
   that one thread takes away while others write to them.
 - Random instructions, with and without ordering.
 - Speed: the same jobs with one and with all processors, against QEMU with as many.
@@ -138,7 +145,7 @@ All processors read the same clock of the host, so their counters agree without 
 | 2 | Interrupt controllers: one for each processor, interrupts between them, start of the others | done |
 | 3 | x86-64 machines, interpreted: several threads, seats, who has a page for writing, counts of changes | done |
 | 4 | x86-64 machines, translated: one store, ordering after the lookup of an address | done |
-| 5 | arm64 machines on arm64, translated | |
+| 5 | arm64 machines on arm64, translated: PSCI, GICv3 for several, `tlbi …is` and `ic ivau` at the next `dsb` | done |
 | 6 | Speed, and what `sphyrna docker` uses by default | |
 
 arm64 machines on x86-64 keep one processor for now: there the translated code runs in a KVM machine with tables of its own, and needs a design of its own.

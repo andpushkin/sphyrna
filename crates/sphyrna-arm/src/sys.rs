@@ -2,7 +2,8 @@
 use crate::mmu::{Access, Known, KNOWN, NOTHING, EL0, READ, WRITE};
 pub use crate::numbers::key;
 use crate::{bit, bits, Cpu, Trap, R};
-use sphyrna_mem::{ArmBus, Ram};
+use sphyrna_mem::{ArmBus, Ram, ALL};
+use std::sync::atomic::{fence, Ordering::SeqCst};
 use std::sync::Arc;
 
 /// Something that code made from the guest's memory or page tables has to know.
@@ -19,6 +20,35 @@ pub enum Note {
     AllCode,
     /// Another address space, or paging was switched.
     Switch,
+}
+
+impl Note {
+    /// As one number, in which other processors are told of it: the kind in the lowest three bits, 16 bits for an address space, and the number of a page.
+    pub fn word(self) -> u64 {
+        let page = |at: u64| at << 8 >> 20 << 19;
+        match self {
+            Note::All => 0,
+            Note::Space(a) => 1 | (a as u64) << 3,
+            Note::Page(at, None) => 2 | page(at),
+            Note::Page(at, Some(a)) => 3 | (a as u64) << 3 | page(at),
+            Note::Code(at) => 4 | page(at),
+            Note::AllCode => 5,
+            Note::Switch => 6,
+        }
+    }
+    pub fn from_word(w: u64) -> Note {
+        let (space, page) = ((w >> 3) as u16, w >> 19 << 12);
+        match w & 7 {
+            0 => Note::All,
+            1 => Note::Space(space),
+            // The upper half has ones above.
+            2 => Note::Page(crate::signed(page, 56), None),
+            3 => Note::Page(crate::signed(page, 56), Some(space)),
+            4 => Note::Code(page),
+            5 => Note::AllCode,
+            _ => Note::Switch,
+        }
+    }
 }
 
 const PAN_BIT: u64 = 1 << 22;
@@ -41,6 +71,13 @@ pub struct Sys {
     /// The machine was asked for something that can change whether an interrupt waits.
     pub asked: bool,
     pub known: Box<[Known; KNOWN]>,
+    /// Which processor this is, and of how many.
+    pub number: (usize, usize),
+    affinity: u32,
+    /// What all others have to be told of before the next `dsb` is over.
+    owed: Vec<u64>,
+    /// Switched off, until another one starts it.
+    pub off: bool,
 }
 
 fn name(k: u32) -> (u32, u32, u32, u32) { (k >> 11 & 7, k >> 7 & 15, k >> 3 & 15, k & 7) }
@@ -75,6 +112,7 @@ const SPSEL: u32 = key(3, 0, 4, 2, 0);
 const CLIDR: u32 = key(3, 1, 0, 0, 1);
 const CCSIDR: u32 = key(3, 1, 0, 0, 0);
 const AIDR: u32 = key(3, 1, 0, 0, 7);
+const MPIDR: u32 = key(3, 0, 0, 0, 5);
 const OSLSR: u32 = key(2, 0, 1, 1, 4);
 const PLAIN: [u32; 11] = [
     PAR, MAIR,
@@ -95,7 +133,6 @@ pub const CTR_VALUE: u64 = 1 << 31 | 1 << 28 | 4 << 24 | 4 << 20 | 4 << 16 | 3 <
 /// Registers that describe the processor: of no known make, so that nobody works around the faults of a real one.
 fn identity(k: u32) -> Option<u64> {
     if k == key(3, 0, 0, 0, 0) { return Some(0x000f_0510) }
-    if k == key(3, 0, 0, 0, 5) { return Some(1 << 31) }
     if k == key(3, 0, 0, 0, 6) { return Some(0) }
     Some(match k.checked_sub(key(3, 0, 0, 1, 0))? {
         // The registers of 32-bit programs, which there are not.
@@ -120,13 +157,69 @@ fn identity(k: u32) -> Option<u64> {
     })
 }
 
+/// What SCTLR has when a processor starts.
+const SCTLR_START: u64 = 0x30d0_0980;
+
 impl Sys {
     pub fn new(ram: Arc<Ram>, bus: Box<dyn ArmBus>) -> Sys {
-        Sys { ram, bus, sctlr: 0x30d0_0980, tcr: 0, ttbr: [0; 2], vbar: 0, cpacr: 0, plain: [0; PLAIN.len()], notes: vec![], asked: true, known: Box::new([NOTHING; KNOWN]) }
+        let (number, affinity, off) = (bus.number(), bus.affinity(), bus.is_off());
+        Sys { number, affinity, off, owed: vec![], ram, bus, sctlr: SCTLR_START, tcr: 0, ttbr: [0; 2], vbar: 0, cpacr: 0, plain: [0; PLAIN.len()], notes: vec![], asked: true, known: Box::new([NOTHING; KNOWN]) }
     }
     pub fn fp_allowed(&self, el: u64) -> bool { let n = self.cpacr >> 20 & 3; n == 3 || n == 1 && el == 1 }
     /// EL0 may read the counter itself.
     pub fn counter_allowed(&self) -> bool { self.plain[KCTL] & 2 != 0 }
+    /// Whether there are other processors.
+    pub fn many(&self) -> bool { self.number.1 > 1 }
+    /// The interpreter keeps the order of memory accesses that way where the guest asks for one.
+    pub(crate) fn order(&self) { if self.many() { fence(SeqCst) } }
+    /// Another processor says that this is not valid any more.
+    fn told(&mut self, w: u64) {
+        if w == ALL { self.forget(); self.notes.extend([Note::All, Note::AllCode]); return }
+        let n = Note::from_word(w);
+        match n { Note::Page(va, _) => self.forget_page(va), Note::All | Note::Space(_) => self.forget(), _ => {} }
+        self.notes.push(n)
+    }
+}
+
+/// More than one processor. What a processor knows of page tables and code is its own, so others have to ask it to forget something. They do that
+/// when they come to a `dsb`, as the architecture has it.
+impl Cpu {
+    /// Something for the others, if `all` of them are meant.
+    fn note(&mut self, n: Note, all: bool) {
+        self.sys.notes.push(n);
+        let w = n.word();
+        // Each line of a page with new code is told.
+        if all && self.sys.many() && self.sys.owed.last() != Some(&w) { self.sys.owed.push(w); self.owes = 1 }
+    }
+    /// A `dsb`: the others have forgotten what this one has told since the last, when this is over.
+    fn settle(&mut self) {
+        self.owes = 0;
+        let owed = std::mem::take(&mut self.sys.owed);
+        if owed.is_empty() { return }
+        let (me, n) = self.sys.number;
+        self.outside(|s| s.ram.crew.tell((u64::MAX >> (64 - n)) & !(1 << me), &owed))
+    }
+    /// Do what others have asked for.
+    pub fn serve(&mut self) { if self.sys.many() { let ram = self.sys.ram.clone(); ram.crew.serve(self.sys.number.0, |w| self.sys.told(w)) } }
+    /// Do this while others do not have to wait for this processor.
+    pub fn outside<T>(&mut self, f: impl FnOnce(&mut Sys) -> T) -> T {
+        if !self.sys.many() { return f(&mut self.sys) }
+        let (ram, me) = (self.sys.ram.clone(), self.sys.number.0);
+        ram.crew.leave(me);
+        let r = f(&mut self.sys);
+        ram.crew.enter(me, |w| self.sys.told(w));
+        r
+    }
+    /// As after power on, with this in x0.
+    pub(crate) fn begin(&mut self, pc: u64, x0: u64) {
+        self.x = [0; 32];
+        (self.pc, self.x[0]) = (pc, x0);
+        (self.el, self.own_sp, self.sp_el0, self.sp_el1, self.daif, self.pan, self.exclusive[0]) = (1, 1, 0, 0, 0x3c0, 0, 1);
+        let s = &mut self.sys;
+        (s.sctlr, s.tcr, s.ttbr, s.cpacr, s.off) = (SCTLR_START, 0, [0; 2], 0, false);
+        s.forget();
+        s.notes.extend([Note::All, Note::AllCode, Note::Switch])
+    }
 }
 
 impl Cpu {
@@ -215,6 +308,7 @@ impl Cpu {
             AIDR => 0,
             // OSLSR: not locked. Other debug registers are zero.
             OSLSR => 8,
+            MPIDR => 1 << 31 | s.affinity as u64,
             _ => if let Some(n) = PLAIN.iter().position(|p| *p == k) { s.plain[n] }
                 else if let Some(v) = identity(k) { v }
                 else if k >> 14 == 2 { 0 }
@@ -274,7 +368,11 @@ pub(crate) fn exec(c: &mut Cpu, i: u32) -> R {
             if read || t != 31 { return Err(Trap::Undefined) }
             match (crn, op1) {
                 (2, 3) => if (crm, op2) == (0, 3) { return Err(Trap::Wait) },
-                (3, 3) => if op2 == 2 { c.exclusive[0] = 1 },
+                (3, 3) => match op2 {
+                    2 => c.exclusive[0] = 1,
+                    4 | 5 => { c.sys.order(); if op2 == 4 && c.owes != 0 { c.settle() } }
+                    _ => {}
+                },
                 (4, _) => {
                     match (op1, op2) {
                         (3, 6) if !el0 => c.daif |= (crm as u64) << 6,
@@ -301,12 +399,12 @@ pub(crate) fn exec(c: &mut Cpu, i: u32) -> R {
                 (3, 7, 5, 1) => {
                     if el0 && c.sys.sctlr >> 26 & 1 == 0 { return Err(trapped) }
                     c.find(v, Access::Read, false)?;
-                    if let Ok(l) = c.sys.walk(v) { c.sys.notes.push(Note::Code(l.page)) }
+                    if let Ok(l) = c.sys.walk(v) { c.note(Note::Code(l.page), true) }
                 }
                 // Other operations on caches of data: there is nothing to do.
                 (3, 7, 10..=14, 1) => if el0 && c.sys.sctlr >> 26 & 1 == 0 { return Err(trapped) },
                 _ if el0 => return Err(Trap::Undefined),
-                (0, 7, 1 | 5, 0) => c.sys.notes.push(Note::AllCode),
+                (0, 7, 1 | 5, 0) => c.note(Note::AllCode, crm == 1),
                 (0, 7, 6 | 10 | 14, 1 | 2) => {}
                 (0, 7, 8, 0..=3) => c.translate(v, op2 & 2 != 0, op2 & 1 != 0, false),
                 (0, 7, 9, 0 | 1) => c.translate(v, false, op2 & 1 != 0, true),
@@ -314,7 +412,8 @@ pub(crate) fn exec(c: &mut Cpu, i: u32) -> R {
                     let va = crate::signed(v << 12, 56);
                     if op2 & 1 != 0 { c.sys.forget_page(va) } else { c.sys.forget() }
                     let space = (v >> 48) as u16;
-                    c.sys.notes.push(match op2 { 0 => Note::All, 2 => Note::Space(space), 1 | 5 => Note::Page(va, Some(space)), 3 | 7 => Note::Page(va, None), _ => return Err(Trap::Undefined) })
+                    let n = match op2 { 0 => Note::All, 2 => Note::Space(space), 1 | 5 => Note::Page(va, Some(space)), 3 | 7 => Note::Page(va, None), _ => return Err(Trap::Undefined) };
+                    c.note(n, crm != 7)
                 }
                 _ => return Err(Trap::Undefined),
             }

@@ -443,7 +443,7 @@ An idle machine takes 1 to 2 % of one processor, and about 1 GB of memory after 
   levels, gates, paging, task switches, code for the 8086, and arithmetic. All of its 44,926 lines of results are as expected.
 - **32-bit programs**, `tests/x86/narrow.c`, with musl and with glibc: segments of a program's own with limits, far calls to 32- and 16-bit code, both forms of a
   signal's frame, threads. QEMU fails three of its checks: it does not look at limits, and gives other numbers for two faults.
-- **Memory ordering**, `tests/x86/litmus.c`: ten tests, 27 to 47 million rounds each, and no
+- **Memory ordering**, `tests/litmus.c`: ten tests, 27 to 47 million rounds each, and no
   outcome that x86 forbids. The same source built for arm64 shows 8 of the 10 forbidden outcomes on this
   phone, so the test can find them. It never shows LB and IRIW, so for these two the test says little.
 - **Signals, faults, self-modifying code**, `tests/x86/signals.c`: 20 checks, in all modes.

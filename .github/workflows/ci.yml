@@ -132,11 +132,15 @@ jobs:
         env:
           SPHYRNA: sphyrna
       - name: The same with four processors, and what they do to each other
-        if: matrix.guest == 'x86-64'
+        # On x86-64 the translator for arm64 has one processor only.
+        if: matrix.guest == 'x86-64' || matrix.arch == 'arm64'
         run: |
-          [ ${{ matrix.arch }} = amd64 ] || sudo apt-get install -y gcc-x86-64-linux-gnu
-          for t in processors litmus; do x86_64-linux-gnu-gcc -O2 -static -pthread -mcx16 -o /tmp/$t tests/x86/$t.c; done
-          tests/machine/run.py x86-64
+          if [ ${{ matrix.guest }} = arm64 ]; then cc="gcc -march=armv8.1-a -DORDERED"; else
+            [ ${{ matrix.arch }} = amd64 ] || sudo apt-get install -y gcc-x86-64-linux-gnu
+            cc="x86_64-linux-gnu-gcc -mcx16"
+          fi
+          for t in processors litmus; do $cc -O2 -static -pthread -o /tmp/$t tests/$t.c; done
+          tests/machine/run.py ${{ matrix.guest }}
         env:
           SPHYRNA: sphyrna
           CPUS: 4

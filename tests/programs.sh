@@ -20,7 +20,7 @@ $CC -O2 -mavx2 -mfma -o "$out/avx" tests/x86/avx.c -lm
 $CC -O2 -o "$out/signals" tests/x86/signals.c
 $CC -O2 -o "$out/native" tests/x86/native.c -lm
 $CC -O2 -o "$out/x87" tests/x86/x87.c -lm
-$CC -O2 -pthread -mcx16 -o "$out/processors" tests/x86/processors.c
+$CC -O2 -pthread -mcx16 -o "$out/processors" tests/processors.c
 $CC32 -O2 -pthread -o "$out/narrow" tests/x86/narrow.c
 $CC32 -O2 -o "$out/x87-32" tests/x86/x87.c -lm
 bad=0

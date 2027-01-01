@@ -1,6 +1,8 @@
 // Litmus tests of x86 memory ordering. Outcomes that x86 forbids must never be seen.
 // All accesses are plain machine loads and stores. Built for arm64 and run without sphyrna, the
 // same source shows what the hardware does with no ordering added: a check of the test itself.
+// With -DORDERED it is for arm64 guests: all accesses say that they are in order (`ldar`, `stlr`, `swpal`), and three tests are about
+// `dmb`, addresses that depend on a load, and exclusive accesses. Then the same outcomes are forbidden.
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <sched.h>
@@ -15,11 +17,20 @@
 #ifdef __x86_64__
 #define FENCE() __asm__ volatile("mfence" ::: "memory")
 #define XCHG(p, v) ({ uint32_t old_ = (v); __asm__ volatile("xchgl %0, %1" : "+r"(old_), "+m"(*(p)) :: "memory"); old_; })
+#elif defined(ORDERED)
+#define FENCE() __asm__ volatile("dmb ish" ::: "memory")
+#define XCHG(p, v) atomic_exchange(p, v)
 #else
 #define FENCE() __asm__ volatile("" ::: "memory")
 #define XCHG(p, v) ({ uint32_t old_ = *(p); *(p) = (v); old_; })
 #endif
+#ifdef ORDERED
+#include <stdatomic.h>
+typedef _Atomic uint32_t V;
+#else
 typedef volatile uint32_t V;
+#endif
+#define PLAIN(p) (*(volatile uint32_t *)&(p))
 // Different cache lines, for three variables of each round.
 struct slot { V x; char a[124]; V y; char b[124]; };
 static struct slot *s;
@@ -47,6 +58,20 @@ static void go(int who, int i) {
     case 25: t->y = 1; break;
     case 26: r[0][i] = t->x; r[1][i] = t->y; break;
     case 27: r[2][i] = t->y; r[3][i] = t->x; break;
+#ifdef ORDERED
+    case 28: PLAIN(t->x) = 1; __asm__ volatile("dmb ishst"); PLAIN(t->y) = 1; break; // MP with fences
+    case 29: r[0][i] = PLAIN(t->y); __asm__ volatile("dmb ishld"); r[1][i] = PLAIN(t->x); break;
+    case 32: PLAIN(t->x) = 1; __asm__ volatile("dmb ish"); PLAIN(t->y) = 1; break;   // MP, the second address depends on the first load
+    case 33: { uint64_t a, b; __asm__ volatile("ldr %w0, %2\n eor %1, %0, %0\n add %1, %1, %3\n ldr %w1, [%1]" : "=&r"(a), "=&r"(b) : "Q"(PLAIN(t->y)), "r"(&t->x)); r[0][i] = a; r[1][i] = b; break; }
+    case 36: {                                                          // MP, exclusive accesses
+        uint32_t no; PLAIN(t->x) = 1;
+        do __asm__ volatile("ldxr %w0, %1\n stlxr %w0, %w2, %1" : "=&r"(no), "+Q"(PLAIN(t->y)) : "r"(1)); while (no);
+        break;
+    }
+    case 37: { uint32_t v; __asm__ volatile("ldaxr %w0, %1\n clrex" : "=r"(v) : "Q"(PLAIN(t->y))); r[0][i] = v; r[1][i] = PLAIN(t->x); break; }
+    case 40: PLAIN(t->x) = 1; r[0][i] = PLAIN(t->y); break;             // SB: allowed
+    case 41: PLAIN(t->y) = 1; r[1][i] = PLAIN(t->x); break;
+#else
     case 28: UNALIGNED(t->x) = 1; UNALIGNED(t->y) = 1; break;           // MP, accesses not aligned
     case 29: r[0][i] = UNALIGNED(t->y); r[1][i] = UNALIGNED(t->x); break;
     case 32: *(volatile uint64_t *)&t->x = 1; *(volatile uint8_t *)&t->y = 1; break; // MP, mixed sizes
@@ -55,6 +80,7 @@ static void go(int who, int i) {
     case 37: r[0][i] = *(volatile float *)&t->y; r[1][i] = *(volatile double *)&t->x; break;
     case 40: t->x = 1; r[0][i] = t->y; break;                           // SB: x86 allows this one
     case 41: t->y = 1; r[1][i] = t->x; break;
+#endif
     }
 }
 static int bad(int i) {
@@ -68,7 +94,11 @@ static int bad(int i) {
     default: return r[0][i] && !r[1][i];
     }
 }
+#ifdef ORDERED
+static const char *names[] = { "MP", "LB", "SB+dmb", "SB+swpal", "2+2W", "S", "IRIW", "MP+dmb", "MP+address", "MP exclusive", "SB (allowed)" };
+#else
 static const char *names[] = { "MP", "LB", "SB+mfence", "SB+xchg", "2+2W", "S", "IRIW", "MP unaligned", "MP mixed sizes", "MP sse", "SB (allowed)" };
+#endif
 static int threads(void) { return test == 6 ? 4 : 2; }
 static void *run(void *a) {
     int who = (int)(intptr_t)a;

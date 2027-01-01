@@ -3,9 +3,11 @@
 mod bounds;
 mod crew;
 mod ram;
+mod swap;
 
-pub use crew::Crew;
+pub use crew::{Crew, ALL};
 pub use ram::{Plain, Ram};
+pub use swap::swap_pair;
 
 /// What a processor of any architecture asks of the machine around it.
 ///
@@ -55,6 +57,14 @@ pub trait ArmBus: Bus {
     fn reg_write(&mut self, name: (u32, u32, u32, u32), v: u64) -> Option<()>;
     /// A call to the firmware (PSCI), with its arguments and results.
     fn call(&mut self, x: &mut [u64; 4]);
+    /// Whether this processor is switched off, and waits until another one starts it.
+    fn is_off(&self) -> bool { false }
+    /// Where to begin and with what in x0, if another one has started it.
+    fn start(&mut self) -> Option<(u64, u64)> { None }
+    /// Which processor this is, and of how many.
+    fn number(&self) -> (usize, usize) { (0, 1) }
+    /// The same as its register has it.
+    fn affinity(&self) -> u32 { 0 }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

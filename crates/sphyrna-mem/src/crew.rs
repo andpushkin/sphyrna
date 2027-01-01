@@ -6,12 +6,16 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::sync::{Mutex, OnceLock};
 
+/// Everything is to be forgotten.
+pub const ALL: u64 = u64::MAX;
+const MOST: usize = 1000;
+
 #[derive(Default)]
 struct Seat {
     inside: AtomicBool,
     /// What the processor looks at in every loop.
     flag: OnceLock<&'static AtomicU64>,
-    /// Pages to forget, and how many requests there were and are done.
+    /// Pages to forget, or what else the processors agree on, and how many requests there were and are done.
     pages: Mutex<Vec<u64>>,
     asked: AtomicU64,
     done: AtomicU64,
@@ -50,19 +54,26 @@ impl Crew {
             s.inside.store(true, SeqCst);
         }
         while s.asked.load(SeqCst) != s.done.load(Relaxed) {
-            let pages = std::mem::take(&mut *s.pages.lock().unwrap());
-            let n = pages.len() as u64;
+            let (pages, n) = { let mut p = s.pages.lock().unwrap(); (std::mem::take(&mut *p), s.asked.load(SeqCst)) };
             for p in pages { forget(p) }
-            s.done.fetch_add(n, SeqCst);
+            s.done.store(n, SeqCst);
         }
     }
     /// All of `who`, one bit for each, have forgotten this page or will before they use it, when this is over. The one who asks must be outside.
-    pub fn ask(&self, who: u64, page: u64) {
+    pub fn ask(&self, who: u64, page: u64) { self.tell(who, &[page]) }
+    /// The same for several. They need not be pages, if both sides agree on what they are; but `ALL` is for when there were too many, and stands for everything.
+    pub fn tell(&self, who: u64, what: &[u64]) {
         let Some(s) = self.seats.get() else { return };
         let others = || s.iter().enumerate().filter(|(k, _)| who >> k & 1 != 0).map(|x| x.1);
         let until: Vec<u64> = others().map(|o| {
-            let n = { let mut p = o.pages.lock().unwrap(); p.push(page); o.asked.fetch_add(1, SeqCst) + 1 };
-            if let Some(f) = o.flag.get() { f.store(1, Release) }
+            let n = {
+                let mut p = o.pages.lock().unwrap();
+                // One that sleeps for long would collect them without end.
+                if p.len() + what.len() > MOST { p.clear(); p.push(ALL) } else { p.extend(what) }
+                o.asked.fetch_add(1, SeqCst) + 1
+            };
+            // Outside it looks by itself before it goes inside.
+            if let Some(f) = o.flag.get().filter(|_| o.inside.load(SeqCst)) { f.store(1, Release) }
             n
         }).collect();
         for (o, n) in others().zip(until) {
@@ -144,5 +155,19 @@ mod tests {
             over.store(true, Relaxed)
         });
         assert!(used.iter().all(|u| u.load(Relaxed) > 0));
+    }
+
+    /// One that is outside hears later of all that it was told, or that it was too much.
+    #[test]
+    fn who_sleeps_hears_it_later() {
+        let c = Crew::default();
+        c.set(2);
+        let heard = |me| { let mut v = vec![]; c.enter(me, |w| v.push(w)); c.leave(me); v };
+        c.tell(2, &[1, 2]);
+        c.tell(2, &[3]);
+        assert_eq!((heard(0), heard(1), heard(1)), (vec![], vec![1, 2, 3], vec![]));
+        for k in 0..MOST as u64 + 1 { c.tell(2, &[k]) }
+        c.tell(2, &[7]);
+        assert_eq!(heard(1), [ALL, 7]);
     }
 }

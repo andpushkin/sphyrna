@@ -888,30 +888,16 @@ fn set_mul_flags(c: &mut Cpu, r: u64, over: bool, size: usize) {
     c.af = 0;
 }
 
-#[cfg(target_arch = "aarch64")]
 fn cas16(a: u64, lo: u64, hi: u64, new_lo: u64, new_hi: u64) -> (u64, u64, bool) {
-    let (old_lo, old_hi): (u64, u64);
-    unsafe {
-        std::arch::asm!(".arch_extension lse", "caspal x0, x1, x2, x3, [{a}]", a = in(reg) a,
-            inout("x0") lo => old_lo, inout("x1") hi => old_hi, in("x2") new_lo, in("x3") new_hi);
-    }
-    (old_lo, old_hi, old_lo == lo && old_hi == hi)
+    // SAFETY: the caller has found the address and checked that it is aligned.
+    let old = unsafe { sphyrna_mem::swap_pair(a as *mut u8, [lo, hi], [new_lo, new_hi]) };
+    (old[0], old[1], old == [lo, hi])
 }
 #[cfg(target_arch = "aarch64")]
 fn ticks() -> u64 {
     let t: u64;
     unsafe { std::arch::asm!("mrs {t}, cntvct_el0", t = out(reg) t) }
     t
-}
-#[cfg(target_arch = "x86_64")]
-fn cas16(a: u64, lo: u64, hi: u64, new_lo: u64, new_hi: u64) -> (u64, u64, bool) {
-    let (old_lo, old_hi): (u64, u64);
-    // rbx belongs to the compiler. An address in it would be lost, so it gets a register of its own.
-    unsafe {
-        std::arch::asm!("xchg {b}, rbx", "lock cmpxchg16b [rdi]", "mov rbx, {b}", b = inout(reg) new_lo => _,
-            in("rdi") a, in("rcx") new_hi, inout("rax") lo => old_lo, inout("rdx") hi => old_hi);
-    }
-    (old_lo, old_hi, old_lo == lo && old_hi == hi)
 }
 #[cfg(target_arch = "x86_64")]
 fn ticks() -> u64 { sphyrna_mem::clock::host() }
