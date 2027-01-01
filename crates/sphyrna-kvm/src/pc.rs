@@ -140,8 +140,10 @@ impl Processor {
         let b: Vec<u32> = [leaves.len() as u32, 0].into_iter().chain(leaves.into_iter().flatten()).collect();
         ioctl(fd, SET_CPUID, b.as_ptr() as u64)?;
         // Memory is cached unless page tables say otherwise. Without this Linux believes that nothing is.
-        let m = [1u64, 0x2ff, 1 << 11 | 6];
-        if ioctl(fd, SET_MSRS, m.as_ptr() as u64)? != 1 { return Err(Error::other("the kind of memory cannot be set")) }
+        // And `rep movs` is fast, which KVM denies unless it is told: Linux then uses only half of what cpuid says about it, and `memmove` of 5.15
+        // writes over the kernel on Intel's processors with FSRM. The other two bits are KVM's own: no traces of branches and no PEBS.
+        let m = [2u64, 0x2ff, 1 << 11 | 6, 0x1a0, 1 << 12 | 1 << 11 | 1];
+        if ioctl(fd, SET_MSRS, m.as_ptr() as u64)? != 2 { return Err(Error::other("the kind of memory and the processor's features cannot be set")) }
         Ok(Processor { file, shared: p as *mut u8 })
     }
     /// Begin as the 64-bit boot protocol wants it.
@@ -248,11 +250,11 @@ mod tests {
         }
     }
 
-    /// A guest of a few instructions asks for its number in two ways, reads the calendar and a device, and switches off.
+    /// A guest of a few instructions asks for its number in two ways, reads the calendar, a device and what is switched on, and switches off.
     #[test]
     fn a_small_guest() {
         if let Err(e) = File::options().read(true).write(true).open("/dev/kvm") { eprintln!("not tested: /dev/kvm: {e}"); return }
-        const CODE: [u8; 62] = [
+        const CODE: [u8; 72] = [
             0xb8, 1, 0, 0, 0,             // mov eax, 1
             0x0f, 0xa2,                   // cpuid
             0xbf, 0, 0, 2, 0,             // mov edi, 0x20000
@@ -269,6 +271,9 @@ mod tests {
             0xb8, 0, 0, 0, 0xd0,          // mov eax, 0xd0000000
             0x8b, 0,                      // mov eax, [rax]
             0x89, 0x47, 16,               // mov [rdi + 16], eax
+            0xb9, 0xa0, 1, 0, 0,          // mov ecx, 0x1a0
+            0x0f, 0x32,                   // rdmsr
+            0x89, 0x47, 20,               // mov [rdi + 20], eax
             0x66, 0xba, 0, 6,             // mov dx, 0x600
             0xb8, 0x34, 0, 0, 0,          // mov eax, 0x34
             0x66, 0xef,                   // out dx, ax
@@ -290,5 +295,6 @@ mod tests {
         let said = |k: u64| ram.read::<u32>(0x2_0000 + 4 * k);
         assert_eq!((said(0) >> 16, said(1) >> 31), (2, 1));
         assert_eq!((said(2), said(3), said(4)), (0, 0x20, u32::from_le_bytes(*b"virt")));
+        assert_eq!(said(5) & 1, 1, "Linux believes that rep movs is slow");
     }
 }
