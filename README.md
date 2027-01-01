@@ -90,6 +90,20 @@ With eight processors, QEMU for single programs builds a little faster than sphy
 - **Measured with:** Core Ultra 7 155H, Linux 7.0.0-56-generic on the host, QEMU 8.2.2, Linux 6.18.71 built by GCC 13.3.0, minimal configuration
 - **Again:** `tests/bench/kernel_build_host_x86-64.sh`
 
+The other way round, on a phone without KVM: an x86-64 GCC in an x86-64 Ubuntu builds five large files of the same kernel, and 7-Zip packs
+12 MB ([details](docs/STATUS.md#a-kernel-built-in-an-x86-64-machine-on-arm64)):
+
+| | processors | build | 7-Zip |
+|---|---|---|---|
+| **sphyrna**, a whole machine | 1 | **49 s** | **17 s** |
+| QEMU, the same machine | 1 | 178 s | 58 s |
+| QEMU, the same machine | 4 | 97 s | 36 s |
+| no emulator: an arm64 cross compiler for x86-64 | 1 | 6.5 s | 5.0 s |
+| no emulator: the arm64 compiler for arm64 | 1 | 6.5 s | 5.0 s |
+
+- **Measured with:** Galaxy S20 FE (Snapdragon 865), Linux 7.3.10 on the host, QEMU 10.2.1 (TCG), Linux 6.18.71 and GCC 15.2.0
+- **Again:** `tests/bench/kernel_build_host_arm64.sh`
+
 Small jobs in an arm64 machine on an x86-64 computer, Ubuntu 24.04 with nothing but a shell ([details](docs/STATUS.md#an-arm64-machine-on-x86-64)):
 
 | | sphyrna | QEMU | sphyrna is faster |
@@ -186,7 +200,8 @@ tests/bench/kernel_build_host_x86-64.sh       # a kernel, 7-Zip and a boot in an
 tests/bench/containers_host_x86-64.sh         # x86-64 containers
 ```
 
-On arm64 `tests/bench/compare.py` compares sphyrna with box64 and QEMU. The one behind the design:
+On arm64 `tests/bench/kernel_build_host_arm64.sh` does the same with an x86-64 machine, in half an hour, or ten minutes without QEMU.
+There `tests/bench/compare.py` compares sphyrna with box64 and QEMU. The one behind the design:
 
 ```sh
 cd experiments/costs

@@ -179,6 +179,43 @@ fast cores only. The boot is the middle one of five.
 - The clock is the average of the fastest processor in each second of the build. QEMU for single programs is the one that the
   computer's `binfmt_misc` has, here also 8.2.2.
 
+### A kernel built in an x86-64 machine on arm64
+
+The opposite of the last table, and without KVM: `sphyrna boot` translates a whole x86-64 machine. In it GCC builds `kernel/sched/` of Linux for x86-64,
+five large files, and 7-Zip packs 12 MB of sources with one thread for each processor. Sources are on a disk, and what is built goes to memory.
+All is timed by the clock of the phone, on its fastest processor; QEMU with four processors has the four fastest.
+
+- **Measured with:** the phone, Linux 7.3.10, QEMU 10.2.1 (TCG, `-cpu Haswell`); Linux 7.0 and GCC 15.2.0 of Ubuntu 26.04 in the machine and in the containers
+- **Again:** `tests/bench/kernel_build_host_arm64.sh`, or with the names of some cases. `PART=all` builds the whole kernel
+
+| case | what runs | processors | build | 7-Zip |
+|---|---|---|---|---|
+| `sphyrna` | a machine of sphyrna | 1 | 49.0, 48.4, 48.8 s | 17.7, 17.3, 17.5 s |
+| `qemu-system` | the same disk in a machine of QEMU | 1 | 177.9 s | 58.4 s |
+| `qemu-system-smp` | the same | 4 | 96.9 s | 35.8 s |
+| `cross` | no emulator: an arm64 container with a cross compiler for x86-64 | 1 | 6.5, 6.5, 6.5 s | 5.0 s |
+| `native` | no emulator: the same container with its own compiler, for an arm64 kernel | 1 | 6.6, 6.5 s | 5.1, 5.0 s |
+
+- With one processor each, sphyrna builds 3.6 times as fast as QEMU and packs 3.3 times as fast. It is also twice as fast as QEMU with four.
+- All compilers for x86-64 made the same objects, to the last bit (`14b6252f3c340157`).
+- It needs 7.5 times as long as the cross compiler. That is much more than in the small loops above, and than the 2.5 times of arm64 on x86-64.
+  Two things make that up. One file (`kernel/sched/fair.c`) compiled by GCC alone took 1.38 s natively, 4.35 s by sphyrna without a machine (`app`),
+  and 19.2 s by QEMU for single programs. So translation costs 3.2 times here: GCC is a large program that runs little of its code often, and for that
+  file 2.1 million instructions were translated. The machine costs the rest, about 2.4 times more, mostly for the check of each address
+  in software: 65 % of the time was in translated code of programs, 11 % in that of the kernel and 20 % in sphyrna itself.
+
+With `PART=all`, the whole kernel (`tinyconfig` with a console, ACPI and one program), one run each:
+
+| case | build | boot |
+|---|---|---|
+| `sphyrna` | 2,260 s | 0.24 s |
+| `qemu-system` | not measured | 1.09 s, with its BIOS |
+| `cross` | 326 s | |
+| `native`, a kernel for arm64 | 243 s | |
+
+The boot is that of a kernel from the cross compiler, the middle one of five. The sums of whole kernels differ between `sphyrna` and `cross`, as the name of the
+compiler is in the kernel.
+
 ### An arm64 machine on arm64
 
 There the processor runs the guest's code itself, and the kernel does interrupts, timers and calls to the firmware. **No speed was measured**,
@@ -407,6 +444,8 @@ moves, `pdep`, `pext`, `bextr`, the string comparisons of SSE4.2, `mpsadbw`, `ph
 In `full` mode, and for x86-64 machines with KVM:
 
 - One processor when translated or interpreted, at most 3 GiB of memory. No PCI, no graphics: a serial port, disks, a network card, a shared directory and random numbers.
+- x86-64 machines have no 8259 interrupt controller. A kernel whose ACPI does not work, such as a very small one without PCI, gets no interrupts of
+  the serial port: its own messages appear, those of programs do not.
 - The network is IPv4 only, with TCP, UDP and ping to the router. The guest can reach other computers as this user can, but
   not this computer's loopback address.
 - Shared directories have no extended attributes, and giving a file to another user does nothing but says it did.
