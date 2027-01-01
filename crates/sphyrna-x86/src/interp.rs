@@ -252,6 +252,17 @@ fn shift(c: &mut Cpu, m: Mnemonic, a: u64, count: u64, size: usize) -> u64 {
 fn locked(c: &mut Cpu, a: u64, size: usize, mut f: impl FnMut(&mut Cpu, u64) -> u64) -> u64 {
     let place = match &c.sys { None => Some(a), Some(s) => s.host(a, size, true) };
     let Some(place) = place.filter(|a| a & (size as u64 - 1) == 0) else {
+        // A page with code is not in the TLB for writing, and is changed by its physical address.
+        let there = c.sys.as_ref().filter(|_| a & (size as u64 - 1) == 0).and_then(|s| Some((s.ram_at(a, true)?, s.ram.clone())));
+        if let Some((at, ram)) = there {
+            let old = match size {
+                1 => ram.update(at, |v: u8| f(c, v as u64) as u8).map(u64::from),
+                2 => ram.update(at, |v: u16| f(c, v as u64) as u16).map(u64::from),
+                4 => ram.update(at, |v: u32| f(c, v as u64) as u32).map(u64::from),
+                _ => ram.update(at, |v: u64| f(c, v)),
+            };
+            if let Some(old) = old { return old }
+        }
         fence(SeqCst);
         let old = load(c, a, size);
         let new = f(c, old);
@@ -664,8 +675,14 @@ pub fn step(c: &mut Cpu, i: &Instruction) -> Result<(), Trap> {
             } else {
                 if a & 15 != 0 { return Err(Trap::Privileged) }
                 let place = match &c.sys { None => Some(a), Some(s) => s.host(a, 16, true) };
-                let (lo, hi, ok) = if let Some(a) = place { cas16(a, c.gpr[0], c.gpr[2], c.gpr[3], c.gpr[1]) } else {
-                    // Only in a machine, on a page that is watched: the processor is alone with it.
+                // A page with code is not in the TLB for writing.
+                let there = || { let s = c.sys.as_ref()?; let at = s.ram_at(a, true)?; Some((s, at, s.ram.host(at, 16)?)) };
+                let (lo, hi, ok) = if let Some(a) = place { cas16(a, c.gpr[0], c.gpr[2], c.gpr[3], c.gpr[1]) } else if let Some((s, at, host)) = there() {
+                    let r = cas16(host as u64, c.gpr[0], c.gpr[2], c.gpr[3], c.gpr[1]);
+                    if r.2 { s.ram.wrote(at, 16) }
+                    r
+                } else {
+                    // What is no memory.
                     let (lo, hi) = (load(c, a, 8), load(c, a.wrapping_add(8), 8));
                     let ok = (lo, hi) == (c.gpr[0], c.gpr[2]);
                     if ok { store(c, a, 8, c.gpr[3]); store(c, a.wrapping_add(8), 8, c.gpr[1]) }

@@ -23,11 +23,14 @@ unsafe impl Sync for Ram {}
 pub trait Plain: Copy {
     fn get(p: *mut u8) -> Self;
     fn put(self, p: *mut u8);
+    /// Puts `new` there if this is what is there. Otherwise says what is.
+    fn replace(self, p: *mut u8, new: Self) -> Result<Self, Self>;
 }
 macro_rules! plain { ($($t:ty, $a:ty);*) => { $(impl Plain for $t {
     // SAFETY: only `Ram` calls these, with an aligned pointer into its memory.
     fn get(p: *mut u8) -> Self { unsafe { (*(p as *const $a)).load(Relaxed) } }
     fn put(self, p: *mut u8) { unsafe { (*(p as *const $a)).store(self, Relaxed) } }
+    fn replace(self, p: *mut u8, new: Self) -> Result<Self, Self> { unsafe { (*(p as *const $a)).compare_exchange(self, new, SeqCst, SeqCst) } }
 })* } }
 plain!(u8, AtomicU8; u16, AtomicU16; u32, AtomicU32; u64, AtomicU64);
 
@@ -77,11 +80,18 @@ impl Ram {
         let n = std::mem::size_of::<T>() as u64;
         if let Some(p) = self.host(at, n) { if at % n == 0 { v.put(p); self.wrote(at, n) } }
     }
-    /// Set bits in an aligned number, as a processor does in page tables.
-    pub fn set_bits(&self, at: u64, bits: u64) {
-        let p = self.host(at, 8).filter(|_| at % 8 == 0);
-        // SAFETY: aligned and in RAM.
-        if let Some(p) = p { unsafe { (*(p as *const AtomicU64)).fetch_or(bits, Relaxed); } }
+    /// Change an aligned number in one step, which no other processor can come between. Gives back what was there, or nothing if this is not RAM.
+    pub fn update<T: Plain>(&self, at: u64, mut f: impl FnMut(T) -> T) -> Option<T> {
+        let n = std::mem::size_of::<T>() as u64;
+        let p = self.host(at, n).filter(|_| at % n == 0)?;
+        let mut old = T::get(p);
+        while let Err(v) = old.replace(p, f(old)) { old = v }
+        self.wrote(at, n);
+        Some(old)
+    }
+    /// Mark an entry of a page table as a processor does, which is no change of its page. False if it is no longer the one that was `seen`.
+    pub fn mark<T: Plain>(&self, at: u64, seen: T, marked: T) -> bool {
+        self.host(at, std::mem::size_of::<T>() as u64).filter(|_| at % std::mem::size_of::<T>() as u64 == 0).is_some_and(|p| seen.replace(p, marked).is_ok())
     }
     /// What would come after the last address of all goes nowhere.
     pub fn write_bytes(&self, at: u64, b: &[u8]) { for (a, b) in (at..=u64::MAX).zip(b) { self.write(a, *b) } }
@@ -204,6 +214,28 @@ mod tests {
         r.wrote(0x4000, 1);
         assert_eq!(r.take_changed(), [3]);
         assert!(r.take_changed().is_empty());
+    }
+
+    /// Several processors count in the same place, and none gets lost. Nor does an entry come back that another one has removed.
+    #[test]
+    fn in_one_step() {
+        let r = Ram::new(1).unwrap();
+        r.watch(0, true);
+        std::thread::scope(|s| for _ in 0..4 {
+            s.spawn(|| for _ in 0..20_000 { r.update(8, |v: u16| v.wrapping_add(1)); r.update(16, |v: u64| v + 1); });
+        });
+        assert_eq!((r.read::<u16>(8), r.read::<u64>(16)), (80_000u32 as u16, 80_000));
+        assert!(!r.take_changed().is_empty());
+        assert!(r.update(9, |v: u16| v).is_none() && r.update(r.size(), |v: u8| v).is_none());
+        std::thread::scope(|s| {
+            s.spawn(|| for _ in 0..50_000 { r.write(24, 1u64); r.write(24, 0u64); });
+            s.spawn(|| for _ in 0..50_000 {
+                let e = r.read::<u64>(24);
+                if e & 1 != 0 { r.mark(24, e, e | 0x20); }
+                assert_ne!(r.read::<u64>(24), 0x20);
+            });
+        });
+        assert!(!r.mark(24, 5u64, 7));
     }
 
     #[test]

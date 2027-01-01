@@ -125,9 +125,9 @@ All processors read the same clock of the host, so their counters agree without 
 
 | | | |
 |---|---|---|
-| 1 | `Ram`: who has a page for writing, counts of changes, atomic changes by physical address | |
+| 1 | Atomic changes of memory by physical address, and marks in page tables that do not bring an entry back | done |
 | 2 | Interrupt controllers: one for each processor, interrupts between them, start of the others | |
-| 3 | x86-64 machines, interpreted: several threads, seats | |
+| 3 | x86-64 machines, interpreted: several threads, seats, who has a page for writing, counts of changes | |
 | 4 | x86-64 machines, translated: one store, ordering after the lookup of an address | |
 | 5 | arm64 machines on arm64, translated | |
 | 6 | Speed, and what `sphyrna docker` uses by default | |

@@ -509,18 +509,18 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 
 ## Unit tests
 
-`cargo test --workspace` runs 189 tests on arm64 and x86-64 together. No computer runs all of them:
+`cargo test --workspace` runs 191 tests on arm64 and x86-64 together. No computer runs all of them:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
 | `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
 | `sphyrna-machine` | 63 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
 | `sphyrna-kvm` | 14 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
-| `sphyrna-x86` | 39 | the manual, FIPS 197, small programs | everywhere |
+| `sphyrna-x86` | 40 | the manual, FIPS 197, small programs | everywhere |
 | `sphyrna-jit` | 12 | a real x86-64 processor, the interpreter for arm64, kernels of a few instructions | arm64 |
 | `sphyrna-thunk`, `sphyrna-linux` | 6, 8 | the tables and structures of x86-64 | arm64 |
 | `sphyrna-a64` | 3 | an assembler, the definition of logical immediates | everywhere; the assembler on arm64 only |
-| `sphyrna-mem`, `sphyrna` | 4, 5 | | everywhere; one of `sphyrna` on arm64 |
+| `sphyrna-mem`, `sphyrna` | 5, 5 | | everywhere; one of `sphyrna` on arm64 |
 
 QEMU's user mode runs the tests for arm64 on x86-64, but not those of `sphyrna-jit`: they need `process_vm_readv`, which it does
 not have. Ubuntu for arm64 under `sphyrna boot` runs those as well.

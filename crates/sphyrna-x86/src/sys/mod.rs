@@ -548,4 +548,33 @@ mod tests {
         s.store(0x40_1000, 8, 1);
         assert_eq!(s.ram.take_changed(), [0x101]);
     }
+
+    /// Two processors count in the same place, on a page that is watched, so that they do not write there directly.
+    #[test]
+    fn locked_on_a_page_with_code() {
+        const TIMES: u64 = 20_000;
+        let (mut c, _) = machine();
+        let ram = c.machine().ram.clone();
+        ram.write_bytes(0x10_0000, &[
+            0x66, 0xf0, 0xff, 0x47, 2, // 1: lock inc word [rdi+2]
+            0x48, 0x8d, 0x58, 1, // 2: lea rbx, [rax+1]
+            0x48, 0x8d, 0x4a, 1, // lea rcx, [rdx+1]
+            0xf0, 0x48, 0x0f, 0xc7, 0x4f, 16, // lock cmpxchg16b [rdi+16]
+            0x75, 0xf0, // jne 2b
+            0xff, 0xce, // dec esi
+            0x75, 0xe7, // jne 1b
+            0xf4, // hlt, which a program may not
+        ]);
+        ram.watch(0x101, true);
+        std::thread::scope(|s| for _ in 0..2 {
+            s.spawn(|| {
+                let (mut c, _) = machine();
+                c.machine().ram = ram.clone();
+                (c.rip, c.gpr[6], c.gpr[7], c.gpr[0], c.gpr[2]) = (0x40_0000, TIMES, 0x40_1000, 0, 0);
+                assert_eq!(go(&mut c, usize::MAX), Err(Fault::general(0)));
+            });
+        });
+        assert_eq!((ram.read::<u16>(0x10_1002), ram.read::<u64>(0x10_1010), ram.read::<u64>(0x10_1018)), (2 * TIMES as u16, 2 * TIMES, 2 * TIMES));
+        assert!(ram.take_changed().contains(&0x101));
+    }
 }

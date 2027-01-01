@@ -47,7 +47,7 @@ impl Sys {
     /// The tag of the present address space and privilege.
     pub fn space(&self) -> u64 { if self.cpl == 3 { self.asid } else { SUPER } }
 
-    /// Go through the page tables, and mark what is used there.
+    /// Go through the page tables, and mark what is used there. If another processor changes an entry meanwhile, it begins again.
     fn walk(&self, a: u64, kind: Kind, user: bool) -> Result<Page, Fault> {
         // Without paging an address is a place in memory.
         if self.cr0 & 1 << 31 == 0 { return Ok(Page { at: a & 0xffff_f000, write: true, global: false, level: 0 }) }
@@ -75,7 +75,7 @@ impl Sys {
             any |= e;
             let last = level == 0 || level < 3 && e & LARGE != 0;
             if !last {
-                if e & ACCESSED == 0 { ram.set_bits(at, ACCESSED) }
+                if e & ACCESSED == 0 && !ram.mark(at, e, e | ACCESSED) { return self.walk(a, kind, user) }
                 table = e & FRAME;
                 continue;
             }
@@ -84,7 +84,7 @@ impl Sys {
             let denied = user && all & USER == 0 || kind == Kind::Write && !write || kind == Kind::Fetch && nxe && any & NX != 0;
             if denied { return Err(Fault::page(a, code | 1)) }
             let marks = ACCESSED | if kind == Kind::Write { DIRTY } else { 0 };
-            if e & marks != marks { ram.set_bits(at, marks) }
+            if e & marks != marks && !ram.mark(at, e, e | marks) { return self.walk(a, kind, user) }
             let size = PAGE << (9 * level);
             let frame = e & FRAME & !(size - 1) | a & (size - 1) & !(PAGE - 1);
             // Without the dirty bit the first write has to come here once more.
@@ -97,7 +97,7 @@ impl Sys {
         let code = (kind == Kind::Write) as u32 * 2 | user as u32 * 4;
         let ram: &Ram = &self.ram;
         let read = |at: u64| if ram.host(at, 4).is_some() { ram.read::<u32>(at) as u64 } else { 0 };
-        let set = |at: u64, bits: u64| ram.set_bits(at & !7, bits << (8 * (at & 4)));
+        let set = |at: u64, e: u64, bits: u64| ram.mark(at, e as u32, (e | bits) as u32);
         let top = (self.cr3 & 0xffff_f000) + (a >> 22) * 4;
         let d = read(top);
         if d & PRESENT == 0 { return Err(Fault::page(a, code)) }
@@ -110,9 +110,10 @@ impl Sys {
         };
         let write = all & WRITE != 0 || !user && self.cr0 & 1 << 16 == 0;
         if user && all & USER == 0 || kind == Kind::Write && !write { return Err(Fault::page(a, code | 1)) }
-        if d & ACCESSED == 0 { set(top, ACCESSED) }
+        // A large page has one entry, which gets all marks at once.
+        if !large && d & ACCESSED == 0 && !set(top, d, ACCESSED) { return self.walk_old(a, kind, user) }
         let marks = ACCESSED | if kind == Kind::Write { DIRTY } else { 0 };
-        if e & marks != marks { set(at, marks) }
+        if e & marks != marks && !set(at, e, marks) { return self.walk_old(a, kind, user) }
         let frame = if large { d & 0xffc0_0000 | (d >> 13 & 0xff) << 32 | a & 0x3f_f000 } else { e & 0xffff_f000 };
         Ok(Page { at: frame, write: write && (e | marks) & DIRTY != 0, global: e & GLOBAL != 0 && self.cr4 & 1 << 7 != 0, level: large as u8 })
     }
@@ -164,6 +165,13 @@ impl Sys {
         if a & (PAGE - 1) <= PAGE - size as u64 {
             let Ok(p) = find(a) else { return 0 };
             if self.ram.host(p, size as u64).is_none() { return self.device_read(p, size) }
+            // Aligned numbers are read and written whole, as another processor could change or look at them.
+            match size {
+                2 if p % 2 == 0 => return self.ram.read::<u16>(p) as u64,
+                4 if p % 4 == 0 => return self.ram.read::<u32>(p) as u64,
+                8 if p % 8 == 0 => return self.ram.read(p),
+                _ => {}
+            }
         }
         (0..size as u64).fold(0, |v, k| v | find(a.wrapping_add(k)).map_or(0, |p| self.ram.read::<u8>(p) as u64) << (8 * k))
     }
@@ -173,8 +181,12 @@ impl Sys {
         if a & (PAGE - 1) <= PAGE - size as u64 {
             let Ok(p) = find(a) else { return };
             if self.ram.host(p, size as u64).is_none() { return self.device_write(p, size, v) }
-            // Page tables and such are written whole, as another processor could look at them.
-            if size == 8 && p % 8 == 0 { return self.ram.write(p, v) }
+            match size {
+                2 if p % 2 == 0 => return self.ram.write(p, v as u16),
+                4 if p % 4 == 0 => return self.ram.write(p, v as u32),
+                8 if p % 8 == 0 => return self.ram.write(p, v),
+                _ => {}
+            }
         }
         for k in 0..size as u64 { if let Ok(p) = find(a.wrapping_add(k)) { self.ram.write(p, (v >> (8 * k)) as u8) } }
     }
