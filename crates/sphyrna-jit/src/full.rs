@@ -78,6 +78,7 @@ impl Source for Reader<'_> {
     }
     fn peek(&mut self, pc: u64) -> Option<Instruction> { self.read(pc) }
     fn stubs(&self) -> Stubs { self.stubs }
+    fn pos(&self) -> u8 { self.c.fpu.pos }
     fn machine(&self) -> Option<bool> { Some(self.relative) }
 }
 
@@ -180,6 +181,7 @@ impl Cache {
                 c.nzcv = if n != v { sphyrna_x86::C } else { 0 } | if z || v { sphyrna_x86::Z } else { 0 };
             }
         }
+        if let Some(l) = s.late { l.store(&mut c.fpu) }
         for (k, r) in &s.dirt { c.high[*k as usize] = if *r == 0 { 0 } else { c.spill.v[*r as usize] } }
     }
 }
@@ -304,6 +306,7 @@ fn runtime(a: &mut Asm, s: &mut Stubs) {
     lookup_in(a, false, s.exit, 0, true);
     a.fix(kernel);
     lookup_in(a, false, s.exit, 0, false);
+    s.x87 = crate::x87::routines(a);
 }
 
 /// Expected returns, 16 bytes each. Below it is a page that cannot be written, above it one of zeros.

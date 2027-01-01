@@ -1,6 +1,7 @@
 //! From guest code to a block: what belongs to it, which flags are read later,
 //! and its ways out.
 use crate::cache::Special;
+use crate::x87::{self, Late, Stack};
 use crate::LOOKUP_BITS;
 use sphyrna_x86::sys::{Tables, LUT_BITS, TLB_BITS};
 use sphyrna_a64::{cc, Asm, Fix, Sh, R, SP, ZR};
@@ -47,6 +48,8 @@ pub trait Source {
     fn stubs(&self) -> crate::cache::Stubs;
     /// For a whole machine: is the block valid at any virtual address with the same place in its page?
     fn machine(&self) -> Option<bool> { None }
+    /// Where ST(0) is in `Fpu::r` now, and probably whenever the block runs.
+    fn pos(&self) -> u8;
 }
 
 
@@ -64,6 +67,8 @@ pub struct Block {
     pub atomics: Vec<(u32, u32)>,
     /// From which position on which upper halves are only in registers.
     pub dirt: Vec<(u32, Dirt)>,
+    /// From which position on which changes of the x87 stack are not stored yet.
+    pub lates: Vec<(u32, Option<Late>)>,
     /// Kept as long as the code, which points to them.
     #[allow(clippy::vec_box, dead_code)]
     pub decoded: Vec<Box<Instruction>>,
@@ -73,8 +78,8 @@ pub struct Block {
 
 /// A place where the TLB may not know the address. If the page is not there, this is how the guest's state
 /// at the instruction is put together.
-pub struct Site { pub at: u32, pub pc: u64, pub flags: Option<Flags>, pub dirt: Dirt }
-pub struct Miss { check: Fix, back: usize, address: R, what: u16, pc: u64, flags: Option<Flags>, dirt: Dirt }
+pub struct Site { pub at: u32, pub pc: u64, pub flags: Option<Flags>, pub dirt: Dirt, pub late: Option<Late> }
+pub struct Miss { check: Fix, back: usize, address: R, what: u16, pc: u64, flags: Option<Flags>, dirt: Dirt, late: Option<Late> }
 
 /// Where the guest's SF, ZF, CF and OF are.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -179,10 +184,15 @@ pub struct Tr {
     pub saved: bool,
     pub high: High,
     pub dirt: Vec<(u32, Dirt)>,
+    /// What is known about the x87 stack, and for the next instruction what must be so if x87 begins there.
+    pub stack: Option<Stack>,
+    pub plan: (u8, u8),
+    pub pos: u8,
+    pub lates: Vec<(u32, Option<Late>)>,
     exits: Vec<(Fix, Option<Fix>, u64, Dirt)>,
     bails: Vec<(Fix, u64, u64, Dirt)>,
     atomics: Vec<(u32, u64, Dirt)>,
-    stubs: crate::cache::Stubs,
+    pub stubs: crate::cache::Stubs,
     decoded: Vec<Box<Instruction>>,
     interpreted: Vec<&'static str>,
     /// For a whole machine, not a process.
@@ -353,6 +363,7 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
     let alone = native.is_some_and(|n| !n.1);
     let (list, end) = if alone { (vec![], End::Other) } else { collect(k, pc) };
     let mut t = Tr { a: Asm::default(), base, ordered, live_in: 0, live_out: 0, flags: Flags::Saved, saved: true, high: High::default(), dirt: vec![],
+        stack: None, plan: (0, 0), pos: k.pos(), lates: vec![],
         exits: vec![], bails: vec![], atomics: vec![], stubs: k.stubs(), decoded: vec![], interpreted: vec![],
         machine: k.machine().is_some(), narrow: list.first().is_some_and(|x| sphyrna_x86::narrow(&x.i)), relative: k.machine() == Some(true), page: pc & !4095, now: pc, misses: vec![] };
     let mut places = Vec::with_capacity(list.len());
@@ -362,7 +373,9 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
         Some(_) => { places.push((0, pc)); pages.push(pc >> 12); t.leave(pc, 1) }
         None => {}
     }
+    let plan = x87::plan(list.iter().map(|x| &x.i), |i| !t.short(i));
     for (n, x) in list.iter().enumerate() {
+        t.plan = plan[n];
         places.push((t.a.here() as u32, x.i.ip()));
         for p in [x.i.ip() >> 12, (x.i.next_ip() - 1) >> 12] { if !pages.contains(&p) { pages.push(p) } }
         t.live_in = x.live_in;
@@ -376,6 +389,7 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
     if let End::Jump(to) = end {
         t.live_in = list.last().unwrap().live_out;
         t.save_flags(t.live_in);
+        t.stack_store();
         if !t.high.dirt().is_empty() { let live = high_live(k, to, 2); t.high_wash(live) }
         if to <= list.last().unwrap().i.ip() { t.poll(to) }
         t.go(to)
@@ -422,7 +436,7 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
         t.a.movz(18, m.what, 0);
         let d = t.stubs.miss as i64 - (t.base + t.a.here()) as i64;
         t.a.w(0x9400_0000 | d as u32 & 0x03ff_ffff);
-        sites.push(Site { at: t.a.here() as u32, pc: m.pc, flags: m.flags, dirt: m.dirt });
+        sites.push(Site { at: t.a.here() as u32, pc: m.pc, flags: m.flags, dirt: m.dirt, late: m.late });
         t.a.b_to(m.back);
     }
     // If this block is dropped, its start goes here, and from then on straight to what replaced it.
@@ -434,7 +448,7 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool) -> (Ve
         t.guest(0, pc);
         t.b_abs(t.stubs.exit)
     } else { t.leave(pc, 0) }
-    (t.a.code, Block { pc, len: 0, again, pages, exits, places, atomics, dirt: t.dirt, decoded: t.decoded, interpreted: t.interpreted, sites })
+    (t.a.code, Block { pc, len: 0, again, pages, exits, places, atomics, dirt: t.dirt, lates: t.lates, decoded: t.decoded, interpreted: t.interpreted, sites })
 }
 
 impl Tr {
@@ -472,7 +486,7 @@ impl Tr {
         let check = self.a.cbnz(true, 5);
         let flags = (!self.saved).then_some(self.flags);
         let dirt = self.high.dirt();
-        self.misses.push(Miss { check, back: self.a.here(), address: r, what: bytes as u16 | (write as u16) << 8, pc: self.now, flags, dirt });
+        self.misses.push(Miss { check, back: self.a.here(), address: r, what: bytes as u16 | (write as u16) << 8, pc: self.now, flags, dirt, late: self.stack_late() });
     }
     fn leave(&mut self, at: u64, why: u64) {
         self.guest(0, at);
@@ -721,6 +735,7 @@ impl Tr {
         self.interpreted.push(mnemonic_name(i));
         self.high_wash(0xffff);
         self.save_flags(self.live_in);
+        self.stack_store();
         let b = Box::new(*i);
         self.a.imm(0, &*b as *const _ as u64);
         self.decoded.push(b);
@@ -731,8 +746,14 @@ impl Tr {
         if sphyrna_x86::is_vex(i) || matches!(i.mnemonic(), Mnemonic::Xrstor | Mnemonic::Xrstor64) { self.high.zero = 0 }
     }
 
+    /// Does it have an address of half the usual length?
+    fn short(&self, i: &Instruction) -> bool {
+        if self.narrow { i.memory_base().is_gpr16() || i.memory_index().is_gpr16() } else { i.memory_base().is_gpr32() || i.memory_index().is_gpr32() }
+    }
     fn one(&mut self, i: &Instruction, at_target: u32) {
         use Mnemonic::*;
+        if !self.short(i) { if self.x87(i) { return } } else if x87::is_x87(i) { self.stack_end() }
+        self.stack_before(i);
         if i.is_jcc_short_or_near() {
             let c = self.cond(i.condition_code());
             self.save_flags(at_target);
@@ -807,8 +828,7 @@ impl Tr {
             }
             _ => {
                 if i.flow_control() != sphyrna_x86::iced_x86::FlowControl::Next { self.high_wash(0xffff); self.save_flags(FLAGS); return self.leave(i.ip(), 1) }
-                let short = if self.narrow { i.memory_base().is_gpr16() || i.memory_index().is_gpr16() } else { i.memory_base().is_gpr32() || i.memory_index().is_gpr32() };
-                if short { return self.interpret(i) }
+                if self.short(i) { return self.interpret(i) }
                 let here = self.a.here();
                 if self.integer(i) { return }
                 assert_eq!(here, self.a.here(), "half a translation of {i}");

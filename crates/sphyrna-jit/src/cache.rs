@@ -20,13 +20,15 @@ pub struct Memory {
     pub links: usize,
 }
 #[derive(Clone, Copy, Default)]
-pub struct Stubs { pub enter_step: usize, pub exit: usize, pub step: usize, pub ret_miss: usize, pub leave: usize, pub miss: usize, pub look: usize }
+pub struct Stubs { pub enter_step: usize, pub exit: usize, pub step: usize, pub ret_miss: usize, pub leave: usize, pub miss: usize, pub look: usize, pub x87: x87::Routines }
 // SAFETY: the pointer is to its own mapping, used by one owner.
 unsafe impl Send for Memory {}
 
 pub struct Cache {
     pub code: Memory,
     live: HashMap<u64, usize>,
+    /// For `Source::pos`.
+    pub pos: u8,
     by_place: BTreeMap<usize, Block>,
     /// Guest pages with translated code, and the blocks there.
     pages: BTreeMap<u64, Vec<usize>>,
@@ -178,6 +180,7 @@ impl block::Source for Cache {
     fn special(&mut self, pc: u64) -> Special { self.what_is(pc) }
     fn patch(&self, pc: u64) -> Option<Patch> { self.patches.get(&pc).copied() }
     fn stubs(&self) -> Stubs { self.code.stubs }
+    fn pos(&self) -> u8 { self.pos }
 }
 
 impl Cache {
@@ -186,7 +189,7 @@ impl Cache {
         let mut a = Asm::default();
         runtime(&mut a, &mut code);
         code.write(&a.code);
-        Cache { code, live: HashMap::new(), by_place: BTreeMap::new(), pages: BTreeMap::new(), readable: HashSet::new(), writable: Vec::new(),
+        Cache { code, live: HashMap::new(), pos: 0, by_place: BTreeMap::new(), pages: BTreeMap::new(), readable: HashSet::new(), writable: Vec::new(),
             guarded: HashSet::new(), patches: HashMap::new() }
     }
     /// Interpret one instruction in a way that a fault can leave.
@@ -323,6 +326,14 @@ impl Cache {
         if k == 0 { &[] } else { &b.dirt[k - 1].1 }
     }
 
+    /// Changes of the x87 stack that are not stored there.
+    pub fn late(&self, host: u64) -> Option<x87::Late> {
+        let at = ((host - self.code.rx) / 4) as usize;
+        let (start, b) = self.by_place.range(..=at).next_back()?;
+        let k = b.lates.partition_point(|(o, _)| *o as usize <= at - start);
+        b.lates[..k].last()?.1
+    }
+
     pub fn stats(&self) -> String {
         let guest: usize = self.by_place.values().map(|b| b.places.len()).sum();
         let mut left: HashMap<&str, usize> = HashMap::new();
@@ -413,4 +424,5 @@ pub fn runtime(a: &mut Asm, c: &mut Memory) {
     c.stubs.ret_miss = a.here();
     a.mem_i(true, 3, RAS, CPU, jit(SHADOW_TOP) as i64);
     block::lookup(a, false, c.stubs.exit, 0);
+    c.stubs.x87 = x87::routines(a);
 }

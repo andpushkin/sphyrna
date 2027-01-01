@@ -155,6 +155,8 @@ impl Asm {
     pub fn csel(&mut self, wide: bool, op: u32, d: R, n: R, m: R, c: u8) {
         self.w(0x1a80_0000 | (wide as u32) << 31 | (op >> 1) << 30 | r(m) << 16 | (c as u32) << 12 | (op & 1) << 10 | r(n) << 5 | r(d))
     }
+    /// Compare, or if the condition does not hold, set the flags to `nzcv`.
+    pub fn ccmp(&mut self, wide: bool, n: R, m: R, nzcv: u32, c: u8) { self.w(0x7a40_0000 | (wide as u32) << 31 | r(m) << 16 | (c as u32) << 12 | r(n) << 5 | nzcv) }
     pub fn cset(&mut self, d: R, c: u8) { self.csel(true, 1, d, ZR, ZR, c ^ 1) }
     pub fn csetm(&mut self, wide: bool, d: R, c: u8) { self.csel(wide, 2, d, ZR, ZR, c ^ 1) }
     pub fn mrs_nzcv(&mut self, d: R) { self.w(0xd53b_4200 | r(d)) }

@@ -15,10 +15,10 @@ mod programs;
 mod x87;
 
 pub use iced_x86;
-pub use f80::F80;
+pub use f80::{Rounding, F80};
 pub use numbers::mask;
 pub use segments::{Segment, FIRST_TLS, LOCAL};
-pub use x87::{restore as restore_fp, save as save_fp, xrestore, xsave, Fpu, XSAVE_SIZE};
+pub use x87::{constant, restore as restore_fp, save as save_fp, xrestore, xsave, Fpu, XSAVE_SIZE};
 pub use interp::{cond, cpuid, decoder_bits, level, limit, narrow, step, Trap};
 pub use simd::{Fused, base, high_imm, is_vex, shape, Shape};
 

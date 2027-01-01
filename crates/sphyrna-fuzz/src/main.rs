@@ -252,40 +252,76 @@ fn nans(a: u64, b: u64) -> bool {
     f64::from_bits(a).is_nan() && f64::from_bits(b).is_nan() || half(0) && half(32)
 }
 
-/// Two values onto the x87 stack, one operation, everything back to memory.
-fn x87_case(r: &mut Rng) -> Case {
+/// Some values onto the x87 stack, `len` operations, and everything back to memory.
+fn x87_case(r: &mut Rng, len: usize) -> Case {
     use Code::*;
     let at = |k: i64| MemoryOperand::with_base_displ(buffer(), k);
+    let st = |n: usize| Register::ST0 + n as u32;
     let mut code = vec![Instruction::with(Fninit)];
     // Another way of rounding, or less precision, for which QEMU rounds what it loads as well.
     let cw = if r.below(3) == 0 { 0x7f | r.pick(&[0u32, 2, 3]) << 8 | (r.below(4) as u32) << 10 } else { 0x37f };
     let turn = [Instruction::with2(Mov_rm16_imm16, at(128), cw).unwrap(), Instruction::with1(Fldcw_m2byte, at(128)).unwrap()];
-    if cw != 0x37f && cw & 0x300 == 0x300 { code.extend(turn) }
-    for _ in 0..2 {
-        let c = r.pick(&[Fld_m64fp, Fld_m64fp, Fld_m32fp, Fild_m16int, Fild_m32int, Fild_m64int, Fldpi, Fldln2, Fldz, Fld_m80fp]);
-        code.push(if matches!(c, Fldpi | Fldln2 | Fldz) { Instruction::with(c) } else { Instruction::with1(c, at(r.below(12) as i64 * 8)).unwrap() });
+    let short = cw & 0x300 != 0x300;
+    if cw != 0x37f && !short { code.extend(turn) }
+    let mut load = |r: &mut Rng, code: &mut Vec<Instruction>| {
+        let c = r.pick(&[Fld_m64fp, Fld_m64fp, Fld_m32fp, Fild_m16int, Fild_m32int, Fild_m64int, Fldpi, Fldln2, Fldz, Fld1, Fld_m80fp]);
+        code.push(if c.op_code().op_count() == 0 { Instruction::with(c) } else { Instruction::with1(c, at(r.below(12) as i64 * 8)).unwrap() });
+    };
+    // How many registers are in use.
+    let mut n = 2 + r.below(3);
+    for _ in 0..n { load(r, &mut code) }
+    if short { code.extend(turn) }
+    for _ in 0..1 + r.below(2 * len) {
+        let k = r.below(n);
+        let two = |c, a, b| Instruction::with2(c, a, b).unwrap();
+        let mut compared = false;
+        match r.below(if short { 7 } else { 10 }) {
+            0 | 1 => code.push(two(r.pick(&[Fadd_st0_sti, Fsub_st0_sti, Fsubr_st0_sti, Fmul_st0_sti, Fdiv_st0_sti, Fdivr_st0_sti]), st(0), st(k))),
+            2 => code.push(two(r.pick(&[Fadd_sti_st0, Fsub_sti_st0, Fsubr_sti_st0, Fmul_sti_st0, Fdiv_sti_st0, Fdivr_sti_st0]), st(k), st(0))),
+            3 if n > 2 => {
+                code.push(two(r.pick(&[Faddp_sti_st0, Fsubp_sti_st0, Fsubrp_sti_st0, Fmulp_sti_st0, Fdivp_sti_st0, Fdivrp_sti_st0]), st(1 + r.below(n - 1)), st(0)));
+                n -= 1
+            }
+            4 => {
+                let c = r.pick(&[Fchs, Fabs, Fsqrt, Fxch_st0_sti, Fxch_st0_sti, Fxam, Ftst, Fst_sti, Fcmovb_st0_sti, Fcmove_st0_sti, Fcmovnbe_st0_sti, Fcmovnu_st0_sti]);
+                compared = matches!(c, Fxam | Ftst);
+                code.push(match c.op_code().op_count() { 0 => Instruction::with(c), 1 => Instruction::with1(c, st(k)).unwrap(), _ => two(c, st(0), st(k)) })
+            }
+            5 => {
+                let c = r.pick(&[Fcom_st0_sti, Fucom_st0_sti, Fcomi_st0_sti, Fucomi_st0_sti, Fcompp, Fcomp_st0_sti, Fucomip_st0_sti]);
+                let pops = match c { Fcompp => 2, Fcomp_st0_sti | Fucomip_st0_sti => 1, _ => 0 };
+                if n < 2 + pops { continue }
+                n -= pops;
+                compared = !matches!(c, Fcomi_st0_sti | Fucomi_st0_sti | Fucomip_st0_sti);
+                code.push(if c == Fcompp { Instruction::with(c) } else { two(c, st(0), st(k)) })
+            }
+            6 if n < 6 => { code.push(Instruction::with1(Fld_sti, st(k)).unwrap()); n += 1 }
+            7 if n < 6 => { load(r, &mut code); n += 1 }
+            8 => {
+                let c = r.pick(&[Fadd_m64fp, Fsub_m64fp, Fsubr_m64fp, Fmul_m64fp, Fdiv_m64fp, Fdivr_m64fp, Fadd_m32fp, Fmul_m32fp, Fdivr_m32fp, Fiadd_m32int, Fisub_m16int, Fidivr_m32int, Fcom_m64fp, Ficom_m32int]);
+                compared = matches!(c, Fcom_m64fp | Ficom_m32int);
+                code.push(Instruction::with1(c, at(r.below(12) as i64 * 8)).unwrap())
+            }
+            9 => code.push(match r.below(3) {
+                // Not `fprem`: how far it gets in one step is up to the processor.
+                0 => Instruction::with(r.pick(&[Frndint, Fscale])),
+                1 => Instruction::with2(r.pick(&[Add_r32_rm32, Mov_r32_rm32]), Register::ECX, at(8 * r.below(12) as i64)).unwrap(),
+                _ => Instruction::with1(r.pick(&[Fst_m64fp, Fst_m32fp, Fist_m32int, Fist_m16int]), at(240)).unwrap(),
+            }),
+            _ => {}
+        }
+        if compared {
+            // The bits for conditions only; the rest of the status word reports exceptions.
+            code.push(Instruction::with1(Fnstsw_AX, Register::AX).unwrap());
+            code.push(Instruction::with2(And_AX_imm16, Register::AX, 0x7d00u32).unwrap());
+            code.push(Instruction::with2(Add_r32_rm32, Register::EDX, Register::EAX).unwrap());
+        }
     }
-    if cw & 0x300 != 0x300 { code.extend(turn) }
-    let (s0, s1) = (Register::ST0, Register::ST1);
-    let mut compared = false;
-    for _ in 0..1 + r.below(2) {
-        let c = r.pick(&[Fadd_st0_sti, Fsub_st0_sti, Fsubr_st0_sti, Fmul_st0_sti, Fdiv_st0_sti, Fdivr_st0_sti, Fdiv_sti_st0, Fsub_sti_st0,
-            Fchs, Fabs, Fsqrt, Frndint, Fxch_st0_sti, Fcom_st0_sti, Fucom_st0_sti, Fcomi_st0_sti, Fxam, Ftst, Fscale]);
-        // QEMU rounds their results as well.
-        if cw & 0x300 != 0x300 && matches!(c, Frndint | Fscale) { continue }
-        compared = matches!(c, Fcom_st0_sti | Fucom_st0_sti | Fxam | Ftst);
-        code.push(match c {
-            Fdiv_sti_st0 | Fsub_sti_st0 => Instruction::with2(c, s1, s0).unwrap(),
-            _ if c.op_code().op_count() == 2 => Instruction::with2(c, s0, s1).unwrap(),
-            _ => Instruction::with(c),
-        });
-    }
-    // The bits for conditions only; the rest of the status word reports exceptions.
     code.push(Instruction::with1(Fnstsw_AX, Register::AX).unwrap());
-    code.push(Instruction::with2(And_AX_imm16, Register::AX, if compared { 0x7d00u32 } else { 0x3800 }).unwrap());
+    code.push(Instruction::with2(And_AX_imm16, Register::AX, 0x3800u32).unwrap());
     let big = r.below(2) == 0;
-    code.push(Instruction::with1(if big { Fstp_m80fp } else { r.pick(&[Fstp_m64fp, Fstp_m32fp, Fistp_m64int, Fistp_m32int, Fistp_m16int, Fisttp_m32int]) }, at(128)).unwrap());
-    code.push(Instruction::with1(Fstp_m80fp, at(144)).unwrap());
+    code.push(Instruction::with1(if big { Fstp_m80fp } else { r.pick(&[Fstp_m64fp, Fstp_m32fp, Fistp_m64int, Fistp_m32int, Fistp_m16int, Fisttp_m32int, Fisttp_m64int]) }, at(128)).unwrap());
+    for k in 1..n { code.push(Instruction::with1(Fstp_m80fp, at(128 + 16 * k as i64)).unwrap()) }
     Case { code, undefined: RflagsBits::OF | RflagsBits::SF | RflagsBits::AF }
 }
 
@@ -549,7 +585,7 @@ fn main() {
     }
     if list { for m in all.keys() { println!("{}", format!("{m:?}").to_lowercase()) } return }
     let mut r = Rng(seed);
-    let cases: Vec<_> = (0..count).map(|_| if x87 { x87_case(&mut r) } else { case(&mut r, &all, &only, len) }).collect();
+    let cases: Vec<_> = (0..count).map(|_| if x87 { x87_case(&mut r, len) } else { case(&mut r, &all, &only, len) }).collect();
     let (elf, input) = build(&cases, &mut r, level > 2);
     let path = keep.clone().map(Into::into).unwrap_or(std::env::temp_dir().join(format!("sphyrna-fuzz-{}", std::process::id())));
     std::fs::write(&path, elf).unwrap();

@@ -18,9 +18,10 @@ pub struct Fpu {
     pub turn: u8,
     /// Numbers are not rounded to nearest (bits 0 and 1), or to less than 64 bits (bit 2).
     pub odd: u8,
-    cw: u16,
+    /// For `set_cw` to change, as `odd` belongs to it.
+    pub cw: u16,
     /// Without the number of the register that is ST(0).
-    sw: u16,
+    pub sw: u16,
 }
 impl Default for Fpu { fn default() -> Self { Fpu { r: [ZERO; 8], pos: 0, used: 0, turn: 0, odd: 0, cw: 0x37f, sw: 0 } } }
 
