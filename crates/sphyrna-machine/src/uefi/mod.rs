@@ -69,7 +69,7 @@ const STACK: u64 = 0x4_0000;
 const STACK_END: u64 = 0x8_0000;
 
 /// The instructions. `common` writes the arguments down, asks, and goes where the answer says. `call` calls a program, `after` is
-/// where a program comes back to, and `back` returns. tests/uefi/stubs.s is their source.
+/// where a program comes back to, and `back` returns. stubs.s is their source.
 const STUBS: [u8; 102] = [
     0x41, 0xba, 0, 0, 0, 0, 0x49, 0x89, 0x02, 0x49, 0x89, 0x4a, 0x08, 0x49, 0x89, 0x52, 0x10, 0x4d, 0x89, 0x42, 0x18, 0x4d, 0x89, 0x4a, 0x20, 0x49, 0x89, 0x62, 0x28,
     0xba, PORT as u8, (PORT >> 8) as u8, 0, 0, 0xef, 0x49, 0x8b, 0x42, 0x30, 0x49, 0x8b, 0x4a, 0x08, 0x49, 0x8b, 0x52, 0x10, 0x49, 0x8b, 0x62, 0x28, 0x41, 0xff, 0x62, 0x38,
@@ -173,15 +173,16 @@ impl Firmware {
     }
 
     // Memory of the guest, at any address.
-    fn bytes(&self, at: u64, n: u64) -> Vec<u8> { (0..n.min(self.ram.size())).map(|k| self.ram.read(at.wrapping_add(k))).collect() }
+    /// Much at once only if all of it is there.
+    fn bytes(&self, at: u64, n: u64) -> Vec<u8> { (0..if n > 4096 && self.ram.host(at, n).is_none() { 0 } else { n }).map(|k| self.ram.read(at.wrapping_add(k))).collect() }
     fn long(&self, at: u64) -> u64 { u64::from_le_bytes(self.bytes(at, 8).try_into().unwrap()) }
     fn word(&self, at: u64) -> u32 { u32::from_le_bytes(self.bytes(at, 4).try_into().unwrap()) }
     fn half(&self, at: u64) -> u16 { u16::from_le_bytes(self.bytes(at, 2).try_into().unwrap()) }
     fn guid(&self, at: u64) -> Guid { self.bytes(at, 16).try_into().unwrap() }
     fn put(&self, at: u64, b: &[u8]) { if at != 0 { self.ram.write_bytes(at, b) } }
     fn put64(&self, at: u64, v: u64) { self.put(at, &v.to_le_bytes()) }
-    /// Text in UTF-16, up to its end.
-    fn text(&self, at: u64) -> Vec<u16> { (0..1 << 16).map(|k| self.half(at + 2 * k)).take_while(|c| *c != 0).collect() }
+    /// Text in UTF-16, up to its end or that of memory.
+    fn text(&self, at: u64) -> Vec<u16> { (0..1 << 16).map(|k| self.half(at.wrapping_add(2 * k))).take_while(|c| *c != 0 && *c != 0xffff).collect() }
     fn argument(&self, n: u64) -> u64 { let a = self.base + ARGUMENTS; if n < 4 { self.ram.read(a + 8 + 8 * n) } else { self.long(self.ram.read::<u64>(a + 40).wrapping_add(8 + 8 * n)) } }
 
     /// Puts something into the firmware's memory for good, and says where.
@@ -422,7 +423,7 @@ impl Firmware {
                 let i = self.interface(a[0], &g);
                 if !test { self.put64(a[2], i.unwrap_or(0)) }
                 let i = i.ok_or(UNSUPPORTED)?;
-                if g == LOADED_IMAGE { self.tell(i) }
+                if g == LOADED_IMAGE { let own = self.running.last().is_some_and(|r| r.handle == a[0]); self.tell(i, own) }
                 Ok(())
             }
             19 => {
@@ -604,8 +605,7 @@ impl Firmware {
             }
             START => self.start(serial),
             RETURNED => {
-                let r = self.running.pop().ok_or(INVALID)?;
-                let _ = r.handle;
+                self.running.pop().ok_or(INVALID)?;
                 if self.running.is_empty() {
                     serial.print(format!("The boot loader ended with {:#x}.\r\n", a[0]).as_bytes());
                     return self.start(serial)
@@ -645,11 +645,12 @@ impl Firmware {
         Ok(())
     }
     /// Linux asks for its image when it starts: that is the time to add to its command line.
-    fn tell(&mut self, i: u64) {
+    /// `own`: the one who asks is this image for sure, and not a boot loader that has yet to set the command line.
+    fn tell(&mut self, i: u64, own: bool) {
         let (len, from, image) = (self.word(i + 48) as u64, self.long(i + 56), self.long(i + 64));
-        if self.more.is_empty() || from == 0 || self.told.contains(&i) || &self.bytes(image + 0x202, 4) != b"HdrS" { return }
+        if self.more.is_empty() || from == 0 && !own || self.told.contains(&i) || &self.bytes(image + 0x202, 4) != b"HdrS" { return }
         self.told.push(i);
-        let old: Vec<u16> = (0..len / 2).map(|k| self.half(from + 2 * k)).take_while(|c| *c != 0).collect();
+        let old: Vec<u16> = (0..if from == 0 { 0 } else { len / 2 }).map(|k| self.half(from + 2 * k)).take_while(|c| *c != 0).collect();
         let new = wide(&add_words(&String::from_utf16_lossy(&old), &self.more));
         let Ok(at) = self.pool(new.len() as u64) else { return };
         self.put(at, &new);
@@ -735,8 +736,9 @@ impl Firmware {
         while n + 4 <= p.len() && p[n] != 0x7f {
             let len = (u16::from_le_bytes([p[n + 2], p[n + 3]]) as usize).clamp(4, p.len() - n);
             if p[n..n + 2] == [4, 4] {
-                name.push('\\');
-                name += &String::from_utf16_lossy(&p[n + 4..n + len].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect::<Vec<_>>())
+                let part = String::from_utf16_lossy(&p[n + 4..n + len].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect::<Vec<_>>());
+                if !part.starts_with('\\') { name.push('\\') }
+                name += &part
             }
             n += len
         }
@@ -920,3 +922,276 @@ fn key(k: &mut std::collections::VecDeque<u8>) -> Option<(u16, u16)> {
 
 /// As in zip files.
 fn crc32(b: &[u8]) -> u32 { !b.iter().fold(!0, |c, x| (0..8).fold(c ^ *x as u32, |c, _| c >> 1 ^ (0xedb8_8320 & (c & 1).wrapping_neg()))) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::FileExt;
+
+    /// A program in the format of UEFI: its code, and after that in the next page the address of its beginning.
+    fn program(code: &[u8]) -> Vec<u8> {
+        let mut b = vec![0u8; 0x600];
+        let mut set = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
+        set(0, b"MZ");
+        set(0x3c, &0x40u32.to_le_bytes());
+        set(0x40, b"PE\0\0");
+        for (at, v) in [(0x44, 0x8664u16), (0x46, 1), (0x54, 240), (0x58, 0x20b)] { set(at, &v.to_le_bytes()) }
+        // Entry, size of the image and of the headers, number of tables, and the table of relocations.
+        for (at, v) in [(0x68, 0x1000u32), (0x90, 0x2000), (0x94, 0x200), (0xc4, 16), (0xf0, 0x1200), (0xf4, 12)] { set(at, &v.to_le_bytes()) }
+        set(0x70, &0x40_0000u64.to_le_bytes());
+        for (k, v) in [0x400u32, 0x1000, 0x400, 0x200].into_iter().enumerate() { set(0x148 + 8 + 4 * k, &v.to_le_bytes()) }
+        set(0x200, code);
+        set(0x300, &0x40_1000u64.to_le_bytes());
+        for (at, v) in [(0x400, 0x1000u32), (0x404, 12), (0x408, 10 << 12 | 0x100)] { set(at, &v.to_le_bytes()) }
+        b
+    }
+
+    /// A disk of 8 MiB in an unnamed file, with an EFI system partition (FAT16) that has these files in its root and one in \EFI\BOOT.
+    pub(super) fn disk(loader: &[u8], more: &[(&str, &[u8])]) -> Disk {
+        use std::os::unix::fs::OpenOptionsExt;
+        let f = File::options().read(true).write(true).custom_flags(libc::O_TMPFILE).open(std::env::temp_dir()).unwrap();
+        let (start, sectors) = (64u64, 16384u64);
+        f.set_len((start + sectors) * SECTOR).unwrap();
+        let mut b = [0u8; 512];
+        b[446..462].copy_from_slice(&[&[0, 0, 0, 0, 0xef, 0, 0, 0][..], &(start as u32).to_le_bytes(), &(sectors as u32).to_le_bytes()].concat());
+        b[510..].copy_from_slice(&[0x55, 0xaa]);
+        f.write_all_at(&b, 0).unwrap();
+        // 1 reserved sector, 1 table of 64 sectors, 32 sectors of root, clusters of 1 sector.
+        let mut b = [0u8; 512];
+        b[11..24].copy_from_slice(&[0, 2, 1, 1, 0, 1, 0, 2, 0, 0x40, 0xf8, 64, 0]);
+        b[510..].copy_from_slice(&[0x55, 0xaa]);
+        let at = |s: u64| (start + s) * SECTOR;
+        f.write_all_at(&b, at(0)).unwrap();
+        let mut free = 2u16;
+        // Clusters in the order from the last to the first, so that nothing is in one piece.
+        let mut put = |b: &[u8]| -> u16 {
+            let n = b.len().div_ceil(512).max(1) as u16;
+            let first = free;
+            free += n;
+            let place = |k: u16| first + n - 1 - k;
+            for (k, c) in b.chunks(512).enumerate() {
+                f.write_all_at(c, at(97 + place(k as u16) as u64 - 2)).unwrap();
+                let next = if k + 1 == n as usize { 0xffff } else { place(k as u16 + 1) };
+                f.write_all_at(&next.to_le_bytes(), at(1) + 2 * place(k as u16) as u64).unwrap()
+            }
+            place(0)
+        };
+        let entry = |name: &str, kind: u8, cluster: u16, size: usize| {
+            let (stem, end) = name.split_once('.').unwrap_or((name, ""));
+            [format!("{stem:8}{end:3}").as_bytes(), &[kind], &[0; 14], &cluster.to_le_bytes(), &(size as u32).to_le_bytes()].concat()
+        };
+        let c = put(loader);
+        let c = put(&[entry(".", 16, 0, 0), entry("BOOTX64.EFI", 32, c, loader.len()).replace_name("BOOTX64 EFI")].concat());
+        let c = put(&entry("BOOT", 16, c, 0));
+        let mut root = entry("EFI", 16, c, 0);
+        for (name, b) in more {
+            // A long name goes before, in pieces of 13 characters, the last one first.
+            let mut w: Vec<u16> = name.encode_utf16().collect();
+            if w.len() % 13 != 0 { w.push(0) }
+            w.resize(w.len().next_multiple_of(13), 0xffff);
+            for (k, p) in w.chunks(13).enumerate().rev() {
+                let p: Vec<u8> = p.iter().flat_map(|c| c.to_le_bytes()).collect();
+                root.extend([&[k as u8 + 1][..], &p[..10], &[15, 0, 0], &p[10..22], &[0, 0], &p[22..]].concat())
+            }
+            root.extend(entry("SHORT~1.X", 32, put(b), b.len()))
+        }
+        f.write_all_at(&root, at(65)).unwrap();
+        Disk { file: Arc::new(f), sectors: start + sectors, read_only: true }
+    }
+    trait Name { fn replace_name(self, n: &str) -> Self; }
+    impl Name for Vec<u8> { fn replace_name(mut self, n: &str) -> Self { self[..11].copy_from_slice(n.as_bytes()); self } }
+
+    const MORE: &str = "console=ttyS0 reboot=a";
+    fn firmware(loader: &[u8], more: &[(&str, &[u8])]) -> Firmware {
+        let ram = Arc::new(Ram::new(128 << 20).unwrap());
+        Firmware::new(ram, vec![disk(loader, more)], 0xe_0000, MORE).unwrap().0
+    }
+    /// Memory for the tests' own use, and the arguments beginning with the fifth.
+    const OWN: u64 = 0x2_0000;
+    const DEEP: u64 = 0x1_0000;
+    fn call(f: &mut Firmware, n: u32, a: &[u64]) -> u64 {
+        let at = f.base + ARGUMENTS;
+        f.ram.write(at, n as u64);
+        for (k, v) in a.iter().enumerate() { f.ram.write(if k < 4 { at + 8 + 8 * k as u64 } else { DEEP + 8 + 8 * k as u64 }, *v) }
+        f.ram.write(at + 40, DEEP);
+        f.ask(&mut Serial::quiet());
+        f.ram.read(at + 48)
+    }
+    fn target(f: &Firmware) -> u64 { f.ram.read::<u64>(f.base + ARGUMENTS + 56) - f.base }
+
+    #[test]
+    fn starts_and_comes_back() {
+        let mut f = firmware(&program(b"\xc3"), &[]);
+        call(&mut f, START, &[]);
+        assert_eq!(target(&f), CALL);
+        let entry = f.ram.read::<u64>(f.base + ARGUMENTS + 64);
+        // The code is there, and the address in it has moved with it.
+        assert_eq!((f.ram.read::<u8>(entry), f.ram.read::<u64>(entry + 0x100)), (0xc3, entry));
+        let h = f.ram.read::<u64>(f.base + ARGUMENTS + 8);
+        let i = f.interface(h, &LOADED_IMAGE).unwrap();
+        assert_eq!(f.names(f.long(i + 32)), "\\EFI\\BOOT\\BOOTX64.EFI");
+        // It starts another one, which ends early.
+        let p = program(b"\x90");
+        f.put(0x40_0000, &p);
+        assert_eq!(call(&mut f, 22, &[0, h, 0, 0x40_0000, p.len() as u64, OWN]), 0);
+        let other = f.long(OWN);
+        call(&mut f, 23, &[other, OWN + 8, OWN + 16]);
+        assert_eq!(target(&f), CALL);
+        assert_eq!(call(&mut f, 24, &[h, 0, 0, 0]), INVALID);
+        assert_eq!((call(&mut f, 24, &[other, 7, 3, 4]), target(&f)), (7, AFTER));
+        assert_eq!((f.ram.read::<u64>(f.base + ARGUMENTS + 40), f.long(OWN + 8), f.long(OWN + 16)), (DEEP - SAVED, 3, 4));
+        assert_eq!((call(&mut f, RETURNED, &[7]), target(&f)), (7, BACK));
+        // The first one ends too, and nothing is left to start.
+        assert!(f.over.is_none());
+        call(&mut f, RETURNED, &[0]);
+        assert!(matches!(f.over, Some(End::Off)));
+        assert_eq!(call(&mut f, 22, &[0, h, 0, 0x40_0000, 100, OWN]), UNSUPPORTED);
+    }
+
+    #[test]
+    fn memory() {
+        let mut f = firmware(&program(b""), &[]);
+        let free = |f: &Firmware| f.memory.iter().filter(|r| r.kind == FREE).map(|r| r.pages).sum::<u64>();
+        let all = free(&f);
+        assert_eq!(call(&mut f, 2, &[0, 2, 3, OWN]), 0);
+        let a = f.long(OWN);
+        f.put64(OWN, 0x50_0fff);
+        assert_eq!(call(&mut f, 2, &[1, 2, 2, OWN]), 0);
+        assert_eq!(f.long(OWN), 0x4f_f000);
+        f.put64(OWN, a);
+        assert_eq!(call(&mut f, 2, &[2, 2, 1, OWN]), NOT_FOUND);
+        assert_eq!(call(&mut f, 5, &[2, 5000, OWN + 8]), 0);
+        assert_eq!(free(&f), all - 7);
+        // Every page is in the map once, in order.
+        f.put64(OWN + 16, 0);
+        assert_eq!(call(&mut f, 4, &[OWN + 16, 0, OWN + 24, OWN + 32, OWN + 40]), TOO_SMALL);
+        let (n, to) = (f.long(OWN + 16), OWN + 0x1000);
+        assert_eq!(call(&mut f, 4, &[OWN + 16, to, OWN + 24, OWN + 32, OWN + 40]), 0);
+        let map: Vec<_> = (0..n / 48).map(|k| (f.long(to + 48 * k + 8), f.long(to + 48 * k + 24) << 12)).collect();
+        assert!(map.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0));
+        // What was given back is one piece again, and the key is another one.
+        let key = f.long(OWN + 24);
+        let pool = f.long(OWN + 8);
+        for (n, a) in [(3, [a, 3]), (3, [0x4f_f000, 2]), (6, [pool, 0])] { assert_eq!(call(&mut f, n, &a), 0) }
+        assert_eq!((free(&f), call(&mut f, 6, &[pool])), (all, INVALID));
+        let (base, new) = (f.base, f.key);
+        assert_eq!((call(&mut f, 26, &[0, key]), call(&mut f, 3, &[base, 1]), call(&mut f, 26, &[0, new])), (INVALID, NOT_FOUND, 0));
+    }
+
+    #[test]
+    fn files() {
+        let text: Vec<u8> = (0..5000u32).map(|k| (k * 7) as u8).collect();
+        let mut f = firmware(&program(b""), &[("A longer name.conf", &text)]);
+        f.put(OWN, &FILE_SYSTEM);
+        assert_eq!(call(&mut f, 37, &[OWN, 0, OWN + 16]), 0);
+        let volume = f.long(OWN + 16);
+        assert_eq!(call(&mut f, VOLUME, &[volume, OWN]), 0);
+        let root = f.long(OWN);
+        f.put(OWN + 64, &wide("a LONGER name.conf"));
+        assert_eq!(call(&mut f, FILE, &[root, OWN, OWN + 64, 3]), PROTECTED);
+        assert_eq!(call(&mut f, FILE, &[root, OWN, OWN + 64, 1]), 0);
+        let file = f.long(OWN);
+        // Over the end, from the middle of a cluster.
+        call(&mut f, FILE + 6, &[file, 700]);
+        f.put64(OWN + 8, 10_000);
+        assert_eq!(call(&mut f, FILE + 3, &[file, OWN + 8, 0x40_0001]), 0);
+        assert_eq!((f.long(OWN + 8), f.bytes(0x40_0001, 4300) == text[700..]), (4300, true));
+        // The names in the root, until there are no more.
+        let mut names = vec![];
+        loop {
+            f.put64(OWN + 8, 200);
+            assert_eq!(call(&mut f, FILE + 3, &[root, OWN + 8, OWN + 0x1000]), 0);
+            if f.long(OWN + 8) == 0 { break }
+            names.push((String::from_utf16_lossy(&f.text(OWN + 0x1050)), f.long(OWN + 0x1008)))
+        }
+        assert_eq!(names, [("EFI".to_string(), 0), ("A longer name.conf".to_string(), 5000)]);
+        assert_eq!((call(&mut f, FILE + 1, &[file]), call(&mut f, FILE + 1, &[file])), (0, INVALID));
+    }
+
+    #[test]
+    fn protocols() {
+        let mut f = firmware(&program(b""), &[]);
+        f.put64(OWN, 0);
+        let (a, b) = ([1u8; 16], [2u8; 16]);
+        f.put(OWN + 16, &a);
+        f.put(OWN + 32, &b);
+        assert_eq!(call(&mut f, 38, &[OWN, OWN + 16, 5, OWN + 32, 6, 0]), 0);
+        let h = f.long(OWN);
+        assert_eq!((call(&mut f, 16, &[h, OWN + 32, OWN + 8]), f.long(OWN + 8)), (0, 6));
+        assert_eq!(call(&mut f, 13, &[OWN, OWN + 32, 0, 7]), INVALID);
+        assert_eq!(call(&mut f, 39, &[h, OWN + 16, 5, OWN + 32, 7, 0]), NOT_FOUND);
+        assert_eq!(call(&mut f, 39, &[h, OWN + 16, 5, OWN + 32, 6, 0]), 0);
+        assert_eq!((call(&mut f, 16, &[h, OWN + 32, OWN + 8]), f.long(OWN + 8)), (INVALID, 6));
+        // The partition is the device of a file on it, and not the disk.
+        let (v, _) = f.volumes[0];
+        let p = f.interface(v, &DEVICE_PATH).unwrap();
+        let p = f.path(p);
+        let file = [&p[..p.len() - 4], &[4, 4, 8, 0, b'x', 0, 0, 0], &END].concat();
+        f.put(OWN + 0x1000, &file);
+        for g in [BLOCK_IO, FILE_SYSTEM] { let (h, rest) = f.locate(&g, OWN + 0x1000).unwrap(); assert_eq!((h, f.names(rest)), (v, "\\x".to_string())) }
+    }
+
+    #[test]
+    fn variables_and_events() {
+        let mut f = firmware(&program(b""), &[]);
+        f.put(OWN, &wide("Some"));
+        f.put(OWN + 32, &[3; 16]);
+        f.put(OWN + 64, b"value");
+        f.put64(OWN + 72, 3);
+        assert_eq!(call(&mut f, 70, &[OWN, OWN + 32, OWN + 80, OWN + 72, OWN + 88]), NOT_FOUND);
+        for attributes in [3, 0x43] { assert_eq!(call(&mut f, 72, &[OWN, OWN + 32, attributes, 5, OWN + 64]), 0) }
+        assert_eq!((call(&mut f, 70, &[OWN, OWN + 32, OWN + 80, OWN + 72, OWN + 88]), f.long(OWN + 72)), (TOO_SMALL, 10));
+        assert_eq!((call(&mut f, 70, &[OWN, OWN + 32, OWN + 80, OWN + 72, OWN + 88]), f.bytes(OWN + 88, 10)), (0, b"valuevalue".to_vec()));
+        f.put64(OWN + 72, 100);
+        f.put(OWN + 128, &[0; 2]);
+        assert_eq!((call(&mut f, 71, &[OWN + 72, OWN + 128, OWN + 32]), f.long(OWN + 72)), (0, 10));
+        assert_eq!(call(&mut f, 71, &[OWN + 72, OWN + 128, OWN + 32]), NOT_FOUND);
+        assert_eq!((call(&mut f, 72, &[OWN, OWN + 32, 3, 0, 0]), call(&mut f, 72, &[OWN, OWN + 32, 3, 0, 0])), (0, NOT_FOUND));
+
+        assert_eq!(call(&mut f, 7, &[0x8000_0000, 4, 0, 0, OWN]), 0);
+        let e = f.long(OWN);
+        assert_eq!((call(&mut f, 12, &[e]), call(&mut f, 12, &[1])), (NOT_READY, NOT_READY));
+        call(&mut f, 8, &[e, 2, 10_000]);
+        // It waits for the later of two, which is the only one that comes.
+        f.put64(OWN + 8, 1);
+        f.put64(OWN + 16, e);
+        assert_eq!((call(&mut f, 9, &[2, OWN + 8, OWN + 24]), f.long(OWN + 24)), (0, 1));
+        assert_eq!((call(&mut f, 12, &[e]), call(&mut f, 11, &[e]), call(&mut f, 12, &[e])), (NOT_READY, 0, INVALID));
+    }
+
+    #[test]
+    fn command_line() {
+        for (line, all) in [("", MORE), ("a console=ttyS0 reboot=k", "a console=ttyS0 reboot=k"), ("a --- b", "a --- b console=ttyS0 reboot=a"), ("a -- b ", "a console=ttyS0 reboot=a -- b")] { assert_eq!(add_words(line, MORE), all) }
+        let mut f = firmware(&program(b""), &[]);
+        let i = f.pool(96).unwrap();
+        f.put(0x40_0202, b"HdrS");
+        f.put(OWN, &wide("root=/dev/vda1"));
+        for (at, v) in [(48, 30), (56, OWN), (64, 0x40_0000)] { f.put64(i + at, v) }
+        for _ in 0..2 { f.tell(i, false) }
+        assert_eq!(String::from_utf16_lossy(&f.text(f.long(i + 56))), format!("root=/dev/vda1 {MORE}"));
+    }
+
+    #[test]
+    fn keys() {
+        let typed = |s: &[u8]| { let mut k = s.iter().copied().collect(); std::iter::from_fn(|| key(&mut k)).collect::<Vec<_>>() };
+        assert_eq!(typed(b"a\r\x7f\x1b[A\x1b[3~\x1bOPb\x1b"), [(0, 97), (0, 13), (0, 8), (1, 0), (8, 0), (11, 0), (0, 98), (23, 0)]);
+        assert_eq!(typed(b"\x1b[15~\x1b[21~\x1b[24~"), [(15, 0), (20, 0), (22, 0)]);
+    }
+
+    #[test]
+    fn sums() { assert_eq!(crc32(b"123456789"), 0xcbf4_3926) }
+
+    /// Whatever a program asks for, this goes on.
+    #[test]
+    fn nonsense() {
+        let mut f = firmware(&program(b""), &[]);
+        let bad = [0, 1, 16, u64::MAX, 1 << 63, f.base, f.system, f.ram.size() - 1];
+        let mut x = 1u64;
+        for n in (0..RETURNED + 3).filter(|n| ![9, 28, START].contains(n)) {
+            for _ in 0..10 {
+                let a: Vec<u64> = (0..7).map(|_| { x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x14057b7e_f767814f); bad[(x >> 40) as usize % bad.len()] }).collect();
+                call(&mut f, n, &a);
+            }
+        }
+    }
+}
