@@ -20,6 +20,10 @@ contents:
     dst: /usr/bin/sphyrna
     expand: true
     file_info: { mode: 0755 }
+  # Named, so that rpm removes the directory too.
+  - dst: /usr/lib/sphyrna
+    type: dir
+    file_info: { mode: 0755 }
   - src: ${FOLDER}/modules/*
     dst: /usr/lib/sphyrna/
     expand: true
