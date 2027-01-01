@@ -136,6 +136,8 @@ mod tests {
                     c.leave(k)
                 });
             }
+            // Both have begun. Otherwise all of this could be over before.
+            while used.iter().any(|u| u.load(Relaxed) == 0) { std::thread::yield_now() }
             for n in 0..3000 {
                 free.store(false, SeqCst);
                 c.ask(taken.swap(0, SeqCst), 7);
