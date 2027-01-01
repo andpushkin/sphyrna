@@ -34,11 +34,15 @@ fn resources(parts: &[Vec<u8>]) -> Vec<u8> {
 /// An edge, active high, not shared.
 fn interrupt(pin: u32) -> Vec<u8> { [&[0x89, 6, 0, 3, 1], &pin.to_le_bytes()[..]].concat() }
 
-fn dsdt(windows: &[Window]) -> Vec<u8> {
+fn dsdt(windows: &[Window], keyboard: bool) -> Vec<u8> {
     let port = vec![0x47, 1, 0xf8, 3, 0xf8, 3, 1, 8];
     let mut d = device(b"COM1", &[name(b"_HID", &eisa("PNP0501")), name(b"_UID", &[1]), resources(&[port, interrupt(4)])]);
     let clock = vec![0x47, 1, 0x70, 0, 0x70, 0, 1, 2];
     d.extend(device(b"RTC0", &[name(b"_HID", &eisa("PNP0B00")), resources(&[clock])]));
+    if keyboard {
+        let ports = [0x60, 0x64].map(|p| vec![0x47, 1, p, 0, p, 0, 1, 1]).concat();
+        d.extend(device(b"KBD0", &[name(b"_HID", &eisa("PNP0303")), resources(&[ports, interrupt(1)])]))
+    }
     for (k, w) in windows.iter().enumerate() {
         let n = [b'V', b'I', b'0' + k as u8 / 10, b'0' + k as u8 % 10];
         let memory = [&[0x86, 9, 0, 1], &w.at.to_le_bytes()[..], &w.size.to_le_bytes()].concat();
@@ -55,16 +59,16 @@ fn table(n: &[u8; 4], revision: u8, body: &[u8]) -> Vec<u8> {
     t
 }
 
-/// Write the tables from `at` on. The first is where the search begins.
-pub fn write(ram: &Ram, at: u64, cpus: u8, windows: &[Window]) {
+/// Write the tables from `at` on. The first is where the search begins. `screen`: there is a text screen with a keyboard.
+pub fn write(ram: &Ram, at: u64, cpus: u8, windows: &[Window], screen: bool) {
     let mut next = at + 64;
     let mut put = |t: Vec<u8>| { let a = next; ram.write_bytes(a, &t); next = (a + t.len() as u64).next_multiple_of(64); a };
-    let dsdt = put(table(b"DSDT", 2, &dsdt(windows)));
+    let dsdt = put(table(b"DSDT", 2, &dsdt(windows, screen)));
     let mut f = vec![0u8; 276 - 36];
     let mut set = |at: usize, b: &[u8]| f[at - 36..at - 36 + b.len()].copy_from_slice(b);
     let register = |port: u16| { let mut r = vec![1, 8, 0, 1]; r.extend((port as u64).to_le_bytes()); r };
     set(40, &(dsdt as u32).to_le_bytes());
-    set(109, &4u16.to_le_bytes()); // no VGA
+    set(109, &if screen { 2u16 } else { 4 }.to_le_bytes()); // a keyboard controller, or no VGA
     set(112, &(1u32 | 1 << 4 | 1 << 5 | 1 << 10 | 1 << 20).to_le_bytes()); // no fixed hardware
     set(116, &register(RESET));
     set(128, &[1]);
@@ -116,7 +120,7 @@ mod tests {
             b
         };
         let long = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
-        write(&ram, 0xe0000, 3, &[Window { at: 0xd000_0000, size: 0x1000, pin: 5 }, Window { at: 0xd000_1000, size: 0x1000, pin: 6 }]);
+        write(&ram, 0xe0000, 3, &[Window { at: 0xd000_0000, size: 0x1000, pin: 5 }, Window { at: 0xd000_1000, size: 0x1000, pin: 6 }], true);
         let r = bytes(0xe0000, 36);
         assert_eq!((&r[..8], sum(&r[..20]), sum(&r)), (&b"RSD PTR "[..], 0, 0));
         let x = table(long(&r, 24), b"XSDT");
@@ -124,7 +128,7 @@ mod tests {
         let f = table(long(&x, 36), b"FACP");
         assert_eq!((f.len(), f[131]), (276, 3));
         let d = table(long(&f, 140), b"DSDT");
-        for n in [&b"COM1"[..], b"RTC0", b"VI00", b"VI01", b"_S5_"] { assert_eq!(d.windows(4).filter(|w| *w == n).count(), 1) }
+        for n in [&b"COM1"[..], b"RTC0", b"KBD0", b"VI00", b"VI01", b"_S5_"] { assert_eq!(d.windows(4).filter(|w| *w == n).count(), 1) }
         let m = table(long(&x, 44), b"APIC");
         // Three processors and an I/O APIC.
         assert_eq!((m.len(), m[44], m[45], m[44 + 16 + 3], m[44 + 24]), (44 + 3 * 8 + 12, 0, 8, 2, 1));

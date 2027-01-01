@@ -9,10 +9,10 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::sync::Arc;
 
-const USAGE: &str = "usage: sphyrna boot IMAGE[,ro|,temporary] [OPTION]...                      a disk or a CD with a boot loader for UEFI on x86-64\n       sphyrna boot --kernel FILE [--initrd FILE] [OPTION]...\noptions: [--append TEXT] [--memory MIB] [--cpus N] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]... [--publish DOCKERSOCKET]\n                 [--share NAME=DIRECTORY]...\nCtrl-A x stops the machine.";
+const USAGE: &str = "usage: sphyrna boot IMAGE[,ro|,temporary] [OPTION]...                      a disk or a CD with a boot loader for UEFI on x86-64\n       sphyrna boot --kernel FILE [--initrd FILE] [OPTION]...\noptions: [--append TEXT] [--memory MIB] [--cpus N] [--cpu v1|v2|v3] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]... [--publish DOCKERSOCKET]\n                 [--share NAME=DIRECTORY]...\nCtrl-A x stops the machine. Ctrl-A s changes between the screen and the serial port of an image.";
 
 pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
-    let mut o = Options { interpret: false, processors: 1, memory: 2048 << 20, append: "console=ttyS0".into(), initrd: None };
+    let mut o = Options { interpret: false, processors: 1, memory: 2048 << 20, append: None, initrd: None };
     let mut kernel = None;
     let mut disks = vec![];
     let mut shares = vec![];
@@ -24,7 +24,7 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
         match a.as_str() {
             "--kernel" => kernel = Some(open(value())),
             "--initrd" => o.initrd = Some(open(value())),
-            "--append" => o.append = value().to_string_lossy().into_owned(),
+            "--append" => o.append = Some(value().to_string_lossy().into_owned()),
             "--memory" => o.memory = value().to_str().and_then(|s| s.parse::<u64>().ok()).filter(|m| *m < 1 << 40).unwrap_or_else(|| fail("--memory needs a number of MiB")) << 20,
             "--cpus" => o.processors = value().to_str().and_then(|s| s.parse().ok()).filter(|n| (1..=64).contains(n)).unwrap_or_else(|| fail("--cpus needs a number up to 64")),
             "--disk" => disks.push(value().to_string_lossy().into_owned()),
@@ -70,7 +70,9 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
     std::process::exit(match end { End::Off => 0, End::Reset => 3 })
 }
 
-struct Options { interpret: bool, processors: usize, memory: u64, append: String, initrd: Option<File> }
+/// What a kernel is told if nobody says anything else.
+const USUAL: &str = "console=ttyS0";
+struct Options { interpret: bool, processors: usize, memory: u64, append: Option<String>, initrd: Option<File> }
 
 /// Whether this is the image of a CD, which nobody writes to.
 fn is_cd(path: &str) -> bool {
@@ -81,11 +83,10 @@ fn is_cd(path: &str) -> bool {
 
 /// Puts the kernel into memory, or the firmware that looks for one on the disks.
 fn load(m: &mut sphyrna_machine::pc::Machine, kernel: Option<&File>, o: Options) -> sphyrna_machine::pc::boot::Start {
-    let line = with_reboot(o.append);
     match kernel {
-        Some(k) => sphyrna_machine::pc::boot::linux(&m.ram, k, o.initrd.as_ref(), &line).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}"))),
+        Some(k) => sphyrna_machine::pc::boot::linux(&m.ram, k, o.initrd.as_ref(), &with_reboot(o.append.unwrap_or(USUAL.into()))).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}"))),
         // No services of the firmware are left for a kernel.
-        None => m.image(&format!("{line} efi=noruntime")).unwrap_or_else(|e| fail(&format!("cannot start: {e}"))),
+        None => m.image(&format!("{} efi=noruntime", with_reboot(o.append.clone().unwrap_or_default()).trim()), o.append.is_some()).unwrap_or_else(|e| fail(&format!("cannot start: {e}"))),
     }
 }
 
@@ -151,7 +152,7 @@ fn arm64(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) 
     if o.processors > 1 { fail("a translated machine has one processor only") }
     let mut m = arm::Machine::new(o.memory).unwrap_or_else(|e| fail(&format!("cannot make the machine: {e}")));
     for d in devices(&m.ram, &m.kick) { m.add(d) }
-    let start = arm::boot::linux(&m.ram, kernel, o.initrd.as_ref(), |i| m.describe(&o.append, i)).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
+    let start = arm::boot::linux(&m.ram, kernel, o.initrd.as_ref(), |i| m.describe(o.append.as_deref().unwrap_or(USUAL), i)).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
     let (ram, kick) = (m.ram.clone(), m.kick.clone());
     let make = || {
         let mut c = Cpu::new(Sys::new(ram.clone(), Box::new(m)));
@@ -177,7 +178,7 @@ fn native(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>)
     let vm = sphyrna_kvm::native::Vm::new(o.processors)?;
     let mut m = arm::Machine::native(o.memory, o.processors, vm.kind, vm.raise()?)?;
     for d in devices(&m.ram, &m.kick) { m.add(d) }
-    let start = arm::boot::linux(&m.ram, kernel, o.initrd.as_ref(), |i| m.describe(&o.append, i)).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
+    let start = arm::boot::linux(&m.ram, kernel, o.initrd.as_ref(), |i| m.describe(o.append.as_deref().unwrap_or(USUAL), i)).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
     vm.run(m, start)
 }
 

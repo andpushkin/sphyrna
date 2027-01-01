@@ -7,6 +7,7 @@
 mod volume;
 
 use crate::serial::Serial;
+use crate::terminal::Front;
 use sphyrna_mem::{End, Ram};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -54,6 +55,7 @@ type Answer = std::result::Result<(), u64>;
 /// Kinds of memory.
 const RESERVED: u32 = 0;
 const LOADER_CODE: u32 = 1;
+const LOADER_DATA: u32 = 2;
 const DATA: u32 = 4;
 const FREE: u32 = 7;
 const TABLES: u32 = 9;
@@ -132,6 +134,9 @@ pub struct Firmware {
     choices: std::vec::IntoIter<(usize, String)>,
     /// What Linux gets told in addition to what its boot loader says.
     more: String,
+    /// A text screen and its lines, for a Linux that is not meant for a serial port.
+    screen: Option<(Arc<Front>, usize)>,
+    on_screen: bool,
     /// The interface of the kernel's image, once that is done.
     told: Vec<u64>,
     mode: u64,
@@ -144,13 +149,13 @@ pub struct Begin { pub rip: u64, pub cr3: u64, pub gdt: u64 }
 
 impl Firmware {
     /// `acpi` is where the tables are that describe the machine, in 64 KiB that are theirs.
-    pub fn new(ram: Arc<Ram>, disks: Vec<Disk>, acpi: u64, more: &str) -> Io<(Firmware, Begin)> {
+    pub fn new(ram: Arc<Ram>, disks: Vec<Disk>, acpi: u64, more: &str, screen: Option<(Arc<Front>, usize)>) -> Io<(Firmware, Begin)> {
         let base = ram.size().checked_sub(SIZE).filter(|b| *b >= 64 << 20).ok_or_else(|| Error::other("a whole image needs more memory"))?;
         let pages = |from: u64, to: u64, kind| Region { at: from, pages: (to - from) >> 12, kind };
         let memory = vec![pages(0, 0x1000, RESERVED), pages(0x1000, 0xa_0000, FREE), pages(acpi, acpi + 0x1_0000, TABLES), pages(0x10_0000, base, FREE), pages(base, base + SIZE, RESERVED)];
         let mut f = Firmware {
             ram, disks, base, next: base + OBJECTS, system: 0, memory, key: 1, handles: vec![], tables: vec![], blocks: HashMap::new(), volumes: vec![], by_address: HashMap::new(),
-            files: HashMap::new(), file_functions: vec![], events: vec![], variables: BTreeMap::new(), running: vec![], entries: HashMap::new(), pools: HashMap::new(), over: None, choices: vec![].into_iter(), more: more.to_string(), told: vec![], mode: 0,
+            files: HashMap::new(), file_functions: vec![], events: vec![], variables: BTreeMap::new(), running: vec![], entries: HashMap::new(), pools: HashMap::new(), over: None, choices: vec![].into_iter(), more: more.to_string(), screen, on_screen: false, told: vec![], mode: 0,
             keys: Default::default(), trace: std::env::var_os("SPHYRNA_TRACE").is_some(),
         };
         f.ram.write_bytes(base + CODE, &STUBS);
@@ -484,6 +489,7 @@ impl Firmware {
             26 => {
                 if a[1] != self.key { return Err(INVALID) }
                 serial.flush();
+                self.text_screen();
                 Ok(())
             }
             27 => { self.key += 1; self.put64(a[0], self.key); Ok(()) }
@@ -651,11 +657,30 @@ impl Firmware {
         if self.more.is_empty() || from == 0 && !own || self.told.contains(&i) || &self.bytes(image + 0x202, 4) != b"HdrS" { return }
         self.told.push(i);
         let old: Vec<u16> = (0..if from == 0 { 0 } else { len / 2 }).map(|k| self.half(from + 2 * k)).take_while(|c| *c != 0).collect();
-        let new = wide(&add_words(&String::from_utf16_lossy(&old), &self.more));
+        let old = String::from_utf16_lossy(&old);
+        // An image that says nothing of a serial port is for a screen. What the kernel says goes to both, so that it is not lost without one.
+        self.on_screen = self.screen.is_some() && !old.split_whitespace().any(|w| w.starts_with("console=ttyS"));
+        let consoles = if self.on_screen && !old.contains("console=") { "console=ttyS0 console=tty0 " } else { "" };
+        let new = wide(&add_words(&old, &format!("{consoles}{}", self.more)));
         let Ok(at) = self.pool(new.len() as u64) else { return };
         self.put(at, &new);
         self.put(i + 48, &(new.len() as u32).to_le_bytes());
         self.put64(i + 56, at)
+    }
+
+    /// Tells a Linux that is about to start of the text screen. UEFI knows graphics only, so there is no other way than to
+    /// write it where a BIOS would have: into the parameters that the kernel has made for itself.
+    fn text_screen(&self) {
+        let Some((front, lines)) = self.screen.as_ref().filter(|_| self.on_screen) else { return };
+        for at in self.memory.iter().filter(|r| r.kind == LOADER_CODE || r.kind == LOADER_DATA).flat_map(|r| (0..r.pages).map(|k| r.at + 4096 * k)) {
+            // It has just noted there where it found the firmware's tables, and before that its command line.
+            let parameters = self.ram.read::<u32>(at + 0x1c0) == u32::from_le_bytes(*b"EL64") && self.ram.read::<u32>(at + 0x228) != 0;
+            // Mode 3 with 80 columns, VGA, and characters of 16 lines.
+            if !parameters || self.ram.read::<u8>(at + 15) != 0 { continue }
+            for (k, v) in [(6, 3), (7, 80), (14, *lines as u8), (15, 1), (16, 16)] { self.ram.write(at + k, v) }
+            for k in 0..0x4000u64 { self.ram.write(0xb_8000 + 2 * k, 0x0720u16) }
+            front.want_screen()
+        }
     }
 
     fn map(&mut self, a: [u64; 4]) -> Answer {
@@ -835,12 +860,7 @@ impl Firmware {
             4 => { if a[1] != 0 { return Err(UNSUPPORTED) } serial.print(b"\x1b[0m\x1b[2J\x1b[H"); set(self, 3, 0); set(self, 4, 0) }
             5 => {
                 set(self, 2, a[1] as i32);
-                // Blue is 1 here and 4 on a terminal.
-                let colour = |c: u64| (c & 1) << 2 | c & 2 | (c & 4) >> 2;
-                let (front, back) = (colour(a[1]), colour(a[1] >> 4));
-                // Plain grey on black is whatever the terminal has.
-                let s = if a[1] == 7 { "\x1b[0m".to_string() } else { format!("\x1b[0;{};{}m", front + if a[1] & 8 != 0 { 90 } else { 30 }, back + 40) };
-                serial.print(s.as_bytes())
+                serial.print(crate::pc::colours(a[1] as u8).as_bytes())
             }
             7 => {
                 if a[1] >= COLUMNS as u64 || a[2] >= ROWS as u64 { return Err(UNSUPPORTED) }
@@ -1004,7 +1024,7 @@ mod tests {
     const MORE: &str = "console=ttyS0 reboot=a";
     fn firmware(loader: &[u8], more: &[(&str, &[u8])]) -> Firmware {
         let ram = Arc::new(Ram::new(128 << 20).unwrap());
-        Firmware::new(ram, vec![disk(loader, more)], 0xe_0000, MORE).unwrap().0
+        Firmware::new(ram, vec![disk(loader, more)], 0xe_0000, MORE, None).unwrap().0
     }
     /// Memory for the tests' own use, and the arguments beginning with the fifth.
     const OWN: u64 = 0x2_0000;

@@ -2,9 +2,12 @@
 mod acpi;
 mod apic;
 pub mod boot;
+mod keyboard;
+mod screen;
+pub(crate) use screen::colours;
 
 use crate::kick::{Alarm, Kick};
-use crate::{serial, uefi, virtio};
+use crate::{serial, terminal, uefi, virtio};
 use sphyrna_mem::{Bus, End, PcBus, Ram};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +31,8 @@ pub struct Machine {
     windows: Vec<virtio::Window>,
     disks: Vec<uefi::Disk>,
     firmware: Option<Box<uefi::Firmware>>,
+    /// Only with the firmware, which tells the guest of them.
+    screen: Option<(screen::Screen, keyboard::Keyboard)>,
     processors: usize,
     /// Whoever brings interrupts to the processors, if that is not done here: it gets the pin of the I/O APIC.
     other: Option<Box<dyn FnMut(u32) + Send>>,
@@ -43,21 +48,26 @@ impl Machine {
         let ram = Arc::new(Ram::new(memory)?);
         let kick = Arc::new(Kick::default());
         Ok(Machine { ram, alarm: Alarm::new(kick.clone(), sphyrna_mem::clock::until), local: apic::Local::new(), board: apic::Board::new(), serial: serial::Serial::new(kick.clone()),
-            kick, clock: 0, over: None, windows: vec![], disks: vec![], firmware: None, processors, other })
+            kick, clock: 0, over: None, windows: vec![], disks: vec![], firmware: None, screen: None, processors, other })
     }
     /// Describe the machine to the guest. After all devices are there.
     pub fn describe(&self) {
         let w: Vec<_> = (0..self.windows.len()).map(|k| acpi::Window { at: WINDOWS as u32 + 0x1000 * k as u32, size: 0x1000, pin: (PINS + k) as u32 }).collect();
-        acpi::write(&self.ram, boot::ACPI, self.processors as u8, &w)
+        acpi::write(&self.ram, boot::ACPI, self.processors as u8, &w, self.screen.is_some())
     }
     pub fn add(&mut self, d: Box<dyn virtio::Device>) {
         assert!(PINS + self.windows.len() < apic::PINS, "too many devices");
         self.disks.extend(d.disk());
         self.windows.push(virtio::Window::new(d))
     }
-    /// Start what the disks have a boot loader for. Linux gets these words in addition to its command line.
-    pub fn image(&mut self, more: &str) -> std::io::Result<boot::Start> {
-        let (f, b) = uefi::Firmware::new(self.ram.clone(), std::mem::take(&mut self.disks), boot::ACPI, more)?;
+    /// Start what the disks have a boot loader for. Linux gets these words in addition to its command line. `serial`: it shall use
+    /// the serial port, even if it does not say so itself.
+    pub fn image(&mut self, more: &str, serial: bool) -> std::io::Result<boot::Start> {
+        let lines = if terminal::lines().is_some_and(|n| n < 25) { 24 } else { 25 };
+        let front = self.serial.front();
+        self.screen = Some((screen::Screen::new(self.ram.clone(), front.clone(), lines)?, keyboard::Keyboard::new()));
+        self.describe();
+        let (f, b) = uefi::Firmware::new(self.ram.clone(), std::mem::take(&mut self.disks), boot::ACPI, more, (!serial).then_some((front, lines)))?;
         self.firmware = Some(Box::new(f));
         Ok(boot::Start { rip: b.rip, rsi: 0, cr3: b.cr3, gdt: b.gdt, gdt_limit: 0x1f })
     }
@@ -98,6 +108,10 @@ impl Bus for Machine {
         self.local.tick();
         if self.local.due != due { self.alarm.set(self.local.due) }
         if self.serial.poll() { self.raise(4) }
+        if let Some((_, k)) = &mut self.screen {
+            let typed: Vec<u8> = std::mem::take(&mut *self.serial.front().typed.lock().unwrap()).into();
+            if !typed.is_empty() && k.typed(&typed) { self.raise(1) }
+        }
         for k in 0..self.windows.len() { if self.windows[k].work(&self.ram) { self.raise(PINS + k) } }
         self.local.waits()
     }
@@ -109,6 +123,13 @@ impl Bus for Machine {
 
 impl PcBus for Machine {
     fn port_in(&mut self, port: u16, _size: usize) -> u32 {
+        if let Some((s, k)) = &mut self.screen {
+            match port {
+                keyboard::DATA | keyboard::COMMAND => { let (b, more) = k.read(port); if more { self.raise(1) } return b as u32 }
+                screen::FIRST..=screen::LAST => return s.read(port) as u32,
+                _ => {}
+            }
+        }
         match port {
             COM1..=0x3ff => self.serial.read(port - COM1) as u32,
             0x71 => calendar(self.clock, crate::seconds()) as u32,
@@ -116,7 +137,14 @@ impl PcBus for Machine {
             _ => u32::MAX,
         }
     }
-    fn port_out(&mut self, port: u16, _size: usize, v: u32) {
+    fn port_out(&mut self, port: u16, size: usize, v: u32) {
+        if let Some((s, k)) = &mut self.screen {
+            match port {
+                keyboard::DATA | keyboard::COMMAND => { if k.write(port, v as u8) { self.raise(1) } return }
+                screen::FIRST..=screen::LAST => return s.write(port, size, v),
+                _ => {}
+            }
+        }
         match port {
             COM1..=0x3ff => if self.serial.write(port - COM1, v as u8) { self.raise(4) },
             0x70 => self.clock = v as u8 & 0x7f,

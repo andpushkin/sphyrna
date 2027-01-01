@@ -6,6 +6,9 @@ use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
 pub struct Serial {
+    front: Arc<terminal::Front>,
+    /// What nobody sees now, because the screen is in front.
+    hidden: Vec<u8>,
     typed: Arc<Mutex<VecDeque<u8>>>,
     out: Vec<u8>,
     enable: u8,
@@ -23,17 +26,19 @@ impl Serial {
     /// Takes input from standard input on a thread of its own.
     pub fn new(kick: Arc<Kick>) -> Serial {
         let s = Serial::quiet();
-        let to = s.typed.clone();
+        let (to, front) = (s.typed.clone(), s.front.clone());
         std::thread::Builder::new().name("terminal".into()).spawn(move || {
             let mut b = [0; 256];
             let mut keys = terminal::raw().then(terminal::Keys::default);
             while let Ok(n) = std::io::stdin().read(&mut b) {
                 if n == 0 { break }
+                let give = |b: &[u8]| if front.on_screen() { front.typed.lock().unwrap().extend(b) } else { to.lock().unwrap().extend(b) };
                 match &mut keys {
-                    None => to.lock().unwrap().extend(&b[..n]),
+                    None => give(&b[..n]),
                     Some(k) => {
                         let Some(b) = k.typed(&b[..n]) else { terminal::restore(); std::process::exit(0) };
-                        to.lock().unwrap().extend(b)
+                        give(&b);
+                        if std::mem::take(&mut k.switch) { front.switch() }
                     }
                 }
                 kick.now();
@@ -43,8 +48,9 @@ impl Serial {
     }
     /// Nobody types.
     pub(crate) fn quiet() -> Serial {
-        Serial { typed: Default::default(), out: vec![], enable: 0, line: 0, modem: 0, scratch: 0, divisor: [1, 0], fifo: false, empty: false, told: false }
+        Serial { front: Default::default(), hidden: vec![], typed: Default::default(), out: vec![], enable: 0, line: 0, modem: 0, scratch: 0, divisor: [1, 0], fifo: false, empty: false, told: false }
     }
+    pub fn front(&self) -> Arc<terminal::Front> { self.front.clone() }
     pub fn has_output(&self) -> bool { !self.out.is_empty() }
     fn has_input(&self) -> bool { !self.typed.lock().unwrap().is_empty() }
 
@@ -56,6 +62,17 @@ impl Serial {
         new
     }
     pub(crate) fn flush(&mut self) {
+        if self.front.on_screen() {
+            self.hidden.append(&mut self.out);
+            let many = self.hidden.len().saturating_sub(1 << 16);
+            self.hidden.drain(..many);
+            return
+        }
+        if !self.hidden.is_empty() {
+            // Back from the screen: everything since then.
+            let new = std::mem::take(&mut self.out);
+            self.out = [b"\x1b[0m\x1b[2J\x1b[H", &std::mem::take(&mut self.hidden)[..], &new].concat();
+        }
         if self.out.is_empty() { return }
         let mut o = std::io::stdout().lock();
         let _ = o.write_all(&self.out).and_then(|_| o.flush());
