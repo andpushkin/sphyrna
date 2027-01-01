@@ -287,13 +287,12 @@ rpm repository of the newest release's packages (`packaging/apt-repo.sh`, `packa
 1. *Settings, Pages, Source*: "GitHub Actions".
 2. *Settings, Environments, github-pages, Deployment branches*: only `main`. So no other branch can get the key. GitHub may have set this already, but not
    if the environment was made by a workflow.
-3. The key, as a secret of that environment. It must stay the same:
+3. The key, as a secret of that environment. It is the one that also signs the repositories of squeezefs,
+   `7202E4845569822FECCC4B54CE175EC4ECD22FF4`, and it must stay the same:
 
 ```sh
-export GNUPGHOME=$(mktemp -d)
-gpg --batch --passphrase '' --quick-gen-key 'sphyrna packages' rsa4096 sign never
-gpg --batch --armor --export-secret-keys >sphyrna-signing-key.asc    # keep a copy in a safe place
-gh secret set REPO_SIGNING_KEY --env github-pages -R andpushkin/sphyrna <sphyrna-signing-key.asc
+gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF4 |
+    gh secret set REPO_SIGNING_KEY --env github-pages -R andpushkin/sphyrna
 ```
 
 ## Unit tests
