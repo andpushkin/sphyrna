@@ -145,13 +145,13 @@ impl Fat {
         }).collect()
     }
     pub fn file(&self) -> &File { &self.file }
-    /// The whole name of each boot loader for x86-64 that an operating system has installed.
-    pub fn installed(&self) -> Vec<String> {
+    /// The whole name of each boot loader for this kind of processor that an operating system has installed.
+    pub fn installed(&self, kind: &str) -> Vec<String> {
         let list = |p: &str| self.find(&[], p).and_then(|e| self.list(e.last()?).ok()).unwrap_or_default();
         let mut seen = HashSet::new();
         list("\\EFI").into_iter().filter(|d| d.directory && !d.name.starts_with('.') && !d.name.eq_ignore_ascii_case("boot")).flat_map(|d| {
             let there = list(&format!("\\EFI\\{}", d.name));
-            ["shimx64.efi", "grubx64.efi", "systemd-bootx64.efi"].into_iter().find(|n| there.iter().any(|e| e.name.eq_ignore_ascii_case(n))).map(|n| format!("\\EFI\\{}\\{n}", d.name))
+            ["shim", "grub", "systemd-boot"].into_iter().map(|n| format!("{n}{kind}.efi")).find(|n| there.iter().any(|e| e.name.eq_ignore_ascii_case(n))).map(|n| format!("\\EFI\\{}\\{n}", d.name))
         }).filter(|n| seen.insert(n.clone())).collect()
     }
 }

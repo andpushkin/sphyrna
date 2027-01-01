@@ -4,7 +4,7 @@ mod gic;
 mod tree;
 
 use crate::kick::{Alarm, Kick};
-use crate::{serial, virtio};
+use crate::{serial, uefi, virtio};
 use sphyrna_mem::{clock, ArmBus, Bus, End, Ram};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +18,8 @@ pub const BOARD: u64 = 0xe000_0000;
 pub const LOCAL: u64 = 0xe010_0000;
 const SERIAL: u64 = 0xe100_0000;
 const CLOCK: u64 = 0xe101_0000;
+/// A write to this asks the firmware.
+const DOOR: u64 = 0xe102_0000;
 const SERIAL_PIN: usize = 1;
 const PINS: usize = 2;
 const MOST: usize = gic::LINES - gic::DEVICES - PINS;
@@ -54,6 +56,8 @@ pub struct Machine {
     serial: serial::Serial,
     over: Option<End>,
     windows: Vec<virtio::Window>,
+    disks: Vec<uefi::Disk>,
+    firmware: Option<Box<uefi::Firmware>>,
 }
 
 impl Machine {
@@ -66,11 +70,20 @@ impl Machine {
         if memory > crate::MOST_MEMORY { return Err(std::io::Error::other("no more than 63 GiB of memory")) }
         let kick = Arc::new(Kick::default());
         Ok(Machine { ram: Arc::new(Ram::new(memory)?), alarm: Alarm::new(kick.clone(), clock::until_host), processors, controller, kind, timers: Default::default(), due: u64::MAX,
-            serial: serial::Serial::new(kick.clone()), kick, over: None, windows: vec![] })
+            serial: serial::Serial::new(kick.clone()), kick, over: None, windows: vec![], disks: vec![], firmware: None })
     }
     pub fn add(&mut self, d: Box<dyn virtio::Device>) {
         assert!(self.windows.len() < MOST, "too many devices");
+        self.disks.extend(d.disk());
         self.windows.push(virtio::Window::new(d))
+    }
+    /// Start what the disks have a boot loader for. Linux gets these words in addition to its command line.
+    pub fn image(&mut self, more: &str) -> std::io::Result<boot::Start> {
+        self.ram.write_bytes(boot::TREE, &self.describe("", None));
+        let platform = uefi::Platform::Arm { tree: boot::TREE, door: DOOR, first: FIRST };
+        let (f, b) = uefi::Firmware::new(self.ram.clone(), std::mem::take(&mut self.disks), platform, more, None)?;
+        self.firmware = Some(Box::new(f));
+        Ok(boot::Start { pc: b.rip, x0: 0 })
     }
 
     /// The device tree. After all devices are there.
@@ -195,6 +208,7 @@ impl Bus for Machine {
         match at {
             SERIAL..0xe100_0008 => { if self.serial.write((at - SERIAL) as u16, v as u8) { self.raise(SERIAL_PIN) } return }
             CLOCK..0xe101_1000 => return,
+            DOOR => { if let Some(f) = &mut self.firmware { if let Some(how) = f.ask(&mut self.serial) { self.over = Some(how) } } return }
             _ => {}
         }
         if let Controller::Own(g) = &mut self.controller {
@@ -298,7 +312,7 @@ mod tests {
     fn machine() -> Machine {
         let kick = Arc::new(Kick::default());
         Machine { ram: Arc::new(Ram::new(4 << 20).unwrap()), alarm: Alarm::new(kick.clone(), clock::until_host), processors: 1, controller: Controller::Own(gic::Gic::new()), kind: Interrupts::V3,
-            timers: Default::default(), due: u64::MAX, serial: serial::Serial::quiet(), kick, over: None, windows: vec![] }
+            timers: Default::default(), due: u64::MAX, serial: serial::Serial::quiet(), kick, over: None, windows: vec![], disks: vec![], firmware: None }
     }
 
     #[test]

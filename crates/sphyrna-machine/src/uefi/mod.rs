@@ -1,7 +1,7 @@
 //! As much of UEFI as boot loaders need: they start from a disk image as on a real computer, and Linux after them.
 //!
 //! All services are here, outside of the guest. In the guest there are only tables with the addresses of a few instructions each,
-//! which write their arguments down and tell this by a write to a port. So it is the same for every engine.
+//! which write their arguments down and tell this by a write to a port, or to an address on arm64. So it is the same for every engine.
 //!
 //! There is no display, no secure boot, and nothing is left when the kernel runs: it is told that there are no runtime services.
 mod volume;
@@ -38,6 +38,7 @@ const RANDOM: Guid = guid(0x3152bca5, 0xeade, 0x433d, [0x86, 0x2e, 0xc0, 0x1c, 0
 const FILE_INFO: Guid = guid(0x09576e92, 0x6d3f, 0x11d2, [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 const VOLUME_INFO: Guid = guid(0x09576e93, 0x6d3f, 0x11d2, [0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 const ACPI: Guid = guid(0x8868e871, 0xe4f1, 0x11d3, [0xbc, 0x22, 0, 0x80, 0xc7, 0x3c, 0x88, 0x81]);
+const TREE: Guid = guid(0xb1b6_21d5, 0xf19c, 0x41a5, [0x83, 0x0b, 0xd9, 0x15, 0x2c, 0x69, 0xaa, 0xe0]);
 const PROPERTIES: Guid = guid(0xeb66918a, 0x7eef, 0x402a, [0x84, 0x2e, 0x93, 0x1d, 0x21, 0xc3, 0x8a, 0xe9]);
 
 const ERROR: u64 = 1 << 63;
@@ -72,20 +73,63 @@ const STACK_END: u64 = 0x8_0000;
 /// Page tables, one page for each GiB.
 const TABLES_AT: u64 = 0x8_0000;
 
-/// The instructions. `common` writes the arguments down, asks, and goes where the answer says. `call` calls a program, `after` is
-/// where a program comes back to, and `back` returns. stubs.s is their source.
-const STUBS: [u8; 102] = [
+/// A kind of guest, and what the firmware has in it for that.
+pub struct Guest {
+    /// Its name in the files of boot loaders, and its number in the head of programs.
+    name: &'static str,
+    number: u64,
+    /// The instructions. They begin with `common`, which writes the arguments down, asks, and goes where the answer says.
+    code: &'static [u8],
+    /// `call` calls a program, `after` is where a program comes back to, and `back` returns.
+    call: u64,
+    after: u64,
+    back: u64,
+    /// What `call` has put on the stack of its caller.
+    saved: u64,
+}
+/// The source is stubs_x86-64.s.
+pub static X86: Guest = Guest { name: "x64", number: 0x8664, code: &[
     0x41, 0xba, 0, 0, 0, 0, 0x49, 0x89, 0x02, 0x49, 0x89, 0x4a, 0x08, 0x49, 0x89, 0x52, 0x10, 0x4d, 0x89, 0x42, 0x18, 0x4d, 0x89, 0x4a, 0x20, 0x49, 0x89, 0x62, 0x28,
     0xba, PORT as u8, (PORT >> 8) as u8, 0, 0, 0xef, 0x49, 0x8b, 0x42, 0x30, 0x49, 0x8b, 0x4a, 0x08, 0x49, 0x8b, 0x52, 0x10, 0x49, 0x8b, 0x62, 0x28, 0x41, 0xff, 0x62, 0x38,
     0x53, 0x55, 0x57, 0x56, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x28, 0x41, 0xff, 0x52, 0x40,
     0x48, 0x83, 0xc4, 0x28, 0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5e, 0x5f, 0x5d, 0x5b, 0x48, 0x89, 0xc1, 0xb8, RETURNED as u8, 0, 0, 0, 0xeb, 0x9b,
     0xc3,
-];
-const CALL: u64 = CODE + 0x37;
-const AFTER: u64 = CODE + 0x4b;
-const BACK: u64 = CODE + 0x65;
-/// What `call` has put on the stack of its caller.
-const SAVED: u64 = 8 * 8 + 0x28;
+], call: 0x37, after: 0x4b, back: 0x65, saved: 8 * 8 + 0x28 };
+/// The source is stubs_arm64.s.
+pub static ARM: Guest = Guest { name: "aa64", number: 0xaa64, code: &bytes([
+    0x58000891, 0xf9000230, 0xa9008620, 0xa9018e22, 0x910003ef, 0xf900162f, 0xa9049624, 0xa9059e26, 0x580007cf, 0xb90001f0, 0xf9401a20, 0xf940162f,
+    0x910001ff, 0xf9401e2f, 0xd61f01e0, 0xa9b67bfd, 0xa90153f3, 0xa9025bf5, 0xa90363f7, 0xa9046bf9, 0xa90573fb, 0x6d0627e8, 0x6d072fea, 0x6d0837ec,
+    0x6d093fee, 0xa9470e22, 0xd50b7b22, 0x91008042, 0xeb03005f, 0x54ffffa3, 0xd5033b9f, 0xd508751f, 0xd5033b9f, 0xd5033fdf, 0xa9408620, 0xf9402230,
+    0xd63f0200, 0xa94153f3, 0xa9425bf5, 0xa94363f7, 0xa9446bf9, 0xa94573fb, 0x6d4627e8, 0x6d472fea, 0x6d4837ec, 0x6d493fee, 0xa8ca7bfd, 0x528012f0,
+    0x17ffffd0, 0xd65f03c0, 0xd2801fe0, 0xd518a200, 0x58000280, 0xd5182000, 0x580002c0, 0xd5182040, 0xd2a00600, 0xd5181040, 0xd508871f, 0xd5033b9f,
+    0xd5033fdf, 0x58000220, 0xd5181000, 0xd5033fdf, 0x58000140, 0x9100001f, 0x528012d0, 0x17ffffbd, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x0080351c, 0x00000001, 0x30d01985, 0x00000000,
+]), call: 0x3c, after: 0x94, back: 0xc4, saved: 160 };
+/// Where the machine begins on arm64, and what these instructions have to be told.
+const ARM_START: u64 = 0xc8;
+const ARM_NUMBERS: u64 = 0x110;
+const fn bytes(w: [u32; 80]) -> [u8; 320] {
+    let (mut b, mut k) = ([0; 320], 0);
+    while k < 320 { b[k] = w[k / 4].to_le_bytes()[k % 4]; k += 1 }
+    b
+}
+
+/// What the machine is, and where it is described: by ACPI tables, in 64 KiB that are theirs, or by a device tree and an address that asks the firmware.
+#[derive(Clone, Copy)]
+pub enum Platform { Pc { acpi: u64 }, Arm { tree: u64, door: u64, first: u64 } }
+impl Platform { fn guest(&self) -> &'static Guest { match self { Platform::Pc { .. } => &X86, Platform::Arm { .. } => &ARM } } }
+
+/// What kind of guest a disk image is for, if there is a boot loader on it.
+pub fn guest(file: &File) -> Io<Option<&'static Guest>> {
+    let file = Arc::new(file.try_clone()?);
+    let sectors = file.metadata()?.len() / SECTOR;
+    Ok([&X86, &ARM].into_iter().find(|g| volume::parts(&file, sectors).iter().any(|p| Fat::open(file.clone(), p).is_ok_and(|f| !loaders(&f, g).is_empty()))))
+}
+/// Boot loaders, that of an installed system first: the usual one only looks for it then, and starts the computer again.
+fn loaders(f: &Fat, g: &Guest) -> Vec<String> {
+    let usual = format!("\\EFI\\BOOT\\BOOT{}.EFI", g.name.to_uppercase());
+    f.installed(g.name).into_iter().chain(f.find(&[], &usual).map(|_| usual)).collect()
+}
 
 // Services by number: those of the boot table, of the runtime table, then the functions of the protocols.
 const RUNTIME: u32 = 64;
@@ -107,6 +151,8 @@ struct Running { handle: u64, stack: u64, exit: [u64; 2] }
 struct Blocks { disk: usize, start: u64, sectors: u64 }
 
 pub struct Firmware {
+    platform: Platform,
+    guest: &'static Guest,
     ram: Arc<Ram>,
     disks: Vec<Disk>,
     base: u64,
@@ -127,8 +173,8 @@ pub struct Firmware {
     events: Vec<Event>,
     variables: BTreeMap<(Vec<u16>, Guid), (u32, Vec<u8>)>,
     running: Vec<Running>,
-    /// Where programs begin, by handle.
-    entries: HashMap<u64, u64>,
+    /// Where programs begin, by handle, and all of their memory.
+    entries: HashMap<u64, (u64, u64, u64)>,
     /// Allocations and their pages.
     pools: HashMap<u64, u64>,
     over: Option<End>,
@@ -146,39 +192,56 @@ pub struct Firmware {
     trace: bool,
 }
 
-/// The memory address of `cr3`, of the descriptors, and of the first instruction.
+/// The address of the first instruction, and for x86-64 those of the page tables and of the descriptors.
 pub struct Begin { pub rip: u64, pub cr3: u64, pub gdt: u64 }
 
 impl Firmware {
-    /// `acpi` is where the tables are that describe the machine, in 64 KiB that are theirs.
-    pub fn new(ram: Arc<Ram>, disks: Vec<Disk>, acpi: u64, more: &str, screen: Option<(Arc<Front>, usize)>) -> Io<(Firmware, Begin)> {
+    pub fn new(ram: Arc<Ram>, disks: Vec<Disk>, platform: Platform, more: &str, screen: Option<(Arc<Front>, usize)>) -> Io<(Firmware, Begin)> {
         let base = ram.low().checked_sub(SIZE).filter(|b| *b >= 64 << 20).ok_or_else(|| Error::other("a whole image needs more memory"))?;
         let pages = |from: u64, to: u64, kind| Region { at: from, pages: (to - from) >> 12, kind };
-        let mut memory = vec![pages(0, 0x1000, RESERVED), pages(0x1000, 0xa_0000, FREE), pages(acpi, acpi + 0x1_0000, TABLES), pages(0x10_0000, base, FREE), pages(base, base + SIZE, RESERVED)];
+        let mut memory = match platform {
+            Platform::Pc { acpi } => vec![pages(0, 0x1000, RESERVED), pages(0x1000, 0xa_0000, FREE), pages(acpi, acpi + 0x1_0000, TABLES), pages(0x10_0000, base, FREE)],
+            Platform::Arm { first, .. } => vec![pages(0, first, RESERVED), pages(first, base, FREE)],
+        };
+        memory.push(pages(base, base + SIZE, RESERVED));
         memory.extend(ram.pieces().into_iter().skip(1).map(|(at, len)| pages(at, at + len, FREE)));
+        let guest = platform.guest();
         let mut f = Firmware {
+            platform, guest,
             ram, disks, base, next: base + OBJECTS, system: 0, memory, key: 1, handles: vec![], tables: vec![], blocks: HashMap::new(), volumes: vec![], by_address: HashMap::new(),
             files: HashMap::new(), file_functions: vec![], events: vec![], variables: BTreeMap::new(), running: vec![], entries: HashMap::new(), pools: HashMap::new(), over: None, choices: vec![].into_iter(), more: more.to_string(), screen, on_screen: false, told: vec![], mode: 0,
             keys: Default::default(), trace: std::env::var_os("SPHYRNA_TRACE").is_some(),
         };
-        f.ram.write_bytes(base + CODE, &STUBS);
-        f.ram.write_bytes(base + CODE + 2, &((base + ARGUMENTS) as u32).to_le_bytes());
-        for (k, d) in [0u64, 0, 0x00af_9b00_0000_ffff, 0x00cf_9300_0000_ffff].into_iter().enumerate() { f.ram.write(base + GDT + 8 * k as u64, d) }
-        let tables = base + TABLES_AT;
-        f.ram.write(tables, tables + 0x1003);
-        for g in 0..f.ram.size().div_ceil(1 << 30).max(4) {
-            f.ram.write(tables + 0x1000 + 8 * g, tables + 0x2003 + 0x1000 * g);
-            for k in 0..512 { f.ram.write(tables + 0x2000 + 0x1000 * g + 8 * k, g << 30 | k << 21 | 0x83) }
-        }
-        f.describe(acpi);
+        f.ram.write_bytes(base + CODE, guest.code);
+        f.describe();
         let mut choices = vec![];
         for d in 0..f.disks.len() { choices.extend(f.attach(d)) }
-        if choices.is_empty() { return Err(Error::other("no disk has a boot loader for x86-64 in an EFI system partition")) }
+        if choices.is_empty() { return Err(Error::other("no disk has a boot loader for this kind of machine in an EFI system partition")) }
         f.choices = choices.into_iter();
+        let begin = match platform { Platform::Pc { .. } => f.begin_x86(), Platform::Arm { door, .. } => f.begin_arm(door) };
+        Ok((f, begin))
+    }
+    fn begin_x86(&mut self) -> Begin {
+        let (base, tables) = (self.base, self.base + TABLES_AT);
+        self.ram.write_bytes(base + CODE + 2, &((base + ARGUMENTS) as u32).to_le_bytes());
+        for (k, d) in [0u64, 0, 0x00af_9b00_0000_ffff, 0x00cf_9300_0000_ffff].into_iter().enumerate() { self.ram.write(base + GDT + 8 * k as u64, d) }
+        self.ram.write(tables, tables + 0x1003);
+        for g in 0..self.ram.size().div_ceil(1 << 30).max(4) {
+            self.ram.write(tables + 0x1000 + 8 * g, tables + 0x2003 + 0x1000 * g);
+            for k in 0..512 { self.ram.write(tables + 0x2000 + 0x1000 * g + 8 * k, g << 30 | k << 21 | 0x83) }
+        }
         // The first step: a stack, and the question what to start.
-        let first = f.object(&[&[0xbc][..], &((base + STACK_END - 8) as u32).to_le_bytes(), &[0xb8], &START.to_le_bytes(), &[0xe9, 0, 0, 0, 0]].concat());
-        f.ram.write_bytes(first + 11, &((base + CODE) as u32).wrapping_sub(first as u32 + 15).to_le_bytes());
-        Ok((f, Begin { rip: first, cr3: base + TABLES_AT, gdt: base + GDT }))
+        let first = self.object(&[&[0xbc][..], &((base + STACK_END - 8) as u32).to_le_bytes(), &[0xb8], &START.to_le_bytes(), &[0xe9, 0, 0, 0, 0]].concat());
+        self.ram.write_bytes(first + 11, &((base + CODE) as u32).wrapping_sub(first as u32 + 15).to_le_bytes());
+        Begin { rip: first, cr3: base + TABLES_AT, gdt: base + GDT }
+    }
+
+    fn begin_arm(&mut self, door: u64) -> Begin {
+        let (code, tables) = (self.base + CODE, self.base + TABLES_AT);
+        for (k, v) in [self.base + ARGUMENTS, door, tables, self.base + STACK_END].into_iter().enumerate() { self.ram.write(code + ARM_NUMBERS + 8 * k as u64, v) }
+        // Pieces of 1 GiB. The fourth has the devices, which are neither kept in a cache nor run.
+        for g in 0..64u64 { self.ram.write(tables + 8 * g, g << 30 | 0x401 | if g == 3 { 1 << 2 | 3 << 53 } else { 3 << 8 }) }
+        Begin { rip: code + ARM_START, cr3: 0, gdt: 0 }
     }
 
     // Memory of the guest, at any address.
@@ -192,7 +255,17 @@ impl Firmware {
     fn put64(&self, at: u64, v: u64) { self.put(at, &v.to_le_bytes()) }
     /// Text in UTF-16, up to its end or that of memory.
     fn text(&self, at: u64) -> Vec<u16> { (0..1 << 16).map(|k| self.half(at.wrapping_add(2 * k))).take_while(|c| *c != 0 && *c != 0xffff).collect() }
-    fn argument(&self, n: u64) -> u64 { let a = self.base + ARGUMENTS; if n < 4 { self.ram.read(a + 8 + 8 * n) } else { self.long(self.ram.read::<u64>(a + 40).wrapping_add(8 + 8 * n)) } }
+    /// On x86-64 the first four are in registers, and there is a place for them on the stack too. On arm64 it is eight, and none.
+    fn argument(&self, n: u64) -> u64 {
+        let a = self.base + ARGUMENTS;
+        let stack = || self.ram.read::<u64>(a + 40);
+        match (self.platform, n) {
+            (_, 0..4) => self.ram.read(a + 8 + 8 * n),
+            (Platform::Pc { .. }, _) => self.long(stack().wrapping_add(8 + 8 * n)),
+            (_, 4..8) => self.ram.read(a + 72 + 8 * (n - 4)),
+            _ => self.long(stack().wrapping_add(8 * (n - 8))),
+        }
+    }
 
     /// Puts something into the firmware's memory for good, and says where.
     fn object(&mut self, b: &[u8]) -> u64 {
@@ -206,9 +279,17 @@ impl Firmware {
     fn functions(&mut self, first: u32, n: u32) -> Vec<u8> {
         let common = (self.base + CODE) as u32;
         (first..first + n).flat_map(|k| {
-            // mov eax, k; jmp common
-            let at = self.object(&[&[0xb8][..], &k.to_le_bytes(), &[0xe9, 0, 0, 0, 0]].concat());
-            self.ram.write_bytes(at + 6, &common.wrapping_sub(at as u32 + 10).to_le_bytes());
+            let at = if let Platform::Arm { .. } = self.platform {
+                // mov w16, k; b common
+                let at = self.object(&(0x5280_0010 | k << 5).to_le_bytes().repeat(2));
+                self.ram.write(at + 4, 0x1400_0000 | common.wrapping_sub(at as u32 + 4) >> 2 & 0x3ff_ffff);
+                at
+            } else {
+                // mov eax, k; jmp common
+                let at = self.object(&[&[0xb8][..], &k.to_le_bytes(), &[0xe9, 0, 0, 0, 0]].concat());
+                self.ram.write_bytes(at + 6, &common.wrapping_sub(at as u32 + 10).to_le_bytes());
+                at
+            };
             at.to_le_bytes()
         }).collect()
     }
@@ -220,7 +301,7 @@ impl Firmware {
     fn interface(&mut self, handle: u64, g: &Guid) -> Option<u64> { self.of(handle).ok()?.iter().find(|p| p.0 == *g).map(|p| p.1) }
 
     /// The tables that every program gets.
-    fn describe(&mut self, acpi: u64) {
+    fn describe(&mut self) {
         let head = |sign: &[u8; 8], len: u32| [&sign[..], &0x2_0046u32.to_le_bytes(), &len.to_le_bytes(), &[0; 8]].concat();
         let sum = |mut t: Vec<u8>| { let c = crc32(&t); t[16..20].copy_from_slice(&c.to_le_bytes()); t };
         let f = self.functions(0, 44);
@@ -244,7 +325,7 @@ impl Firmware {
         let properties = self.object(&[1, 0, 8, 0, 0, 0, 0, 0]);
         let fields = [name, 1, console, keys, console, out, console, out, runtime, boot, 0, self.base + CONFIGURATION];
         self.system = self.object(&sum([head(b"IBI SYST", 120), fields.into_iter().flat_map(u64::to_le_bytes).collect()].concat()));
-        self.tables = vec![(ACPI, acpi), (PROPERTIES, properties)];
+        self.tables = vec![match self.platform { Platform::Pc { acpi } => (ACPI, acpi), Platform::Arm { tree, .. } => (TREE, tree) }, (PROPERTIES, properties)];
         self.configure();
     }
     fn configure(&self) {
@@ -274,9 +355,7 @@ impl Firmware {
             let h = add(self, p.start, p.sectors, [vendor(n as u16), drive, END.to_vec()].concat(), vec![(FILE_SYSTEM, system)], true);
             let v = self.volumes.len();
             self.by_address.insert(system, v);
-            // That of an installed system first: the other one only looks for it, and starts the computer again.
-            let usual = "\\EFI\\BOOT\\BOOTX64.EFI".to_string();
-            choices.extend(fat.installed().into_iter().chain(fat.find(&[], &usual).map(|_| usual)).map(|c| (v, c)));
+            choices.extend(loaders(&fat, self.guest).into_iter().map(|c| (v, c)));
             self.volumes.push((h, fat));
         }
         choices
@@ -314,7 +393,7 @@ impl Firmware {
         let image = || -> Option<_> {
             let pe = get(0x3c, 4)? as usize;
             let (sections, optional) = (get(pe + 6, 2)? as usize, get(pe + 20, 2)? as usize);
-            let good = b.get(..2)? == b"MZ" && b.get(pe..pe + 4)? == b"PE\0\0" && get(pe + 4, 2)? == 0x8664 && get(pe + 24, 2)? == 0x20b;
+            let good = b.get(..2)? == b"MZ" && b.get(pe..pe + 4)? == b"PE\0\0" && get(pe + 4, 2)? == self.guest.number && get(pe + 24, 2)? == 0x20b;
             let field = |at, n| get(pe + 24 + at, n);
             let relocations = if field(108, 4)? > 5 { (field(152, 4)?, field(156, 4)?) } else { (0, 0) };
             let table = (0..sections).map(|k| { let s = pe + 24 + optional + 40 * k; Some([get(s + 8, 4)?, get(s + 12, 4)?, get(s + 16, 4)?, get(s + 20, 4)?]) }).collect::<Option<Vec<_>>>()?;
@@ -346,7 +425,7 @@ impl Firmware {
         for (k, v) in info.into_iter().enumerate() { self.put64(interface + 8 * k as u64, v) }
         let h = self.handle(vec![(LOADED_IMAGE, interface)]);
         if path != 0 { self.of(h)?.push((LOADED_IMAGE_PATH, path)) }
-        self.entries.insert(h, at + entry);
+        self.entries.insert(h, (at + entry, at, at + size));
         Ok(h)
     }
     fn pool(&mut self, n: u64) -> std::result::Result<u64, u64> {
@@ -360,7 +439,7 @@ impl Firmware {
     pub fn ask(&mut self, serial: &mut Serial) -> Option<End> {
         let a = self.base + ARGUMENTS;
         let n = self.ram.read::<u64>(a) as u32;
-        self.ram.write(a + 56, self.base + BACK);
+        self.ram.write(a + 56, self.base + CODE + self.guest.back);
         let r = self.serve(n, serial);
         if self.trace { eprintln!("uefi {n} {:x?} = {r:x?}\r", [0, 1, 2, 3].map(|k| self.argument(k))) }
         // What a program comes back with is in place already.
@@ -485,8 +564,8 @@ impl Firmware {
                 let (stack, exit) = (r.stack, r.exit);
                 for (to, v) in exit.into_iter().zip([a[2], a[3]]) { self.put64(to, v) }
                 let s = self.base + ARGUMENTS;
-                self.ram.write(s + 40, stack - SAVED);
-                self.ram.write(s + 56, self.base + AFTER);
+                self.ram.write(s + 40, stack - self.guest.saved);
+                self.ram.write(s + 56, self.base + CODE + self.guest.after);
                 if a[1] == 0 { Ok(()) } else { Err(a[1]) }
             }
             25 => { self.entries.remove(&a[0]).ok_or(INVALID)?; self.of(a[0])?.clear(); Ok(()) }
@@ -648,17 +727,24 @@ impl Firmware {
     }
     /// Makes the instructions call a program.
     fn run(&mut self, h: u64, exit: [u64; 2]) -> Answer {
-        let entry = *self.entries.get(&h).ok_or(INVALID)?;
+        let (entry, from, to) = *self.entries.get(&h).ok_or(INVALID)?;
         let a = self.base + ARGUMENTS;
         self.running.push(Running { handle: h, stack: self.ram.read(a + 40), exit });
-        for (k, v) in [(8, h), (16, self.system), (56, self.base + CALL), (64, entry)] { self.ram.write(a + k, v) }
+        for (k, v) in [(8, h), (16, self.system), (56, self.base + CODE + self.guest.call), (64, entry), (112, from), (120, to)] { self.ram.write(a + k, v) }
         Ok(())
+    }
+    /// Whether an image is a kernel, which may be one that unpacks itself.
+    fn is_linux(&self, image: u64) -> bool {
+        match self.platform {
+            Platform::Pc { .. } => &self.bytes(image + 0x202, 4) == b"HdrS",
+            Platform::Arm { .. } => &self.bytes(image + 56, 4) == b"ARM\x64" || &self.bytes(image + 4, 4) == b"zimg",
+        }
     }
     /// Linux asks for its image when it starts: that is the time to add to its command line.
     /// `own`: the one who asks is this image for sure, and not a boot loader that has yet to set the command line.
     fn tell(&mut self, i: u64, own: bool) {
         let (len, from, image) = (self.word(i + 48) as u64, self.long(i + 56), self.long(i + 64));
-        if self.more.is_empty() || from == 0 && !own || self.told.contains(&i) || &self.bytes(image + 0x202, 4) != b"HdrS" { return }
+        if self.more.is_empty() || from == 0 && !own || self.told.contains(&i) || !self.is_linux(image) { return }
         self.told.push(i);
         let old: Vec<u16> = (0..if from == 0 { 0 } else { len / 2 }).map(|k| self.half(from + 2 * k)).take_while(|c| *c != 0).collect();
         let old = String::from_utf16_lossy(&old);
@@ -953,13 +1039,14 @@ mod tests {
     use std::os::unix::fs::FileExt;
 
     /// A program in the format of UEFI: its code, and after that in the next page the address of its beginning.
-    fn program(code: &[u8]) -> Vec<u8> {
+    fn program(code: &[u8]) -> Vec<u8> { program_for(&X86, code) }
+    fn program_for(g: &Guest, code: &[u8]) -> Vec<u8> {
         let mut b = vec![0u8; 0x600];
         let mut set = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
         set(0, b"MZ");
         set(0x3c, &0x40u32.to_le_bytes());
         set(0x40, b"PE\0\0");
-        for (at, v) in [(0x44, 0x8664u16), (0x46, 1), (0x54, 240), (0x58, 0x20b)] { set(at, &v.to_le_bytes()) }
+        for (at, v) in [(0x44, g.number as u16), (0x46, 1), (0x54, 240), (0x58, 0x20b)] { set(at, &v.to_le_bytes()) }
         // Entry, size of the image and of the headers, number of tables, and the table of relocations.
         for (at, v) in [(0x68, 0x1000u32), (0x90, 0x2000), (0x94, 0x200), (0xc4, 16), (0xf0, 0x1200), (0xf4, 12)] { set(at, &v.to_le_bytes()) }
         set(0x70, &0x40_0000u64.to_le_bytes());
@@ -1005,7 +1092,8 @@ mod tests {
             [format!("{stem:8}{end:3}").as_bytes(), &[kind], &[0; 14], &cluster.to_le_bytes(), &(size as u32).to_le_bytes()].concat()
         };
         let c = put(loader);
-        let c = put(&[entry(".", 16, 0, 0), entry("BOOTX64.EFI", 32, c, loader.len()).replace_name("BOOTX64 EFI")].concat());
+        let name = if loader.get(0x44..0x46) == Some(&[0x64, 0xaa]) { "BOOTAA64EFI" } else { "BOOTX64 EFI" };
+        let c = put(&[entry(".", 16, 0, 0), entry("BOOT.EFI", 32, c, loader.len()).replace_name(name)].concat());
         let c = put(&entry("BOOT", 16, c, 0));
         let mut root = entry("EFI", 16, c, 0);
         for (name, b) in more {
@@ -1028,7 +1116,7 @@ mod tests {
     const MORE: &str = "console=ttyS0 reboot=a";
     fn firmware(loader: &[u8], more: &[(&str, &[u8])]) -> Firmware {
         let ram = Arc::new(Ram::new(128 << 20).unwrap());
-        Firmware::new(ram, vec![disk(loader, more)], 0xe_0000, MORE, None).unwrap().0
+        Firmware::new(ram, vec![disk(loader, more)], Platform::Pc { acpi: 0xe_0000 }, MORE, None).unwrap().0
     }
     /// Memory for the tests' own use, and the arguments beginning with the fifth.
     const OWN: u64 = 0x2_0000;
@@ -1047,7 +1135,7 @@ mod tests {
     fn starts_and_comes_back() {
         let mut f = firmware(&program(b"\xc3"), &[]);
         call(&mut f, START, &[]);
-        assert_eq!(target(&f), CALL);
+        assert_eq!(target(&f), CODE + X86.call);
         let entry = f.ram.read::<u64>(f.base + ARGUMENTS + 64);
         // The code is there, and the address in it has moved with it.
         assert_eq!((f.ram.read::<u8>(entry), f.ram.read::<u64>(entry + 0x100)), (0xc3, entry));
@@ -1060,16 +1148,49 @@ mod tests {
         assert_eq!(call(&mut f, 22, &[0, h, 0, 0x40_0000, p.len() as u64, OWN]), 0);
         let other = f.long(OWN);
         call(&mut f, 23, &[other, OWN + 8, OWN + 16]);
-        assert_eq!(target(&f), CALL);
+        assert_eq!(target(&f), CODE + X86.call);
         assert_eq!(call(&mut f, 24, &[h, 0, 0, 0]), INVALID);
-        assert_eq!((call(&mut f, 24, &[other, 7, 3, 4]), target(&f)), (7, AFTER));
-        assert_eq!((f.ram.read::<u64>(f.base + ARGUMENTS + 40), f.long(OWN + 8), f.long(OWN + 16)), (DEEP - SAVED, 3, 4));
-        assert_eq!((call(&mut f, RETURNED, &[7]), target(&f)), (7, BACK));
+        assert_eq!((call(&mut f, 24, &[other, 7, 3, 4]), target(&f)), (7, CODE + X86.after));
+        assert_eq!((f.ram.read::<u64>(f.base + ARGUMENTS + 40), f.long(OWN + 8), f.long(OWN + 16)), (DEEP - X86.saved, 3, 4));
+        assert_eq!((call(&mut f, RETURNED, &[7]), target(&f)), (7, CODE + X86.back));
         // The first one ends too, and nothing is left to start.
         assert!(f.over.is_none());
         call(&mut f, RETURNED, &[0]);
         assert!(matches!(f.over, Some(End::Off)));
         assert_eq!(call(&mut f, 22, &[0, h, 0, 0x40_0000, 100, OWN]), UNSUPPORTED);
+    }
+
+    /// The same for arm64, which has its arguments in other places.
+    #[test]
+    fn arm64() {
+        let loader = program_for(&ARM, b"\xc0\x03\x5f\xd6");
+        assert!(std::ptr::eq(guest(&disk(&loader, &[]).file).unwrap().unwrap(), &ARM));
+        assert!(std::ptr::eq(guest(&disk(&program(b""), &[]).file).unwrap().unwrap(), &X86));
+        let start = |loader: &[u8]| Firmware::new(Arc::new(Ram::new(128 << 20).unwrap()), vec![disk(loader, &[])], Platform::Arm { tree: 0x1000, door: 0xe102_0000, first: 0x20_0000 }, MORE, None);
+        assert!(start(&program(b"")).is_err());
+        let (mut f, begin) = start(&loader).unwrap();
+        assert_eq!(f.ram.read::<u32>(begin.rip), 0xd280_1fe0);
+        let code = f.base + CODE;
+        assert_eq!([0, 1, 2, 3].map(|k| f.ram.read::<u64>(code + ARM_NUMBERS + 8 * k)), [f.base + ARGUMENTS, 0xe102_0000, f.base + TABLES_AT, f.base + STACK_END]);
+        assert_eq!(f.tables[0], (TREE, 0x1000));
+        // A service: its number, and a branch to the common part.
+        let at = f.long(f.long(f.system + 96) + 24);
+        assert_eq!(f.ram.read::<u32>(at), 0x5280_0010);
+        assert_eq!((at + 4).wrapping_add_signed(((f.ram.read::<u32>(at + 4) << 6) as i32 >> 4) as i64), code);
+        call(&mut f, START, &[]);
+        let a = f.base + ARGUMENTS;
+        let [entry, from, to] = [64, 112, 120].map(|k| f.ram.read::<u64>(a + k));
+        assert_eq!((target(&f), f.ram.read::<u32>(entry)), (CODE + ARM.call, 0xd65f_03c0));
+        assert!(from <= entry && entry < to);
+        // Two interfaces, with the end of the list among the arguments on the stack.
+        const OWN: u64 = 0x40_0000;
+        for (k, v) in [(40, OWN + 0x1000), (72, 6), (80, OWN + 48), (88, 7), (96, 0)] { f.ram.write(a + k, v) }
+        for (k, v) in [(0, 0), (16, 1), (32, 2), (48, 3)] { f.put64(OWN + k, v); f.put64(OWN + k + 8, v) }
+        f.ram.write(a, 38u64);
+        for (k, v) in [OWN, OWN + 16, 5, OWN + 32].into_iter().enumerate() { f.ram.write(a + 8 + 8 * k as u64, v) }
+        f.ask(&mut Serial::quiet());
+        let h = f.long(OWN);
+        assert_eq!((f.ram.read::<u64>(a + 48), f.of(h).unwrap().iter().map(|p| p.1).collect::<Vec<_>>()), (0, vec![5, 6, 7]));
     }
 
     #[test]

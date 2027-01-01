@@ -7,7 +7,7 @@ use std::io::{Error, Read, Result, Seek};
 /// The processor starts at `pc`, with the address of the machine's description in x0.
 pub struct Start { pub pc: u64, pub x0: u64 }
 
-const TREE: u64 = 0x10_0000;
+pub const TREE: u64 = 0x10_0000;
 const KERNEL: u64 = super::FIRST;
 
 fn bad(s: &str) -> Error { Error::other(s.to_string()) }

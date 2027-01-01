@@ -71,7 +71,7 @@ impl Machine {
         let front = self.serial.front();
         self.screen = Some((screen::Screen::new(self.ram.clone(), front.clone(), lines)?, keyboard::Keyboard::new()));
         self.describe();
-        let (f, b) = uefi::Firmware::new(self.ram.clone(), std::mem::take(&mut self.disks), boot::ACPI, more, (!serial).then_some((front, lines)))?;
+        let (f, b) = uefi::Firmware::new(self.ram.clone(), std::mem::take(&mut self.disks), uefi::Platform::Pc { acpi: boot::ACPI }, more, (!serial).then_some((front, lines)))?;
         self.firmware = Some(Box::new(f));
         Ok(boot::Start { rip: b.rip, rsi: 0, cr3: b.cr3, gdt: b.gdt, gdt_limit: 0x1f })
     }

@@ -46,11 +46,13 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
         }
     }
     if kernel.is_none() && (disks.is_empty() || o.initrd.is_some()) { fail(USAGE) }
+    let images = disks.clone();
     // What is around the processor is the same for all.
     let devices = move |ram: &Arc<Ram>, kick: &Arc<Kick>| {
         let mut all: Vec<Box<dyn Device>> = vec![];
         for d in disks {
-            let (path, access) = match d.rsplit_once(',') { Some((p, "ro")) => (p, Access::Read), Some((p, "temporary")) => (p, Access::Temporary), _ => (&d[..], if is_cd(&d) { Access::Read } else { Access::Write }) };
+            let (path, access) = path_of(&d);
+            let access = access.unwrap_or_else(|| if is_cd(path) { Access::Read } else { Access::Write });
             all.push(Box::new(Block::new(path.as_ref(), access, ram.clone(), kick.clone()).unwrap_or_else(|e| fail(&format!("{path}: {e}")))));
         }
         all.push(Box::new(Entropy::new().unwrap_or_else(|e| fail(&format!("/dev/urandom: {e}")))));
@@ -65,7 +67,9 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
         }
         all
     };
-    let end = match kernel { Some(k) if arm::boot::is_kernel(&k) => arm64(&k, o, devices), k => x86(k.as_ref(), o, devices) };
+    // An image says by its boot loader what it is for.
+    let for_arm = match &kernel { Some(k) => arm::boot::is_kernel(k), None => images.iter().find_map(|d| sphyrna_machine::uefi::guest(&open(path_of(d).0.into())).ok()?).is_some_and(|g| std::ptr::eq(g, &sphyrna_machine::uefi::ARM)) };
+    let end = if for_arm { arm64(kernel.as_ref(), o, devices) } else { x86(kernel.as_ref(), o, devices) };
     sphyrna_machine::terminal::restore();
     std::process::exit(match end { End::Off => 0, End::Reset => 3 })
 }
@@ -74,6 +78,8 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> ! {
 const USUAL: &str = "console=ttyS0";
 struct Options { interpret: bool, processors: usize, memory: u64, append: Option<String>, initrd: Option<File> }
 
+/// The file of a disk, and how it is used if that is said.
+fn path_of(d: &str) -> (&str, Option<Access>) { match d.rsplit_once(',') { Some((p, "ro")) => (p, Some(Access::Read)), Some((p, "temporary")) => (p, Some(Access::Temporary)), _ => (d, None) } }
 /// Whether this is the image of a CD, which nobody writes to.
 fn is_cd(path: &str) -> bool {
     use std::os::unix::fs::FileExt;
@@ -144,15 +150,25 @@ fn with_reboot(mut line: String) -> String {
     line
 }
 
-/// A kernel for arm64: by KVM alone on an arm64 computer, translated inside of a KVM machine on x86-64.
-fn arm64(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
+/// As `load`, for arm64.
+fn load_arm(m: &mut arm::Machine, kernel: Option<&File>, o: &Options) -> arm::boot::Start {
+    let line = o.append.as_deref().unwrap_or(USUAL);
+    match kernel {
+        Some(k) => arm::boot::linux(&m.ram, k, o.initrd.as_ref(), |i| m.describe(line, i)).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}"))),
+        // Kernels with random addresses keep their page tables from programs, which makes every system call slower.
+        None => m.image(&format!("{line} nokaslr")).unwrap_or_else(|e| fail(&format!("cannot start: {e}"))),
+    }
+}
+
+/// A machine for arm64: by KVM alone on an arm64 computer, translated inside of a KVM machine on x86-64.
+fn arm64(kernel: Option<&File>, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> End {
     use sphyrna_arm::{Cpu, Sys};
     #[cfg(target_arch = "aarch64")]
     if !o.interpret { return native(kernel, o, devices).unwrap_or_else(|e| fail(&format!("KVM: {e} (--interp does without it, slowly)"))) }
     if o.processors > 1 { fail("a translated machine has one processor only") }
     let mut m = arm::Machine::new(o.memory).unwrap_or_else(|e| fail(&format!("cannot make the machine: {e}")));
     for d in devices(&m.ram, &m.kick) { m.add(d) }
-    let start = arm::boot::linux(&m.ram, kernel, o.initrd.as_ref(), |i| m.describe(o.append.as_deref().unwrap_or(USUAL), i)).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
+    let start = load_arm(&mut m, kernel, &o);
     let (ram, kick) = (m.ram.clone(), m.kick.clone());
     let make = || {
         let mut c = Cpu::new(Sys::new(ram.clone(), Box::new(m)));
@@ -174,11 +190,11 @@ fn arm64(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) 
 }
 
 #[cfg(target_arch = "aarch64")]
-fn native(kernel: &File, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> std::io::Result<End> {
+fn native(kernel: Option<&File>, o: Options, devices: impl FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>) -> std::io::Result<End> {
     let vm = sphyrna_kvm::native::Vm::new(o.processors)?;
     let mut m = arm::Machine::native(o.memory, o.processors, vm.kind, vm.raise()?)?;
     for d in devices(&m.ram, &m.kick) { m.add(d) }
-    let start = arm::boot::linux(&m.ram, kernel, o.initrd.as_ref(), |i| m.describe(o.append.as_deref().unwrap_or(USUAL), i)).unwrap_or_else(|e| fail(&format!("cannot load the kernel: {e}")));
+    let start = load_arm(&mut m, kernel, &o);
     vm.run(m, start)
 }
 
