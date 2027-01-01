@@ -20,12 +20,13 @@ other architecture. The aim is the flexibility of QEMU/KVM with, where the workl
 ```sh
 sphyrna docker run -it --rm ubuntu bash    # an x86-64 container, with the ordinary, unchanged Docker
 sphyrna ./x86-64-program                   # one program, like box64
-sphyrna boot --kernel vmlinuz --disk ubuntu.raw --append "console=ttyS0 root=/dev/vda1"    # a whole machine
+sphyrna boot ubuntu.iso --net              # a whole x86-64 machine, from a CD or a disk as it is
+sphyrna boot --kernel vmlinuz --disk ubuntu.raw --append "console=ttyS0 root=/dev/vda1"    # the same with a kernel of your own
 sphyrna boot --kernel arm64-Image --disk arm64.raw,temporary --append "console=ttyS0 root=/dev/vda1"  # one for arm64
 ```
 
 **Status:** a young program with [known gaps](docs/STATUS.md#known-gaps). These work: `app` for single programs,
-`full` for a whole x86-64 machine, which boots Ubuntu 26.04 and carries `sphyrna docker`, `full` for a whole arm64 machine
+`full` for a whole x86-64 machine, which boots images of Ubuntu 26.04 as they are and carries `sphyrna docker`, `full` for a whole arm64 machine
 on an x86-64 computer, and `native` for machines that KVM runs on a computer of their own kind. The mode `hybrid`, and KVM for x86-64
 machines on arm64, are only a [design](docs/DESIGN.md).
 
@@ -169,7 +170,17 @@ takes about three minutes. It needs the `docker` command and `curl` on this comp
 - `-v` works for paths below your home directory. `SPHYRNA_SHARE=/other/dir` shares another one instead, and an empty value none
 - `SPHYRNA_MEMORY=3072`: memory of the machine in MiB. These three count when the machine starts
 
-A whole machine, from a kernel (bzImage) and raw disk images:
+A whole x86-64 machine, from the image of a CD or of a disk. Its own boot loader starts, as on a real computer with UEFI:
+
+```sh
+sphyrna boot ubuntu-26.04.1-live-server-amd64.iso --memory 3072 --net
+sphyrna boot ubuntu.raw,temporary --net
+```
+
+The image needs a boot loader for UEFI, which those for today's computers have. There is no screen: all of it is in your terminal, by the
+serial port. Linux is told so with `console=ttyS0`, or with the words after `--append`. Nothing is written to a CD.
+
+Or with a kernel (bzImage) of your own, and without a boot loader:
 
 ```sh
 sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubuntu.raw,temporary
@@ -182,7 +193,7 @@ sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubu
 - `--cpus N`: for machines that KVM runs on a computer of their own kind. All others have one processor
 - Ctrl-A x stops the machine. The exit code is 0 after a power off and 3 after a reset
 
-The kernel decides what kind of machine it is: a bzImage makes one for x86-64, an arm64 `Image` (also packed with gzip or zstd, as Ubuntu does) one for
+With `--kernel` the kernel decides what kind of machine it is: a bzImage makes one for x86-64, an arm64 `Image` (also packed with gzip or zstd, as Ubuntu does) one for
 arm64. Only x86-64 machines on arm64 do without `/dev/kvm`. All others need it, or `--interp`, which is slow. Arm64 machines with KVM on x86-64
 also need a processor with AVX2, BMI2, FMA, F16C and AES.
 
@@ -214,6 +225,7 @@ cargo run --release -- 7    # the number of the CPU to measure; arm64 Linux with
 cargo test --release --workspace
 cargo build --release && tests/programs.sh    # on arm64; needs gcc-x86-64-linux-gnu
 tests/machine/run.py arm64                    # boots Ubuntu and tests the whole machine; or x86-64
+tests/machine/image.py                        # boots the image of a CD with its own boot loader
 tests/docker.sh cargo test --release --workspace    # the first two in a container that has all they need, as in CI
 proofs/verify.sh                              # on x86-64; needs Anneal, which takes 4 GB
 ```

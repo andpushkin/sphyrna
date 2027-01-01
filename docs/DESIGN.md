@@ -337,7 +337,7 @@ What a new guest architecture needs, and what it finds:
 | Part | For all guests | Per architecture |
 |---|---|---|
 | `sphyrna-mem` | RAM, `Bus`: device accesses, waiting, power off | what else its processor can ask, as x86's `PcBus`: ports, MSRs, vectors |
-| `sphyrna-machine` | virtio, serial port, terminal, waking up | a module beside `pc`: interrupt controllers, ACPI or device tree, the kernel's boot protocol |
+| `sphyrna-machine` | virtio, serial port, terminal, waking up | a module beside `pc`: interrupt controllers, ACPI or device tree, the kernel's boot protocol, and for x86-64 the firmware (`uefi`) |
 | processor state, interpreter, page tables | | a crate beside `sphyrna-x86` |
 | `sphyrna-a64` | the encoder for the host | |
 | `sphyrna-jit` | code memory, linking, the table of code addresses, the software TLB's check | templates and flags, now mixed with the common part in `block.rs` |

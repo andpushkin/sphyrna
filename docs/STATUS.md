@@ -334,12 +334,12 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 
 ## Unit tests
 
-`cargo test --workspace` runs 154 tests on arm64 and x86-64 together. No computer runs all of them:
+`cargo test --workspace` runs 163 tests on arm64 and x86-64 together. No computer runs all of them:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
 | `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
-| `sphyrna-machine` | 46 | drivers written for the tests, Linux's idea of the tables | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
+| `sphyrna-machine` | 55 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
 | `sphyrna-kvm` | 14 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
 | `sphyrna-x86` | 32 | the manual, FIPS 197, small programs | everywhere |
 | `sphyrna-jit` | 7 | a real x86-64 processor, kernels of a few instructions | arm64 |
@@ -444,6 +444,10 @@ moves, `pdep`, `pext`, `bextr`, the string comparisons of SSE4.2, `mpsadbw`, `ph
 In `full` mode, and for x86-64 machines with KVM:
 
 - One processor when translated or interpreted, at most 3 GiB of memory. No PCI, no graphics: a serial port, disks, a network card, a shared directory and random numbers.
+- The firmware is a small UEFI of sphyrna's own. It starts boot loaders for x86-64 from an EFI system partition, and Linux after them. It has no BIOS
+  for old images, no Secure Boot and no services for a running system (`efi=noruntime`), and forgets its variables. Windows does not start.
+  Arm64 machines still need `--kernel`.
+- There is no screen. A program that insists on one does not run: the menu of Ubuntu's `mini-iso` ends in a shell, because it loads a font first.
 - x86-64 machines have no 8259 interrupt controller. A kernel whose ACPI does not work, such as a very small one without PCI, gets no interrupts of
   the serial port: its own messages appear, those of programs do not.
 - The network is IPv4 only, with TCP, UDP and ping to the router. The guest can reach other computers as this user can, but
@@ -471,7 +475,6 @@ With `sphyrna docker`:
 - A container with `--network host` that may also read raw packets, which is Docker's default, could listen to
   the commands that go to Docker. Use that option only with images that you trust.
 - The machine has your home directory. What breaks out of a container has it too, as with `docker` itself.
-- The kernel is given as a file; there is no firmware, so no boot loader and no Windows.
 - Only raw disk images.
 - No SMEP and SMAP, no nested virtualization, no performance counters.
 - Without KVM the translator's correctness is what holds a hostile guest. Do not run one.

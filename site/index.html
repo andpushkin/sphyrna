@@ -90,12 +90,12 @@ footer{padding:28px max(5vw,20px,(100vw - 1120px)/2);display:flex;flex-wrap:wrap
 <pre tabindex="0"><code><i># a container, with the ordinary docker command. The first use makes a machine for it</i>
 sphyrna docker run -it --rm ubuntu bash
 
-<i># a whole machine, from a kernel and a disk image</i>
-sphyrna boot --kernel vmlinuz --disk ubuntu.raw --append "console=ttyS0 root=/dev/vda1"
+<i># a whole machine, from the image of a CD or a disk</i>
+sphyrna boot ubuntu-26.04.1-live-server-amd64.iso --memory 3072 --net
 
 <i># on arm64: a single x86-64 program</i>
 sphyrna ./x86-64-program</code></pre>
-  <p class="after">Containers run x86-64 images. Ports with <code>-p</code> and directories with <code>-v</code> work as usual. For an arm64 machine, give <code>boot</code> an arm64 kernel: sphyrna sees which kind it is.</p>
+  <p class="after">Containers run x86-64 images. Ports with <code>-p</code> and directories with <code>-v</code> work as usual. For an arm64 machine, give <code>boot</code> an arm64 kernel with <code>--kernel</code>: sphyrna sees which kind it is.</p>
 </section>
 
 <section class="band" id="where">

@@ -126,6 +126,11 @@ jobs:
         run: lscpu | grep 'Model name' && tests/machine/run.py ${{ matrix.guest }}
         env:
           SPHYRNA: sphyrna
+      - name: Boot a CD with its own boot loader
+        if: matrix.guest == 'x86-64'
+        run: tests/machine/image.py
+        env:
+          SPHYRNA: sphyrna
 
   docker:
     name: sphyrna docker (${{ matrix.arch }})
