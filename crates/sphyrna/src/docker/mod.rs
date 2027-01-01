@@ -36,6 +36,14 @@ fn home() -> PathBuf {
 }
 fn need<T>(r: std::io::Result<T>, what: impl std::fmt::Display) -> T { r.unwrap_or_else(|e| fail(&format!("{what}: {e}"))) }
 
+/// As many processors as this computer has, without those that are less than half as fast as the best, as phones have them: programs wait for the slowest.
+fn processors() -> usize {
+    let speed = |k: usize| fs::read_to_string(format!("/sys/devices/system/cpu/cpu{k}/cpu_capacity")).ok()?.trim().parse().ok();
+    let all = std::thread::available_parallelism().map_or(1, |n| n.get());
+    fast(&(0..all).map_while(speed).collect::<Vec<u32>>()).unwrap_or(all).min(64)
+}
+fn fast(speeds: &[u32]) -> Option<usize> { let best = *speeds.iter().max()?; Some(speeds.iter().filter(|s| **s >= best.div_ceil(2)).count()) }
+
 struct Machine { dir: PathBuf }
 impl Machine {
     fn new() -> Machine {
@@ -147,8 +155,7 @@ impl Machine {
             let mount = share.as_ref().map_or(String::new(), |d| format!(" systemd.mount-extra=share:{d}:virtiofs:nofail,x-systemd.before=docker.service"));
             let mut c = self.boot();
             if let Some(d) = &share { c.arg("--share").arg(format!("share={d}")); }
-            // With KVM the machine can have as many processors as there are. A translated one has one.
-            if cfg!(target_arch = "x86_64") { c.args(["--cpus", &std::thread::available_parallelism().map_or(1, |n| n.get().min(64)).to_string()]); }
+            c.args(["--cpus", &std::env::var("SPHYRNA_CPUS").unwrap_or_else(|_| processors().to_string())]);
             c.arg("--kernel").arg(self.at("vmlinuz")).arg("--lock").arg(self.at("running"))
                 .args(["--memory", &std::env::var("SPHYRNA_MEMORY").unwrap_or("2048".into())])
                 .args(["--append", &format!("console=ttyS0 root=/dev/vda rw {REAL}net.ifnames=0{mount}")])
@@ -210,4 +217,12 @@ pub fn machine(mut args: impl Iterator<Item = OsString>) -> ! {
         _ => { eprintln!("{USAGE}"); std::process::exit(127) }
     }
     std::process::exit(0)
+}
+
+#[test]
+fn which_processors() {
+    assert_eq!(fast(&[284, 284, 284, 284, 871, 871, 871, 1024]), Some(4));
+    assert_eq!(fast(&[1024; 6]), Some(6));
+    assert_eq!(fast(&[512, 1024]), Some(2));
+    assert_eq!(fast(&[]), None);
 }
