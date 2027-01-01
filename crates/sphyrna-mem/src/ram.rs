@@ -74,6 +74,13 @@ impl Ram {
         let n = std::mem::size_of::<T>() as u64;
         match self.host(at, n) { Some(p) if at % n == 0 => T::get(p), _ => !T::default() }
     }
+    /// The 16 bytes from any address on, as far as there are. Instructions are read this way.
+    pub fn bytes(&self, at: u64) -> [u8; 16] {
+        let (first, shift) = (at & !7, 8 * (at & 7) as u32);
+        let two = self.read::<u64>(first) as u128 | (self.read::<u64>(first.wrapping_add(8)) as u128) << 64;
+        let v = if shift == 0 { two } else { two >> shift | (self.read::<u64>(first.wrapping_add(16)) as u128) << (128 - shift) };
+        v.to_le_bytes()
+    }
     /// A number of 64 bits at a multiple of 4, which is enough for 32-bit programs.
     pub fn read_long(&self, at: u64) -> u64 { self.read::<u32>(at) as u64 | (self.read::<u32>(at.wrapping_add(4)) as u64) << 32 }
     pub fn write<T: Plain>(&self, at: u64, v: T) {
@@ -214,6 +221,16 @@ mod tests {
         r.wrote(0x4000, 1);
         assert_eq!(r.take_changed(), [3]);
         assert!(r.take_changed().is_empty());
+    }
+
+    #[test]
+    fn bytes_from_anywhere() {
+        let r = Ram::new(1).unwrap();
+        for k in 0..64u64 { r.write(0x100 + k, k as u8) }
+        for k in 0..32u8 { assert_eq!(r.bytes(0x100 + k as u64), std::array::from_fn(|n| k + n as u8)) }
+        r.write(r.size() - 1, 7u8);
+        let last = r.bytes(r.size() - 1);
+        assert_eq!((last[0], last[1], last[15]), (7, 0xff, 0xff));
     }
 
     /// Several processors count in the same place, and none gets lost. Nor does an entry come back that another one has removed.

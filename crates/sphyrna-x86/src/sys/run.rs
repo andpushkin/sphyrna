@@ -44,15 +44,14 @@ impl Decoded {
 pub fn decode(c: &mut Cpu, place: u64) -> Result<Instruction, Fault> {
     let (rip, bits, at) = (c.rip, c.bits as u32, c.code_at());
     let s = c.machine();
-    let mut b = [0u8; 15];
+    let mut b = s.ram.bytes(place);
     let here = (4096 - (place & 4095) as usize).min(15);
-    for (k, b) in b[..here].iter_mut().enumerate() { *b = s.ram.read(place + k as u64) }
     let one = |b: &[u8]| { let mut d = Decoder::with_ip(bits, b, rip, DecoderOptions::NONE); let i = d.decode(); (i, d.last_error()) };
     let (i, e) = one(&b[..here]);
     if here == 15 || e != DecoderError::NoMoreBytes { return Ok(i) }
     let next = s.fetch(at + here as u64)?;
-    for (k, b) in b[here..].iter_mut().enumerate() { *b = s.ram.read(next + k as u64) }
-    Ok(one(&b).0)
+    b[here..15].copy_from_slice(&s.ram.bytes(next)[..15 - here]);
+    Ok(one(&b[..15]).0)
 }
 
 /// What the kick of other threads sets.

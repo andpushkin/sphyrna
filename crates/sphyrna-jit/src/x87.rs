@@ -10,10 +10,10 @@
 use crate::block::{Flags, Tr, AF, CPU, FA, FP, NZCV, PF};
 use crate::int::Addr;
 use sphyrna_a64::{cc, Asm, Fix, Sh, Sh::*, R, SP, ZR};
-use sphyrna_x86::iced_x86::{ConditionCode, CpuidFeature, Instruction, MemorySize, Mnemonic, OpKind, Register};
+use sphyrna_x86::iced_x86::{OpCodeOperandKind, ConditionCode, CpuidFeature, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use sphyrna_x86::{constant, mmx::is_mmx, Cpu, Fpu, Rounding, F80};
 use std::mem::offset_of;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 
 /// Calculate with the host's numbers of 64 bits. To be set before anything is translated.
 pub static INEXACT: AtomicBool = AtomicBool::new(false);
@@ -675,8 +675,26 @@ struct Use { read: u8, write: u8, push: bool, pop: u8 }
 
 fn st(i: &Instruction, n: u32) -> u8 { (i.op_register(n) as u32 - Register::ST0 as u32) as u8 }
 
+/// Nearly all instructions have nothing to do with x87 or MMX. To find that out takes long, so it is kept for each kind.
+fn ordinary(i: &Instruction) -> bool {
+    /// 0 if nobody has asked, 1 for no, 2 for yes.
+    static KNOWN: [AtomicU8; 1 << 13] = [const { AtomicU8::new(0) }; 1 << 13];
+    let Some(known) = KNOWN.get(i.code() as usize) else { return false };
+    match known.load(Relaxed) {
+        0 => {
+            use OpCodeOperandKind::*;
+            let o = i.op_code();
+            let mmx = (0..o.op_count()).any(|k| matches!(o.op_kind(k), mm_reg | mm_rm | mm_or_mem));
+            let v = !mmx && used(i).is_none() && !forgets(i);
+            known.store(1 + v as u8, Relaxed);
+            v
+        }
+        v => v == 2,
+    }
+}
 /// None for what is not here, or not known.
-fn uses(i: &Instruction) -> Option<Use> {
+fn uses(i: &Instruction) -> Option<Use> { if ordinary(i) { None } else { used(i) } }
+fn used(i: &Instruction) -> Option<Use> {
     use Mnemonic::*;
     let mem = i.op_count() > 0 && i.op0_kind() == OpKind::Memory;
     let u = |read, write, pop| Some(Use { read, write, push: false, pop });
@@ -712,12 +730,19 @@ pub fn only_exact(i: &Instruction) -> bool {
     use Mnemonic::*;
     matches!(i.mnemonic(), Fsin | Fcos | Fsincos | Fptan | Fpatan | F2xm1 | Fyl2x | Fyl2xp1 | Fscale | Fprem | Fprem1 | Fbld | Fbstp)
 }
-pub fn is_x87(i: &Instruction) -> bool { uses(i).is_some() || forgets(i) }
+pub fn is_x87(i: &Instruction) -> bool { !ordinary(i) && (used(i).is_some() || forgets(i)) }
+/// Of x87, but the stack stays as it is.
+fn looks(i: &Instruction) -> bool {
+    use Mnemonic::*;
+    matches!(i.mnemonic(), Fxam | Fldcw | Fnstcw | Fstcw | Fnstsw | Fstsw | Fnclex | Fclex | Fnop | Wait | Fnstenv | Fstenv | Fxsave | Fxsave64)
+}
+/// Whether a block with this needs what is in this file.
+pub fn concerns(i: &Instruction) -> bool { looks(i) || is_x87(i) }
 /// Afterwards nothing is known about the stack.
 fn forgets(i: &Instruction) -> bool {
     use Mnemonic::*;
     match i.mnemonic() {
-        Fxam | Fldcw | Fnstcw | Fstcw | Fnstsw | Fstsw | Fnclex | Fclex | Fnop | Wait | Fnstenv | Fstenv | Fxsave | Fxsave64 => false,
+        _ if looks(i) => false,
         Fxrstor | Fxrstor64 | Xrstor | Xrstor64 | Emms => true,
         _ => is_mmx(i) || i.cpuid_features().iter().any(|f| matches!(f, CpuidFeature::FPU | CpuidFeature::FPU287 | CpuidFeature::FPU287XL_ONLY
             | CpuidFeature::FPU387 | CpuidFeature::FPU387SL_ONLY)),

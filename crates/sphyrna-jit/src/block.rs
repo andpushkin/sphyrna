@@ -190,6 +190,8 @@ pub struct Tr {
     /// What is known about the x87 stack, and for the next instruction what must be so if x87 begins there.
     pub stack: Option<Stack>,
     pub plan: (u8, u8),
+    /// There is no x87 and no MMX in the whole block, as in nearly all.
+    plain: bool,
     pub pos: u8,
     /// What `Fpu::stack` was, as long as x87 has not begun in the block.
     pub found: u32,
@@ -379,7 +381,7 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool, zero: 
     let alone = native.is_some_and(|n| !n.1);
     let (list, end) = if alone { (vec![], End::Other) } else { collect(k, pc) };
     let mut t = Tr { a: Asm::default(), base, ordered, live_in: 0, live_out: 0, flags: Flags::Saved, saved: true, high: High::default(), dirt: vec![],
-        stack: None, plan: (0, 0), pos: k.stack() as u8, found: k.stack(), now_first: Some(()), cached: vec![], inexact: x87::INEXACT.load(std::sync::atomic::Ordering::Relaxed), head: None, loops: vec![], start: pc, lates: vec![],
+        stack: None, plan: (0, 0), plain: !list.iter().any(|x| x87::concerns(&x.i)), pos: k.stack() as u8, found: k.stack(), now_first: Some(()), cached: vec![], inexact: x87::INEXACT.load(std::sync::atomic::Ordering::Relaxed), head: None, loops: vec![], start: pc, lates: vec![],
         exits: vec![], zero: if alone { 0 } else { zero }, bails: vec![], atomics: vec![], stubs: k.stubs(), decoded: vec![], interpreted: vec![],
         machine: k.machine().is_some(), narrow: list.first().is_some_and(|x| sphyrna_x86::narrow(&x.i)), relative: k.machine() == Some(true), page: pc & !4095, now: pc, misses: vec![] };
     let mut places = Vec::with_capacity(list.len());
@@ -389,8 +391,8 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool, zero: 
         Some(_) => { places.push((0, pc)); pages.push(pc >> 12); t.leave(pc, 1) }
         None => {}
     }
-    let plan = x87::plan(list.iter().map(|x| &x.i), |i| !t.short(i) && !(t.inexact && x87::only_exact(i)));
-    if t.inexact && (matches!(end, End::Jump(to) if to == pc) || list.iter().any(|x| x.i.is_jcc_short_or_near() && x.i.near_branch_target() == pc)) {
+    let plan = if t.plain { vec![] } else { x87::plan(list.iter().map(|x| &x.i), |i| !t.short(i) && !(t.inexact && x87::only_exact(i))) };
+    if t.inexact && !t.plain && (matches!(end, End::Jump(to) if to == pc) || list.iter().any(|x| x.i.is_jcc_short_or_near() && x.i.near_branch_target() == pc)) {
         // A loop. The first use of x87 in it is looked at now.
         if let Some(n) = list.iter().position(|x| x87::is_x87(&x.i)).filter(|n| plan[*n].0.count_ones() < 6 && plan[*n] != (0, 0)) {
             places.push((0, pc));
@@ -400,7 +402,7 @@ pub fn translate(k: &mut dyn Source, base: usize, pc: u64, ordered: bool, zero: 
         }
     }
     for (n, x) in list.iter().enumerate() {
-        t.plan = plan[n];
+        if !t.plain { t.plan = plan[n] }
         places.push((t.a.here() as u32, x.i.ip()));
         for p in [x.i.ip() >> 12, (x.i.next_ip() - 1) >> 12] { if !pages.contains(&p) { pages.push(p) } }
         t.live_in = x.live_in;
@@ -784,8 +786,10 @@ impl Tr {
     }
     fn one(&mut self, i: &Instruction, at_target: u32) {
         use Mnemonic::*;
-        if !self.short(i) { if self.x87(i) { return } } else if x87::is_x87(i) { self.stack_end() }
-        self.stack_before(i);
+        if !self.plain {
+            if !self.short(i) { if self.x87(i) { return } } else if x87::is_x87(i) { self.stack_end() }
+            self.stack_before(i);
+        }
         if i.is_jcc_short_or_near() {
             let c = self.cond(i.condition_code());
             self.save_flags(at_target);
