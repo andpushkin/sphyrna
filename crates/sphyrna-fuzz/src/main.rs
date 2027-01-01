@@ -257,15 +257,22 @@ fn x87_case(r: &mut Rng) -> Case {
     use Code::*;
     let at = |k: i64| MemoryOperand::with_base_displ(buffer(), k);
     let mut code = vec![Instruction::with(Fninit)];
+    // Another way of rounding, or less precision, for which QEMU rounds what it loads as well.
+    let cw = if r.below(3) == 0 { 0x7f | r.pick(&[0u32, 2, 3]) << 8 | (r.below(4) as u32) << 10 } else { 0x37f };
+    let turn = [Instruction::with2(Mov_rm16_imm16, at(128), cw).unwrap(), Instruction::with1(Fldcw_m2byte, at(128)).unwrap()];
+    if cw != 0x37f && cw & 0x300 == 0x300 { code.extend(turn) }
     for _ in 0..2 {
-        let c = r.pick(&[Fld_m64fp, Fld_m64fp, Fld_m32fp, Fild_m16int, Fild_m32int, Fild_m64int, Fldpi, Fldln2]);
-        code.push(if matches!(c, Fldpi | Fldln2) { Instruction::with(c) } else { Instruction::with1(c, at(r.below(12) as i64 * 8)).unwrap() });
+        let c = r.pick(&[Fld_m64fp, Fld_m64fp, Fld_m32fp, Fild_m16int, Fild_m32int, Fild_m64int, Fldpi, Fldln2, Fldz, Fld_m80fp]);
+        code.push(if matches!(c, Fldpi | Fldln2 | Fldz) { Instruction::with(c) } else { Instruction::with1(c, at(r.below(12) as i64 * 8)).unwrap() });
     }
+    if cw & 0x300 != 0x300 { code.extend(turn) }
     let (s0, s1) = (Register::ST0, Register::ST1);
     let mut compared = false;
     for _ in 0..1 + r.below(2) {
         let c = r.pick(&[Fadd_st0_sti, Fsub_st0_sti, Fsubr_st0_sti, Fmul_st0_sti, Fdiv_st0_sti, Fdivr_st0_sti, Fdiv_sti_st0, Fsub_sti_st0,
             Fchs, Fabs, Fsqrt, Frndint, Fxch_st0_sti, Fcom_st0_sti, Fucom_st0_sti, Fcomi_st0_sti, Fxam, Ftst, Fscale]);
+        // QEMU rounds their results as well.
+        if cw & 0x300 != 0x300 && matches!(c, Frndint | Fscale) { continue }
         compared = matches!(c, Fcom_st0_sti | Fucom_st0_sti | Fxam | Ftst);
         code.push(match c {
             Fdiv_sti_st0 | Fsub_sti_st0 => Instruction::with2(c, s1, s0).unwrap(),

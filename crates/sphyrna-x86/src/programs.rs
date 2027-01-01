@@ -168,7 +168,7 @@ fn saved_registers() {
         let mut d = Cpu::default();
         xrestore(&mut d, at, 7);
         assert_eq!((d.xmm, d.high, d.mxcsr), (c.xmm, c.high, c.mxcsr));
-        assert_eq!((d.fpu.st(1), d.fpu.st(0).to_f64(), d.fpu.top, d.fpu.used), (F80::from_f64(1.0), std::f64::consts::PI, c.fpu.top, c.fpu.used));
+        assert_eq!((d.fpu.st(1), d.fpu.st(0).to_f64(), d.fpu.top(), d.fpu.valid()), (F80::from_f64(1.0), std::f64::consts::PI, c.fpu.top(), c.fpu.valid()));
     }
     xsave(&c, at, 2, true);
     let mut d = c.clone();
