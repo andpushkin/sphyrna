@@ -866,7 +866,7 @@ impl Tr {
                 let here = self.a.here();
                 if self.integer(i) { return }
                 assert_eq!(here, self.a.here(), "half a translation of {i}");
-                if self.vector(i) { self.zero = zero::after(i, self.zero) } else { self.interpret(i) }
+                if self.vector(i) { self.zero = zero::after(i, self.zero) & 0 } else { self.interpret(i) }
             }
         }
     }
