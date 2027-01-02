@@ -4,7 +4,7 @@ use crate::link::{self, End, Order};
 use crate::machine::{Machine, Store};
 use crate::terminal::{Changed, Terminal};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -24,8 +24,7 @@ impl Console {
         let socket = link::socket(&store.folder(id), id);
         let bounds = Bounds::centered(None, size(px(860.), px(600.)), cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)), window_min_size: Some(size(px(480.), px(320.))), app_id: Some(crate::APP.into()),
-            ..TitleBar::window_options()
+            window_bounds: Some(WindowBounds::Windowed(bounds)), window_min_size: Some(size(px(480.), px(320.))), ..crate::title::options()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
             window.set_window_title(&format!("{} – sphyrna", m.name));
@@ -103,14 +102,14 @@ pub fn ask(what: &'static str, why: String, yes: &'static str, window: &mut Wind
 pub const UNSAVED: &str = "This is like the button of a computer: what the system has not written to its disk is lost. To shut it down properly, tell it so inside the machine (poweroff).";
 
 impl Render for Console {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (this, full) = (cx.entity(), window.is_fullscreen());
         let status = self.terminal.read(cx).status.clone();
         let (on, paused) = (self.terminal.read(cx).connected(), status.is_some_and(|s| s.paused));
         let state = if self.end.is_some() { "failed" } else if paused { "paused" } else if on { "running" } else { "starting" };
         let button = |id: &'static str, icon: Icon, tip: &'static str| Button::new(id).icon(icon).ghost().small().tooltip(tip).disabled(!on);
         v_flex().size_full().bg(cx.theme().background).text_color(cx.theme().foreground)
-            .child(TitleBar::new().on_close_window(cx.listener(|c, _, window, cx| if c.close(window, cx) { window.remove_window() }))
-                .child(h_flex().gap_2().text_sm().child(self.machine.name.clone()).child(div().text_color(cx.theme().muted_foreground).child(state))))
+            .child(crate::title::bar(window, h_flex().gap_2().text_sm().child(self.machine.name.clone()).child(div().text_color(cx.theme().muted_foreground).child(state)), move |window, cx| if this.update(cx, |c, cx| c.close(window, cx)) { window.remove_window() }))
             .child(h_flex().w_full().px_2().py_1().gap_1().border_b_1().border_color(cx.theme().border)
                 .child(if paused { button("resume", IconName::Play.into(), "Go on") } else { button("pause", IconName::Pause.into(), "Pause") }
                     .on_click(cx.listener(move |c, _, window, cx| c.tell(if paused { Order::Resume } else { Order::Pause }, window, cx))))
@@ -130,8 +129,11 @@ impl Render for Console {
                 })))
                 .child(div().flex_1())
                 .child(button("smaller", IconName::Minus.into(), "Smaller letters").on_click(cx.listener(|c, _, window, cx| c.letters(-1., window, cx))))
-                .child(button("fit", IconName::Maximize.into(), "Letters that fill the window").on_click(cx.listener(|c, _, window, cx| c.letters(0., window, cx))))
-                .child(button("larger", IconName::Plus.into(), "Larger letters").on_click(cx.listener(|c, _, window, cx| c.letters(1., window, cx)))))
+                .child(button("fit", IconName::ALargeSmall.into(), "Letters that fill the window").on_click(cx.listener(|c, _, window, cx| c.letters(0., window, cx))))
+                .child(button("larger", IconName::Plus.into(), "Larger letters").on_click(cx.listener(|c, _, window, cx| c.letters(1., window, cx))))
+                .child(div().w_2())
+                .child(if full { button("full", IconName::Minimize.into(), "Leave the full screen") } else { button("full", IconName::Maximize.into(), "Full screen") }.disabled(false)
+                    .on_click(cx.listener(|c, _, window, cx| { window.toggle_fullscreen(); window.focus(&c.terminal.focus_handle(cx), cx) }))))
             .child(div().flex_1().min_h_0().w_full().child(self.terminal.clone()))
             .when_some(self.end.clone(), |d, e| d.child(v_flex().w_full().p_3().gap_1().bg(cx.theme().danger.opacity(0.12)).text_sm()
                 .child(div().text_color(cx.theme().danger).child("The machine has stopped with an error")).children(e.words.lines().map(|l| div().child(l.to_string())).collect::<Vec<_>>())))
