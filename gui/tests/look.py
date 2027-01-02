@@ -76,7 +76,7 @@ def main():
     until(lambda: os.path.exists("/tmp/.X11-unix/X77"), "the display")
     # As on a desktop: somebody who manages windows and puts them together. To one that cannot do both the windows leave
     # their title bars.
-    run("dbus-run-session", "xfwm4", "--compositor=on", env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    run("dbus-run-session", "xfwm4", "--compositor=on", env=env, stdout=open(out / "xfwm4.log", "w"), stderr=subprocess.STDOUT)
     until(lambda: "_GTK_FRAME_EXTENTS" in subprocess.run(["xprop", "-root", "_NET_SUPPORTED"], env=env, capture_output=True, text=True).stdout, "xfwm4")
     app = run(str(here / "target/debug/sphyrna-gui"), env=env)
     d = Driver(f"{home}/driver")
