@@ -122,12 +122,14 @@ sudo apt update &amp;&amp; sudo apt install sphyrna</code></pre>
   <p>Add the <a href="rpm/">rpm repository</a>, which is also for openSUSE.</p>
 <pre class="after" tabindex="0"><code>sudo curl -fsSL -o /etc/yum.repos.d/sphyrna.repo https://andpushkin.github.io/sphyrna/rpm/sphyrna.repo
 sudo dnf install sphyrna</code></pre>
+  <h3 class="after">In windows</h3>
+  <p>On a desktop, the package <code>sphyrna-gui</code> adds a <a href="https://github.com/andpushkin/sphyrna/blob/main/docs/GUI.md">window program</a> for machines: a list of them, their settings and their consoles, in the way of VirtualBox. It is in the releases after 0.5.0.</p>
   <h3 class="after">Others</h3>
   <p>Each <a href="https://github.com/andpushkin/sphyrna/releases/latest">release</a> has packages for arm64 and x86-64.</p>
   <table class="stack after">
     <thead><tr><th>Distribution</th><th>After downloading</th></tr></thead>
     <tbody>
-      <tr><th>Arch Linux</th><td><code>sudo pacman -U sphyrna-*.pkg.tar.zst</code></td></tr>
+      <tr><th>Arch Linux</th><td><code>sudo pacman -U sphyrna-[0-9]*.pkg.tar.zst</code></td></tr>
       <tr><th>Alpine</th><td><code>sudo apk add --allow-untrusted ./sphyrna_*.apk</code></td></tr>
       <tr><th>Any other</th><td>The <code>.tar.gz</code> has programs that need no libraries: keep them together</td></tr>
     </tbody>
