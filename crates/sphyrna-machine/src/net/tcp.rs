@@ -16,6 +16,9 @@ pub const RST: u8 = 4;
 pub const ACK: u8 = 16;
 /// The room that the guest is told about at most, and `1 << SHIFT` is the unit.
 const ROOM: usize = 1 << 20;
+/// How much the guest gets before it has acknowledged any of it, whatever it says that it takes: some systems cannot keep that for us, so this program does. Linux
+/// takes less unless it is told otherwise.
+const AHEAD: u32 = 8 << 20;
 const SHIFT: u8 = 5;
 /// Headers in front of data: virtio, Ethernet, IP, TCP.
 const FRONT: u32 = 12 + 14 + 20 + 20;
@@ -239,9 +242,9 @@ impl Flow {
             State::Guest => return None,
             State::Open => {}
         }
-        let sent = self.nxt.wrapping_sub(self.una);
-        if self.readable && !self.over && !self.opening && self.window > sent {
-            let most = (self.window - sent).min(crate::virtio::total(to).saturating_sub(FRONT)).min(65000 / self.mss * self.mss);
+        let (sent, window) = (self.nxt.wrapping_sub(self.una), self.window.min(AHEAD));
+        if self.readable && !self.over && !self.opening && window > sent {
+            let most = (window - sent).min(crate::virtio::total(to).saturating_sub(FRONT)).min(65000 / self.mss * self.mss);
             match ram.peek(&mut self.socket, &part(to, FRONT, most)) {
                 Ok(0) => self.over = true,
                 Ok(n) => {
