@@ -600,6 +600,45 @@ mod tests {
         while !g.nat.flows.is_empty() { if let Some(p) = g.get() { assert_eq!((p.len(), p[47] & FIN), (54, 0)) } assert!(t.elapsed() < Duration::from_secs(10)) }
     }
 
+    /// What a guest does not acknowledge is kept in this program on some systems, so there is an end to it, whatever window the guest announces.
+    #[test]
+    fn a_guest_that_never_acknowledges() {
+        const MOST: u32 = 8 << 20;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut g = Guest::new(vec![]);
+        let SocketAddr::V4(at) = server.local_addr().unwrap() else { unreachable!() };
+        g.nat.names = at;
+        let to = (NAMES, 53);
+        // A window of 1 GiB: 65535 << 14.
+        let mut syn = [&5000u16.to_be_bytes()[..], &53u16.to_be_bytes(), &1000u32.to_be_bytes(), &[0; 4]].concat();
+        syn.extend([7 << 4, SYN, 0xff, 0xff, 0, 0, 0, 0, 2, 4, 5, 0xb4, 1, 3, 3, 14]);
+        g.send_ip(6, to.0, &syn);
+        let theirs = g.tcp(SYN | ACK).0.wrapping_add(1);
+        g.send_tcp(to, 5000, 1001, theirs, ACK, &[]);
+        let (mut s, _) = server.accept().unwrap();
+        let sender = std::thread::spawn(move || { let b = vec![7; 1 << 20]; while s.write_all(&b).is_ok() {} });
+        // Until nothing new comes.
+        let came = |g: &mut Guest| {
+            let (mut most, mut t) = (0, Instant::now());
+            while t.elapsed() < Duration::from_millis(500) && most <= 2 * MOST {
+                let Some(p) = g.get() else { std::thread::sleep(Duration::from_millis(1)); continue };
+                let end = number(&p[38..42]).wrapping_sub(theirs) + p.len() as u32 - 54;
+                if end > most { (most, t) = (end, Instant::now()) }
+            }
+            most
+        };
+        let first = came(&mut g);
+        assert!(first > 0 && first <= MOST, "{first} bytes");
+        // It goes on with the first answer.
+        g.send_tcp(to, 5000, 1001, theirs + first, ACK, &[]);
+        let second = came(&mut g);
+        assert!(second > first && second <= first + MOST, "{second} bytes after {first}");
+        g.send_tcp(to, 5000, 1001, theirs + first, RST, &[]);
+        let t = Instant::now();
+        while !g.nat.flows.is_empty() { g.get(); assert!(t.elapsed() < Duration::from_secs(10)) }
+        sender.join().unwrap()
+    }
+
     #[test]
     fn a_connection_to_the_guest() {
         let door = TcpListener::bind("127.0.0.1:0").unwrap();
