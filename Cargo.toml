@@ -21,6 +21,7 @@ sphyrna-kvm = { path = "crates/sphyrna-kvm" }
 sphyrna-x86 = { path = "crates/sphyrna-x86" }
 sphyrna-a64 = { path = "crates/sphyrna-a64" }
 sphyrna-jit = { path = "crates/sphyrna-jit" }
+sphyrna-whpx = { path = "crates/sphyrna-whpx" }
 sphyrna-thunk = { path = "crates/sphyrna-thunk" }
 sphyrna-linux = { path = "crates/sphyrna-linux" }
 iced-x86 = { version = "1", default-features = false, features = ["std", "decoder", "instr_info", "intel", "encoder", "op_code_info"] }

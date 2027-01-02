@@ -2,10 +2,13 @@
 mod acpi;
 mod apic;
 pub mod boot;
+#[cfg(target_arch = "x86_64")]
+pub mod cpuid;
 mod keyboard;
 mod screen;
 mod seats;
 pub(crate) use screen::colours;
+pub use apic::Message;
 pub use seats::{Processor, Seats};
 
 use crate::kick::Kick;
@@ -28,6 +31,8 @@ enum Carrier {
     Own(Arc<Seats>),
     /// Somebody else, who gets the pin of the I/O APIC.
     Other(Box<dyn FnMut(u32) + Send>),
+    /// Somebody else, who has no I/O APIC and gets what ours sends.
+    Messages(Box<dyn FnMut(Message) + Send>),
 }
 
 /// Memory and devices. What belongs to a processor is in `seats`.
@@ -60,6 +65,10 @@ impl Machine {
     }
     /// A machine whose APICs are somebody else's work.
     pub fn native(memory: u64, processors: usize, raise: Box<dyn FnMut(u32) + Send>) -> std::io::Result<Machine> { Machine::with(memory, processors, Arc::default(), Carrier::Other(raise)) }
+    /// A machine whose local APICs are somebody else's work, but not the I/O APIC.
+    pub fn with_board(memory: u64, processors: usize, send: Box<dyn FnMut(Message) + Send>) -> std::io::Result<Machine> {
+        Machine::with(memory, processors, Arc::default(), Carrier::Messages(send))
+    }
     fn with(memory: u64, processors: usize, kick: Arc<Kick>, carrier: Carrier) -> std::io::Result<Machine> {
         if memory > crate::MOST_MEMORY { return Err(std::io::Error::other("no more than 63 GiB of memory")) }
         Ok(Machine { ram: crate::memory(memory)?, board: apic::Board::new(), serial: serial::Serial::new(kick.clone()),
@@ -96,11 +105,14 @@ impl Machine {
 
     fn raise(&mut self, pin: usize) {
         match &mut self.carrier {
-            Carrier::Own(_) => { let m = self.board.raise(pin); self.send(m) }
             Carrier::Other(f) => f(pin as u32),
+            _ => { let m = self.board.raise(pin); self.send(m) }
         }
     }
-    fn send(&self, m: Option<apic::Message>) { if let (Some(m), Carrier::Own(seats)) = (m, &self.carrier) { seats.send(m, self.user, false) } }
+    fn send(&mut self, m: Option<Message>) {
+        let Some(m) = m else { return };
+        match &mut self.carrier { Carrier::Own(seats) => seats.send(m, self.user, false), Carrier::Messages(f) => f(m), Carrier::Other(_) => {} }
+    }
 
     /// Whether there is text that nobody has seen yet.
     pub fn has_output(&self) -> bool { self.serial.has_output() }
@@ -203,7 +215,22 @@ pub(crate) fn calendar(n: u8, t: u64) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{bridge, calendar};
+    use super::*;
+
+    /// An interrupt of a device goes to the processors as the guest has told the I/O APIC, and waits while that is not so.
+    #[test]
+    fn a_board_without_processors() {
+        let sent = Arc::new(Mutex::new(vec![]));
+        let to = sent.clone();
+        let mut m = Machine::with_board(2 << 20, 1, Box::new(move |m| to.lock().unwrap().push(m))).unwrap();
+        m.raise(4);
+        assert_eq!(*sent.lock().unwrap(), []);
+        m.write(0xfec0_0000, 0x10 + 2 * 4);
+        m.write(0xfec0_0010, 0x41);
+        assert_eq!(std::mem::take(&mut *sent.lock().unwrap()), [Message(0x41)]);
+        m.raise(4);
+        assert_eq!(*sent.lock().unwrap(), [Message(0x41)]);
+    }
 
     #[test]
     fn one_bridge() {
