@@ -94,18 +94,19 @@ def main():
     until(lambda: d.ask("find label:New").get("ok"), "the window")
     picture("empty")
     buttons(d)
-    # A new machine
+    # A new machine, named for what it starts from
+    name = os.path.basename(image).split("-")[0].capitalize() + " test"
     d("click label:New"); d("wait 400")
     d('click id:"Start from"'); d(f"type {image}"); d("wait 300")
-    d("click id:Name"); d("key ctrl-a"); d("type Debian test")
+    d("click id:Name"); d("key ctrl-a"); d(f"type {name}")
     picture("new")
     d("click label:Make")
     made = until(lambda: list(machines.glob("*/machine.json")), "the settings of the machine")[0]
     m = json.loads(made.read_text())
-    assert m["name"] == "Debian test" and made.parent.name == "Debian-test", m
+    assert m["name"] == name and made.parent.name == name.replace(" ", "-"), m
     until(lambda: re.search(words, console()), f"{words!r} on the console", 240)
     windows = until(lambda: (lambda w: w if len(w) == 2 else None)(d("windows")["windows"]), "the window of the machine")
-    def at(window): title[0] = "Debian" if window == machine else "^sphyrna$"; d(f"target {window}")
+    def at(window): title[0] = f"^{name}" if window == machine else "^sphyrna$"; d(f"target {window}")
     # The first one is there from the beginning.
     manager, machine = sorted(w["id"] for w in windows)
     at(machine); picture("machine")
