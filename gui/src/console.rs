@@ -109,7 +109,7 @@ impl Render for Console {
         let state = if self.end.is_some() { "failed" } else if paused { "paused" } else if on { "running" } else { "starting" };
         let button = |id: &'static str, icon: Icon, tip: &'static str| Button::new(id).icon(icon).ghost().small().tooltip(tip).disabled(!on);
         v_flex().size_full().bg(cx.theme().background).text_color(cx.theme().foreground)
-            .child(crate::title::bar(window, h_flex().gap_2().text_sm().child(self.machine.name.clone()).child(div().text_color(cx.theme().muted_foreground).child(state)), move |window, cx| if this.update(cx, |c, cx| c.close(window, cx)) { window.remove_window() }))
+            .child(crate::title::bar(window, h_flex().gap_2().text_sm().child(self.machine.name.clone()).child(div().text_color(cx.theme().muted_foreground).child(state)), move |window, cx| if this.update(cx, |c, cx| c.close(window, cx)) { window.remove_window() }, cx))
             .child(h_flex().w_full().px_2().py_1().gap_1().border_b_1().border_color(cx.theme().border)
                 .child(if paused { button("resume", IconName::Play.into(), "Go on") } else { button("pause", IconName::Pause.into(), "Pause") }
                     .on_click(cx.listener(move |c, _, window, cx| c.tell(if paused { Order::Resume } else { Order::Pause }, window, cx))))
