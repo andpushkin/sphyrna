@@ -1,3 +1,5 @@
+<img src="gui/assets/logo.svg" alt="A hammerhead shark, the logo of sphyrna" width="128" align="right">
+
 # sphyrna
 
 [![CI](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml/badge.svg)](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml)
