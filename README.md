@@ -6,6 +6,9 @@ In percent of the speed that the same source has on that computer without sphyrn
 
 | Commit | machine arm64, on arm64 | machine x86-64, on arm64 | program 32-bit SSE, on arm64 | program 32-bit x87, on arm64 | program x86-64-v1, on arm64 | program x86-64-v3, on arm64 | machine arm64, on x86-64 | machine x86-64, on x86-64 | Slower or failed |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|---|
+| 2027-01-01 [`935d4a170`](https://github.com/andpushkin/sphyrna/commit/935d4a170257d0cf18509d5635d51f1a8d431669) | 42 % (+0.1 %) | 37 % (+0.5 %) | 45 % (+0.0 %) | 12 % (+0.0 %) | 74 % (+1.3 %) | 80 % (-0.0 %) | 48 % (+0.2 %) | 105 % (-0.0 %) |  |
+| 2027-01-01 [`c74cfce21`](https://github.com/andpushkin/sphyrna/commit/c74cfce21d2e040fab9554c2f600218db215b8e0) | 42 % (+0.1 %) | 37 % (+0.9 %) | 45 % (+0.1 %) | 12 % (-0.2 %) | 75 % (+0.1 %) | 80 % (+0.0 %) | 68 % (+0.5 %) | 142 % (+0.3 %) |  |
+| 2027-01-01 [`3f98bf8a5`](https://github.com/andpushkin/sphyrna/commit/3f98bf8a52060a6f9287e5704391ee9e7a14fb74) | 43 % (+0.1 %) | 38 % (-0.3 %) | 45 % (-0.2 %) | 12 % (-0.4 %) | 75 % (-0.0 %) | 80 % (-0.0 %) | 48 % (-0.5 %) | 104 % (+0.6 %) |  |
 | 2027-01-01 [`f9fc3f278`](https://github.com/andpushkin/sphyrna/commit/f9fc3f27863b3ed46cce2b89c85644311982161c) | 42 % (+0.1 %) | 37 % (-0.5 %) | 45 % (+0.2 %) | 12 % (-0.4 %) | 74 % (+0.3 %) | 80 % (+0.0 %) | 68 % (+0.0 %) | 138 % (+0.5 %) |  |
 | 2027-01-01 [`98b099144`](https://github.com/andpushkin/sphyrna/commit/98b099144ec26949bc653ff5979090e010666c55) | 42 % (+0.3 %) | 37 % (+0.3 %) | 45 % (+0.2 %) | 12 % (+0.1 %) | 75 % (-1.3 %) | 80 % (-0.0 %) | 66 % (-1.8 %) | 138 % (-0.0 %) |  |
 | 2027-01-01 [`808d39a14`](https://github.com/andpushkin/sphyrna/commit/808d39a1403687985277979a7d888038a8adec54) | 43 % (+0.0 %) | 38 % (-0.1 %) | 50 % (-1.4 %) | 13 % (+1.5 %) | 71 % (-0.4 %) | 79 % (+0.1 %) | 66 % (-1.8 %) | 136 % (-0.2 %) |  |
