@@ -24,6 +24,13 @@ def near(p, name=None):
     os.makedirs(os.path.dirname(to), exist_ok=True)
     if not os.path.exists(to) or os.path.getsize(to) != os.path.getsize(p): part = f"{to}.{os.getpid()}"; shutil.copyfile(p, part); os.replace(part, to)
     return to
+def in_old_console(command):
+    """The same in a console that does not understand codes for terminals until a program asks for it."""
+    program, options = path(command[0]).replace("'", "''"), subprocess.list2cmdline(command[1:]).replace("'", "''")
+    # PowerShell's own way to start a program would change that again.
+    return ["powershell.exe", "-NoProfile", "-Command", "$k = Add-Type -Name K -Namespace W -PassThru -MemberDefinition '[DllImport(\"kernel32\")] public static extern IntPtr GetStdHandle(int n); "
+            "[DllImport(\"kernel32\")] public static extern bool SetConsoleMode(IntPtr h, uint m);'; [void]$k::SetConsoleMode($k::GetStdHandle(-11), 3); "
+            f"$i = [Diagnostics.ProcessStartInfo]::new('{program}', '{options}'); $i.UseShellExecute = $false; $p = [Diagnostics.Process]::Start($i); $p.WaitForExit(); exit $p.ExitCode"]
 def left_over():
     """The numbers of all sphyrna.exe that run."""
     return [int(l.split('","')[1]) for l in ask("tasklist.exe", "/fo", "csv", "/nh", "/fi", "imagename eq sphyrna.exe").splitlines() if l.startswith('"')]

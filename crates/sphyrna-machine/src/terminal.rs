@@ -7,9 +7,9 @@ pub use sphyrna_host::terminal::{lines, raw};
 
 /// Call this before the program ends.
 pub fn restore() {
+    // Go on below the screen. Before the rest, as a console of Windows may not understand this afterwards.
+    if DRAWN.swap(false, Relaxed) { let _ = sphyrna_host::terminal::write(b"\x1b[0m\x1b[?25h\x1b[999;1H\r\n"); }
     sphyrna_host::terminal::restore();
-    // Go on below the screen.
-    if DRAWN.load(Relaxed) { let _ = sphyrna_host::terminal::write(b"\x1b[0m\x1b[?25h\x1b[999;1H\r\n"); }
 }
 static DRAWN: AtomicBool = AtomicBool::new(false);
 

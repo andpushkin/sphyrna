@@ -16,7 +16,7 @@
 Needs curl. The images are kept in target/machine."""
 import codecs, fcntl, os, pty, re, select, struct, subprocess, sys, termios, time
 from download import WORK, fetch
-from windows import near, path
+from windows import WINDOWS, in_old_console, near, path
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SPHYRNA = os.environ.get("SPHYRNA", os.path.join(ROOT, "target/release/sphyrna"))
 LIMIT = float(os.environ.get("LIMIT", 300))
@@ -88,6 +88,7 @@ def main():
         what = ["--kernel", from_cd(image, "boot/vmlinuz-virt"), "--initrd", from_cd(image, "boot/initramfs-virt"), "--disk", image + ",ro",
                 "--append", "modules=loop,squashfs,sd-mod,usb-storage console=ttyS0 quiet"]
     command = [SPHYRNA, "boot", *what, "--net", *options, *os.environ.get("OPTIONS", "").split()]
+    if WINDOWS: command = in_old_console(command)
     start = time.monotonic()
     pid, fd = pty.fork()
     if pid == 0:
@@ -121,6 +122,8 @@ def main():
     if not failed and ends:
         while more(): pass
         if time.monotonic() - start >= LIMIT: failed = "power off"
+        # Codes for the terminal that come when it does not understand them any more are text.
+        elif "[999;1H" in said + plain(rest): failed = "a clean terminal"
     if failed or not ends:
         try: os.write(fd, b"\x01x")
         except OSError: pass
