@@ -64,7 +64,7 @@ The last two cannot take the graphics and C libraries of an arm64 computer for x
 On x86-64, sphyrna is fast only if you may open `/dev/kvm`.
 
 On a desktop, `sudo apt install sphyrna-gui` (or `dnf`) adds a [window program](docs/GUI.md) for machines, in the way of
-VirtualBox. It is in the releases after 0.5.0.
+VirtualBox.
 
 Every [CI run](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml?query=branch%3Amain) builds all of them, too: open the
 newest one and take `packages-arm64` or `packages-amd64` under *Artifacts* (GitHub asks for a login).

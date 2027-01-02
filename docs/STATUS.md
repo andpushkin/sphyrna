@@ -336,7 +336,7 @@ QEMU (as a cortex-a57) had not got there after 55 s.
 
 Ubuntu 26.04 with Python as its first program. Each job alone, and then eight of it at the same time, in seconds. The best of three, one machine after the other by turns:
 
-- **Measured with:** the laptop, Linux 7.0.0-56-generic, sphyrna after 0.5.0, QEMU 8.2.2 (TCG, `thread=multi` for more than one). The laptop has six fast processors with two threads each, eight
+- **Measured with:** the laptop, Linux 7.0.0-56-generic, sphyrna 0.6.0, QEMU 8.2.2 (TCG, `thread=multi` for more than one). The laptop has six fast processors with two threads each, eight
   slower ones and two slow ones. Which of them are used was left to Linux
 - **Again:** `tests/bench/jobs.py arm64 CPUS [qemu]`. For QEMU `KERNEL` has to be an unpacked `Image`; here both had that
 
@@ -465,7 +465,7 @@ then runs out of 25 minutes.
 
 All three boot the same disk, Ubuntu 26.04's minimal image with its own boot loader, and the same jobs run in it then. They take turns, five times. The best of each, and in brackets the worst, in seconds:
 
-- **Measured with:** the laptop, Linux 7.0.0-56-generic, sphyrna after 0.5.0, QEMU 8.2.2 with KVM, VirtualBox 7.2.24; Linux 7.0.0-48-generic in the machine, with eight processors and 4 GiB. The desktop of the
+- **Measured with:** the laptop, Linux 7.0.0-56-generic, sphyrna 0.6.0, QEMU 8.2.2 with KVM, VirtualBox 7.2.24; Linux 7.0.0-48-generic in the machine, with eight processors and 4 GiB. The desktop of the
   laptop was in use
 - **Again:** `tests/bench/machines_host_x86-64.py`. On Linux 7.0 VirtualBox has to be 7.2.8 or later: the module of 7.0.16, which Ubuntu 24.04 has, cannot be built there
 
