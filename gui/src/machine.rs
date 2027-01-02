@@ -203,7 +203,7 @@ pub fn describe(file: &Path) -> Result<String, String> {
 /// What kind of computer can start from this disk or CD. `None` if none can.
 pub fn system_on(file: &Path) -> Option<&'static str> {
     let f = File::open(file).ok().filter(|f| f.metadata().is_ok_and(|m| m.is_file()))?;
-    Some(sphyrna_machine::uefi::guest(&f).ok()??.architecture)
+    Some(sphyrna_machine::uefi::guest(&std::sync::Arc::new(sphyrna_host::disk::Image::from_file(f))).ok()??.architecture)
 }
 /// As people write it.
 pub fn spelled(architecture: &str) -> &'static str { if architecture == "aarch64" { "arm64" } else { "x86-64" } }

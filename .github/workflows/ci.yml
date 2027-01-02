@@ -314,7 +314,7 @@ jobs:
         if: always()
         run: |
           powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name; (Get-CimInstance Win32_OperatingSystem).Caption"
-          unzip -q dist/*.zip && mv sphyrna-*/sphyrna.exe .
+          python -m zipfile -e dist/*.zip . && mv sphyrna-*-windows-x86_64/sphyrna.exe .
           for n in 1 4; do python tests/bench/small.py run small ./sphyrna.exe --cpus $n || bad=1; done; [ -z "${bad:-}" ]
       - name: Install it, use it, uninstall it
         if: always()

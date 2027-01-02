@@ -7,17 +7,20 @@ set -euo pipefail
 setup=$1
 version=$(basename "$setup" | cut -d- -f2)
 export MSYS2_ARG_CONV_EXCL='*' WINEDEBUG=-all
-if [ -n "${WINEPREFIX:-}" ]; then run() { wine "$@"; }; elif [ "${CI:-}" = true ]; then run() { "$@"; }; else echo "only in CI or in the container"; exit 1; fi
 folder='C:\sphyrna test\with a space'
+# The same as this shell calls it. To ask `cmd` about a path with spaces is no good: the two quote in different ways.
+if [ -n "${WINEPREFIX:-}" ]; then run() { wine "$@"; }; here="$WINEPREFIX/drive_c/sphyrna test/with a space"
+elif [ "${CI:-}" = true ]; then run() { "$@"; }; here=$(cygpath -u "$folder")
+else echo "only in CI or in the container"; exit 1; fi
 key='HKCU\Environment'
 bad() { echo "WRONG: $*"; exit 1; }
 # Kind and value of the PATH, as it is in the registry.
 path() { { run reg query "$key" /v Path 2>/dev/null || true; } | tr -d '\r' | sed -n 's/^ *Path  *\(REG_[A-Z_]*\) \{0,4\}//;T;p' ; }
 kind() { { run reg query "$key" /v Path 2>/dev/null || true; } | tr -d '\r' | sed -n 's/^ *Path  *\(REG_[A-Z_]*\).*/\1/p'; }
-install() { run "$setup" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER "/DIR=$folder" "$@"; }
+install() { run "$setup" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER "/DIR=$folder" "$@"; there || bad "nothing was installed"; }
 # The uninstaller goes on after it has started a copy of itself, and removes itself and the folder last. Until then nothing may be installed there.
 uninstall() { run "$folder\\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART; for _ in $(seq 60); do there || return 0; sleep 0.5; done; bad "the folder is still there"; }
-there() { run cmd /c "if exist \"$folder\" (exit 0) else (exit 1)"; }
+there() { [ -e "$here" ]; }
 count() { path | grep -oiF "$folder" | wc -l; }
 
 while IFS='|' read -r k v; do

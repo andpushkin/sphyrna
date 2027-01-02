@@ -6842,6 +6842,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sphyrna-bridge",
+ "sphyrna-host",
  "sphyrna-machine",
 ]
 
