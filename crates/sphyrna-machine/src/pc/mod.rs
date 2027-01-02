@@ -149,10 +149,6 @@ impl Machine {
         }
         any
     }
-    /// Pages with what the guest reads from its virtio devices, and where they belong. They are always up to date, so that it can read them itself.
-    pub fn pages(&mut self) -> std::io::Result<Vec<(u64, *mut u8)>> {
-        self.windows.iter_mut().enumerate().map(|(k, w)| Ok((WINDOWS + 0x1000 * k as u64, w.show()?))).collect()
-    }
     /// Take in what happened on other threads.
     pub fn poll(&mut self) {
         if self.serial.poll() { self.raise(4) }

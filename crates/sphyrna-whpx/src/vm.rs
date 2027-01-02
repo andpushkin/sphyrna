@@ -6,6 +6,7 @@ use sphyrna_machine::pc::{boot::Start, cpuid::{describe, Leaf}, Machine, Message
 use sphyrna_machine::LOOK;
 use sphyrna_mem::{End, Ram};
 use std::arch::x86_64::__cpuid_count;
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::io::{Error, Result};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
@@ -34,11 +35,11 @@ impl Partition {
     }
 }
 
-/// How often a machine left the processor and why, and how long that took, for `SPHYRNA_STATS`. The first four are calls of the hypervisor, some
+/// How often a machine left the processor and why, and how long that took, for `SPHYRNA_STATS`. The first five are calls of the hypervisor, some
 /// of them on behalf of the others.
 #[derive(Clone, Copy)]
-enum Count { Run, Registers, Interrupt, Map, PortIn, PortOut, Read, Call, Write, Cpuid }
-const COUNTS: [&str; 10] = ["run", "registers", "interrupt", "map", "port in", "port out", "device read", "device call", "device write", "cpuid"];
+enum Count { Run, Registers, Interrupt, Map, Populate, PortIn, PortOut, Read, Call, Write, Cpuid }
+const COUNTS: [&str; 11] = ["run", "registers", "interrupt", "map", "populate", "port in", "port out", "device read", "device call", "device write", "cpuid"];
 #[derive(Default)]
 struct Stats([(AtomicU64, AtomicU64); COUNTS.len()]);
 impl std::fmt::Display for Stats {
@@ -47,12 +48,6 @@ impl std::fmt::Display for Stats {
             .map(|(name, n, time)| format!("{name} {n} of {:.1} us", time as f64 / n as f64 / 1e3)).collect();
         f.write_str(&all.join(", "))
     }
-}
-
-/// TEMPORARY, to compare in CI: SPHYRNA_TRY=watch,pages,hv=HEX,populate=MIB
-fn attempt(name: &str) -> Option<u64> {
-    let v = std::env::var("SPHYRNA_TRY").ok()?;
-    v.split(',').find_map(|p| { let (k, v) = p.split_once('=').unwrap_or((p, "1")); (k == name).then(|| u64::from_str_radix(v, 16).unwrap()) })
 }
 
 impl Vm {
@@ -70,10 +65,16 @@ impl Vm {
         // SAFETY: zeros are valid, and there is room for the answer.
         let mut b: WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS = unsafe { std::mem::zeroed() };
         check("features for guests of Hyper-V", unsafe { (api.capability)(WHvCapabilityCodeSyntheticProcessorFeaturesBanks, &raw mut b as _, size_of_val(&b) as u32, &mut 0) })?;
-        // A hypervisor, of this kind; its counter, hypercalls, numbers of processors, the page for the counter, and frequencies.
-        const WANTED: u64 = 1 | 1 << 1 | 1 << 3 | 1 << 7 | 1 << 8 | 1 << 9 | 1 << 11;
+        // By their numbers in WHV_SYNTHETIC_PROCESSOR_FEATURES: a hypervisor, of this kind; its counter, interrupts and timers of its own, registers
+        // for the APIC, hypercalls, numbers of processors, the page for the counter, frequencies; timers that interrupt by themselves, and calls to flush the
+        // TLB of other processors and to interrupt several at once. With the last ones programs start 7 % faster on four processors.
+        const WANTED: u64 = {
+            let (all, mut v, mut k) = ([0, 1, 3, 4, 5, 6, 7, 8, 9, 11, 15, 18, 22, 24, 25, 26], 0, 0);
+            while k < all.len() { v |= 1 << all[k]; k += 1 }
+            v
+        };
         // SAFETY: both forms are the same numbers.
-        b.Anonymous.AsUINT64 = [unsafe { b.Anonymous.AsUINT64[0] } & attempt("hv").unwrap_or(WANTED)];
+        b.Anonymous.AsUINT64 = [unsafe { b.Anonymous.AsUINT64[0] } & WANTED];
         b.BanksCount = 1;
         v.property("features for guests of Hyper-V", WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks, &b)?;
 
@@ -103,31 +104,9 @@ impl Vm {
     /// Run until the guest switches off.
     pub fn run(self, mut m: Machine, start: Start) -> Result<End> {
         let (v, ram) = (self.partition, m.ram.clone());
-        for (at, len) in ram.pieces() {
-            // SAFETY: the memory stays until the partition is gone: see below.
-            check("the memory", v.count(Count::Map, || unsafe { (v.api.map)(v.p, ram.host(at, len).unwrap() as _, at, len, WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute) }))?
-        }
-        if attempt("pages").is_some() {
-            for (at, p) in m.pages()? {
-                // SAFETY: these pages stay as long as the program.
-                check("pages of devices", unsafe { (v.api.map)(v.p, p as _, at, 4096, WHvMapGpaRangeFlagRead) })?
-            }
-        }
-        if let Some(most) = attempt("populate") {
-            let t = Instant::now();
-            let mut left = most << 20;
-            for (at, len) in ram.pieces() {
-                let n = len.min(left);
-                left -= n;
-                let (r, a) = (WHV_MEMORY_RANGE_ENTRY { GuestAddress: at, SizeInBytes: n }, WHV_ADVISE_GPA_RANGE_POPULATE { AccessType: WHvMemoryAccessWrite, ..Default::default() });
-                if n > 0 { check("populate", unsafe { (v.api.advise)(v.p, &r, 1, WHvAdviseGpaRangeCodePopulate, &a as *const _ as _, size_of_val(&a) as u32) })? }
-            }
-            if v.stats.is_some() { eprintln!("sphyrna: populate took {:?}", t.elapsed()) }
-        }
-        let watch = attempt("watch").is_some();
-        if watch { m.watch() }
+        m.watch();
         let kick = m.kick.clone();
-        let all = Arc::new(Shared { machine: Mutex::new(m), ram: ram.clone(), broken: OnceLock::new(), over: AtomicBool::new(false) });
+        let all = Arc::new(Shared { machine: Mutex::new(m), ram: ram.clone(), broken: OnceLock::new(), over: AtomicBool::new(false), given: Mutex::default() });
         let own = |n| answers(n, self.processors as u32).into_iter().filter(|a| OWN.contains(&a.Function)).collect();
         let processor = |n| Processor { v: v.clone(), n: n as u32, all: all.clone(), answers: own(n as u32), decoder: None, #[cfg(test)] test: self.test.clone() };
         processor(0).start(&start)?;
@@ -149,12 +128,11 @@ impl Vm {
         // What other threads have done for the devices is seen here.
         let end = loop {
             kick.sleep(Duration::from_secs(10));
-            if watch {
-                let mut last = Instant::now();
-                while last.elapsed() < LOOK && !all.over.load(SeqCst) {
-                    if all.machine.lock().unwrap().look() { last = Instant::now() }
-                    for _ in 0..20 { std::hint::spin_loop() }
-                }
+            // Where there was work, there is more soon. The guest needs to tell nothing of it as long as somebody looks.
+            let mut last = Instant::now();
+            while last.elapsed() < LOOK && !all.over.load(SeqCst) {
+                if all.machine.lock().unwrap().look() { last = Instant::now() }
+                for _ in 0..20 { std::hint::spin_loop() }
             }
             let mut m = all.machine.lock().unwrap();
             m.poll();
@@ -216,7 +194,26 @@ fn answers(n: u32, all: u32) -> Vec<WHV_X64_CPUID_RESULT2> {
 }
 
 /// What all threads of a machine use.
-struct Shared { machine: Mutex<Machine>, ram: Arc<Ram>, broken: OnceLock<Error>, over: AtomicBool }
+struct Shared { machine: Mutex<Machine>, ram: Arc<Ram>, broken: OnceLock<Error>, over: AtomicBool,
+    /// Where the pieces of memory begin that the guest has already.
+    given: Mutex<HashSet<u64>>,
+}
+/// The guest gets its memory in pieces of this size, each when it is used for the first time. All at once would take it away from Windows, used or not; and if
+/// it only could be used, every page would stop the guest for a moment when it is: then Linux needs 0.48 instead of 0.30 s to boot, and nested 1.6 instead of 0.6 s.
+const PIECE: u64 = 2 << 20;
+
+/// The guest gets this part of its memory.
+fn give(v: &Partition, ram: &Ram, at: u64, len: u64) -> Result<()> {
+    let host = ram.host(at, len).ok_or_else(|| Error::other("no such memory"))?;
+    // SAFETY: the memory stays until the partition is gone: see the end of `run`. The rest is only read.
+    unsafe {
+        check("the memory", v.count(Count::Map, || (v.api.map)(v.p, host as _, at, len, WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute)))?;
+        let (r, a) = (WHV_MEMORY_RANGE_ENTRY { GuestAddress: at, SizeInBytes: len }, WHV_ADVISE_GPA_RANGE_POPULATE { AccessType: WHvMemoryAccessWrite, ..Default::default() });
+        // Only advice: without it every page comes when it is used.
+        let _ = v.count(Count::Populate, || (v.api.advise)(v.p, &r, 1, WHvAdviseGpaRangeCodePopulate, &a as *const _ as _, size_of_val(&a) as u32));
+    }
+    Ok(())
+}
 
 struct Processor {
     v: Arc<Partition>,
@@ -293,6 +290,8 @@ impl Processor {
                 }
                 // SAFETY: as above.
                 WHvRunVpExitReasonMemoryAccess => {
+                    // SAFETY: the reason says so.
+                    if self.more_memory(unsafe { e.Anonymous.MemoryAccess.Gpa })? { continue }
                     // SAFETY: the reason says so, and both forms are the same number.
                     let (a, how) = unsafe { (&e.Anonymous.MemoryAccess, e.Anonymous.MemoryAccess.AccessInfo.AsUINT32) };
                     v.count(if how & 3 != 1 { Count::Read } else if call(a.Gpa) { Count::Call } else { Count::Write }, || self.memory(&e.VpContext, a))?
@@ -305,6 +304,16 @@ impl Processor {
                 reason => return Err(Error::other(format!("the hypervisor stopped with reason {reason:#x} at {:#x}", e.VpContext.Rip))),
             }
         }
+    }
+    /// If there is memory at this address, the guest has it after this, with what is around it: pages that come one by one cost much more.
+    fn more_memory(&self, at: u64) -> Result<bool> {
+        let ram = &self.all.ram;
+        let Some((first, len)) = ram.pieces().into_iter().find(|p| (p.0..p.0 + p.1).contains(&at)) else { return Ok(false) };
+        let (begin, end) = ((at & !(PIECE - 1)).max(first), ((at | (PIECE - 1)) + 1).min(first + len));
+        // Another processor may have been here a moment ago.
+        let mut given = self.all.given.lock().unwrap();
+        if given.insert(begin) { give(&self.v, ram, begin, end - begin)? }
+        Ok(true)
     }
     fn cpuid(&self, c: &WHV_VP_EXIT_CONTEXT, a: &WHV_X64_CPUID_ACCESS_CONTEXT) -> Result<()> {
         let (f, index) = (a.Rax as u32, a.Rcx as u32);
@@ -508,6 +517,9 @@ mod tests {
             0x0f, 0xa2,                   // cpuid
             0x89, 0x5f, 20,               // mov [rdi + 20], ebx
             0x89, 0x57, 24,               // mov [rdi + 24], edx
+            0xbf, 0, 0xf0, 0xff, 0,       // mov edi, 0xfff000
+            0x89, 0x1f,                   // mov [rdi], ebx
+            0x89, 0x5f, 4,                // mov [rdi + 4], ebx
         ][..], &OFF].concat();
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let Some((vm, m, start)) = machine(&code) else { return };
@@ -515,6 +527,9 @@ mod tests {
         assert_eq!(vm.run(m, start).unwrap(), End::Off);
         let count = |what: Count| v.stats.as_ref().unwrap().0[what as usize].0.load(Relaxed);
         assert_eq!([Count::PortIn, Count::PortOut, Count::Read, Count::Call, Count::Write, Count::Cpuid].map(count), [1, 2, 1, 0, 0, 2]);
+        // Of its 16 MiB it got the first 2 and the last 2, each once.
+        assert_eq!([Count::Map, Count::Populate].map(count), [2, 2]);
+        assert_eq!(ram.read::<u64>(0xff_f000), 2 << 32 | 2);
         let said = |k: u64| ram.read::<u32>(0x2_0000 + 4 * k);
         assert_eq!((said(0) >> 16, said(1) >> 31), (2, 1));
         assert_eq!((said(2), said(3), said(4)), (0, 0x20, u32::from_le_bytes(*b"virt")));

@@ -7,7 +7,8 @@
    image.py i386    the same for 32-bit x86. Its boot loader needs a BIOS or a 32-bit UEFI, so its kernel is started without it
    image.py --fetch alpine   only gets the image, and says where it is
 
-   SPHYRNA    the program to test, by default target/release/sphyrna
+   SPHYRNA    the program to test, by default target/release/sphyrna. In WSL this can be sphyrna.exe: see windows.py
+   FOLDER     with sphyrna.exe: where the image is, in the folder of windows.py
    OPTIONS    more options for it
    INSTALLER  not empty: the small CD also has to get a whole CD of 2 GB and start its installer. Needs 7 GB of memory
    LIMIT      how many seconds all of it may take, by default 300
@@ -15,6 +16,7 @@
 Needs curl. The images are kept in target/machine."""
 import codecs, fcntl, os, pty, re, select, struct, subprocess, sys, termios, time
 from download import WORK, fetch
+from windows import near, path
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SPHYRNA = os.environ.get("SPHYRNA", os.path.join(ROOT, "target/release/sphyrna"))
 LIMIT = float(os.environ.get("LIMIT", 300))
@@ -80,7 +82,7 @@ def main():
     guest = sys.argv[1] if sys.argv[1:] else "x86-64"
     *source, options, steps, ends = GUESTS[guest]
     image = fetch(*source)
-    what = [image]
+    what = [path(near(image, os.path.join(os.environ.get("FOLDER", ""), os.path.basename(image))))]
     if guest == "i386":
         what = ["--kernel", from_cd(image, "boot/vmlinuz-virt"), "--initrd", from_cd(image, "boot/initramfs-virt"), "--disk", image + ",ro",
                 "--append", "modules=loop,squashfs,sd-mod,usb-storage console=ttyS0 quiet"]

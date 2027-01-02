@@ -20,7 +20,8 @@ VersionInfoVersion={#Version}
 OutputBaseFilename=sphyrna-{#Version}-windows-{#Arch}-setup
 ArchitecturesAllowed={#Computers}
 ArchitecturesInstallIn64BitMode={#Computers}
-MinVersion=10.0.17763
+; 20H2: the first one that can give a machine its memory ahead of use.
+MinVersion=10.0.19042
 ; For this user, without an administrator. Who wants it for all users can say so.
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog commandline
