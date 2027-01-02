@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""How fast an x86-64 machine is on an x86-64 computer: in sphyrna, whose machine KVM runs, and in VirtualBox.
+"""How fast an x86-64 machine is on an x86-64 computer: in sphyrna and in QEMU, whose machines KVM runs, and in VirtualBox.
 
-   tests/bench/virtualbox_host_x86-64.py [sphyrna] [virtualbox]      without a name, both
+   tests/bench/machines_host_x86-64.py [sphyrna] [qemu] [virtualbox]      without a name, all three
 
-Both boot the same disk, Ubuntu 26.04's minimal image, with its own boot loader, and the same jobs run by themselves then:
+All boot the same disk, Ubuntu 26.04's minimal image, with its own boot loader, and the same jobs run by themselves then:
 
    boot      from the start of the program until Ubuntu has started its services
    loop      Python, 20 million rounds of a loop; one processor
@@ -13,23 +13,25 @@ Both boot the same disk, Ubuntu 26.04's minimal image, with its own boot loader,
    7-Zip     packs 300 MB of the kernel's sources, with all processors of the machine
    kernel    builds a small Linux kernel (tinyconfig for x86-64) in memory, with make -j$CPUS
 
-All is timed by the clock of this computer. The two take turns RUNS times and the best result of each counts. Nothing that a machine
+All is timed by the clock of this computer. They take turns RUNS times and the best result of each counts. Nothing that a machine
 writes to the disk is kept. arm64 is not here, since VirtualBox runs only machines of the computer's own kind.
 
-   SPHYRNA  the program, by default target/release/sphyrna     RUNS    by default 3
+   SPHYRNA  the program, by default target/release/sphyrna     RUNS    by default 5
+   QEMU     by default qemu-system-x86_64                      OVMF    the directory of its firmware, by default /usr/share/OVMF
    WORK     where files are kept, by default target/bench      CPUS    processors of the machine, by default 8 or what FAST has
    KERNEL   the version to build, by default 6.18.71           MEMORY  of the machine, in MiB, by default 4096
    LIMIT    seconds for one machine, by default 900
    FAST     the processors to use, by default all that are about as fast as the fastest
 
-Needs curl, qemu-img, /dev/kvm, 15 GB of disk, and for VirtualBox its kernel module: on Linux 7.0 that
+Needs curl, qemu-img, /dev/kvm, 15 GB of disk, for QEMU the firmware OVMF, and for VirtualBox its kernel module: on Linux 7.0 that
 of 7.2.8 or later. No root. The first time it makes the disk, with sphyrna:
 it installs GCC and 7-Zip from Ubuntu. VirtualBox gets settings of its own in $WORK, so that your machines are not touched.
 For numbers that mean something, nothing else should run."""
 import glob, hashlib, http.server, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
-if sys.argv[1:] and not set(sys.argv[1:]) <= {"sphyrna", "virtualbox"}: sys.exit(__doc__)
+ALL = ("sphyrna", "qemu", "virtualbox")
+if not set(sys.argv[1:]) <= set(ALL): sys.exit(__doc__)
 if os.uname().machine != "x86_64": sys.exit("this is for x86-64 computers")
-ENGINES = [e for e in ("sphyrna", "virtualbox") if e in (sys.argv[1:] or ("sphyrna", "virtualbox"))]
+ENGINES = [e for e in ALL if e in (sys.argv[1:] or ALL)]
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 def setting(name, default): return type(default)(os.environ.get(name) or default)
 def fast():
@@ -40,8 +42,9 @@ def fast():
         except OSError: speeds[n] = 0
     return ",".join(str(n) for n in sorted(speeds) if speeds[n] >= 0.9 * max(speeds.values()))
 SPHYRNA = os.path.abspath(setting("SPHYRNA", os.path.join(ROOT, "target/release/sphyrna")))
+QEMU, OVMF = setting("QEMU", "qemu-system-x86_64"), setting("OVMF", "/usr/share/OVMF")
 WORK = os.path.abspath(setting("WORK", os.path.join(ROOT, "target/bench")))
-KERNEL, RUNS, MEMORY, LIMIT, FAST = setting("KERNEL", "6.18.71"), setting("RUNS", 3), setting("MEMORY", 4096), setting("LIMIT", 900), setting("FAST", fast())
+KERNEL, RUNS, MEMORY, LIMIT, FAST = setting("KERNEL", "6.18.71"), setting("RUNS", 5), setting("MEMORY", 4096), setting("LIMIT", 900), setting("FAST", fast())
 ALLOWED = {n for p in FAST.split(",") for n in range(int(p.split("-")[0]), int(p.split("-")[-1]) + 1)}
 CPUS = setting("CPUS", min(8, len(ALLOWED)))
 UBUNTU, IMAGE = "https://cloud-images.ubuntu.com/minimal/releases/resolute/release", "ubuntu-26.04-minimal-cloudimg-amd64.img"
@@ -105,7 +108,7 @@ tar -xf /bench/linux.tar -C /bench/linux --strip-components=1
 head -c 1G /bench/linux.tar >/bench/data; rm /bench/linux.tar
 python3 -c 'import sys, shutil, urllib.request; shutil.copyfileobj(urllib.request.urlopen(sys.argv[1]), sys.stdout.buffer)' URLstarter >/bench/starter
 chmod +x /bench/starter
-# Nothing that looks for the card or the disk of one of the two, and nothing that works at times of its own.
+# Nothing that looks for the card or the disk of one of them, and nothing that works at times of its own.
 rm -f /etc/netplan/*; printf 'network: {version: 2, ethernets: {any: {match: {name: "e*"}, dhcp4: true}}}\n' >/etc/netplan/50-bench.yaml
 chmod 600 /etc/netplan/50-bench.yaml
 touch /etc/cloud/cloud-init.disabled
@@ -173,12 +176,20 @@ def listen(lines, kill, limit, log):
 def pinned(): os.sched_setaffinity(0, ALLOWED)
 def sphyrna(*options): return subprocess.Popen([SPHYRNA, "boot", *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=pinned)
 
+def qemu():
+    """What one has to ask for to have it fast: KVM, the computer's own processor, devices of virtio. The rest is as QEMU has it by default."""
+    shutil.copy(os.path.join(OVMF, "OVMF_VARS_4M.fd"), "machines-vars.fd")
+    return subprocess.Popen([QEMU, "-nodefaults", "-no-user-config", "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", str(CPUS), "-m", str(MEMORY), "-display", "none", "-serial", "stdio",
+        "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF}/OVMF_CODE_4M.fd", "-drive", "if=pflash,format=raw,file=machines-vars.fd",
+        "-drive", "if=virtio,format=raw,file=machines-copy.raw", "-nic", "user,model=virtio-net-pci"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=pinned)
+
 def prepare(url):
     made = hashlib.sha256((STARTER + SETUP + KERNEL + IMAGE).encode()).hexdigest()[:12]
-    disk = f"virtualbox-{made}.raw"
+    disk = f"machines-{made}.raw"
     if os.path.exists(disk): return disk
     fetch(UBUNTU, IMAGE, "SHA256SUMS"); fetch(KERNELS, SOURCE, "sha256sums.asc")
-    say("making the disk, which takes some minutes; see", os.path.join(WORK, "virtualbox-prepare.log"))
+    say("making the disk, which takes some minutes; see", os.path.join(WORK, "machines-prepare.log"))
     subprocess.run(["qemu-img", "convert", "-O", "raw", IMAGE, disk + ".part"], check=True)
     os.truncate(disk + ".part", 10 << 30)
     setup = SETUP.replace("URL", url)
@@ -188,8 +199,8 @@ def prepare(url):
     p = sphyrna(disk + ".part", "--cpus", str(CPUS), "--memory", str(MEMORY), "--net", "--append",
                 # A login prompt takes the serial port from all others.
                 f"console=ttyS0 systemd.mask=serial-getty@ttyS0.service ds=nocloud;s={url}")
-    ready = any([l == "BENCH ready" for _, l in listen(p.stdout, p.kill, 1800, "virtualbox-prepare.log")])
-    if p.wait() or not ready: sys.exit(f"the disk could not be made; see {WORK}/virtualbox-prepare.log")
+    ready = any([l == "BENCH ready" for _, l in listen(p.stdout, p.kill, 1800, "machines-prepare.log")])
+    if p.wait() or not ready: sys.exit(f"the disk could not be made; see {WORK}/machines-prepare.log")
     os.rename(disk + ".part", disk)
     return disk
 
@@ -241,14 +252,15 @@ class VirtualBox:
 
 def run(engine, disk, box, url):
     """Boots once, and gives the seconds of each job."""
-    if engine == "sphyrna":
+    if engine != "virtualbox":
         # With `,temporary` sphyrna does this itself, and where the file system cannot share data that takes longer than the boot.
-        subprocess.run(["cp", "--reflink=auto", "--sparse=always", disk, "virtualbox-copy.raw"], check=True); os.sync()
+        subprocess.run(["cp", "--reflink=auto", "--sparse=always", disk, "machines-copy.raw"], check=True); os.sync()
     begin = time.monotonic()
     if engine == "sphyrna":
-        p = sphyrna("virtualbox-copy.raw", "--cpus", str(CPUS), "--memory", str(MEMORY), "--net"); lines, answer, kill = p.stdout, p.stdin, p.kill
+        p = sphyrna("machines-copy.raw", "--cpus", str(CPUS), "--memory", str(MEMORY), "--net"); lines, answer, kill = p.stdout, p.stdin, p.kill
+    elif engine == "qemu": p = qemu(); lines, answer, kill = p.stdout, p.stdin, p.kill
     else: p, lines, answer = box.start(); kill = box.stop
-    log, took, job, machine, over = f"virtualbox-run-{engine}.log", {}, None, "", False
+    log, took, job, machine, over = f"machines-run-{engine}.log", {}, None, "", False
     for now, l in listen(lines, kill, LIMIT, log):
         if not (m := re.search(r"BENCH (up|begin|end|machine|over|broken)\s*(.*)", l)): continue
         if m[1] == "up": took["boot"] = now - begin; answer.write(url.encode() + b"\n"); answer.flush()
@@ -264,7 +276,9 @@ def run(engine, disk, box, url):
 def main():
     os.makedirs(WORK, exist_ok=True); os.chdir(WORK)
     if "virtualbox" in ENGINES and not os.path.exists("/dev/vboxdrv"):
-        sys.exit("VirtualBox cannot start machines: there is no /dev/vboxdrv, so its kernel module is not loaded. `virtualbox_host_x86-64.py sphyrna` measures sphyrna alone.")
+        sys.exit("VirtualBox cannot start machines: there is no /dev/vboxdrv, so its kernel module is not loaded. `machines_host_x86-64.py sphyrna qemu` measures the others.")
+    if "qemu" in ENGINES and not (shutil.which(QEMU) and os.path.exists(f"{OVMF}/OVMF_CODE_4M.fd")):
+        sys.exit(f"there is no {QEMU}, or no OVMF_CODE_4M.fd in {OVMF}. `machines_host_x86-64.py sphyrna virtualbox` measures the others.")
     url = serve()
     disk = prepare(url)
     Server.texts = {"worker": WORKER.encode()}
@@ -276,13 +290,15 @@ def main():
     except RuntimeError as e: sys.exit(str(e))
     finally:
         if box: box.remove()
-        if os.path.exists("virtualbox-copy.raw"): os.remove("virtualbox-copy.raw")
+        for f in ("machines-copy.raw", "machines-vars.fd"):
+            if os.path.exists(f): os.remove(f)
     model = re.search(r"model name\s*: (.*)", open("/proc/cpuinfo").read())[1]
-    version = subprocess.run(["VBoxManage", "--version"], capture_output=True, text=True).stdout.split()[-1] if box else "not used"
-    print(f"{model}; Linux {os.uname().release}, VirtualBox {version}; in the machine {machine}, {MEMORY} MiB; best of {RUNS}; load {os.getloadavg()[0]:.1f}; seconds")
-    both = len(ENGINES) == 2
-    print(f"{'':10}" + "".join(f"{e:>12}" for e in ENGINES) + (f"{'sphyrna is faster':>20}" if both else ""))
+    versions = []
+    if "qemu" in ENGINES: versions.append("QEMU " + re.search(r"version (\S+)", subprocess.run([QEMU, "--version"], capture_output=True, text=True).stdout)[1] + " with KVM")
+    if box: versions.append("VirtualBox " + subprocess.run(["VBoxManage", "--version"], capture_output=True, text=True).stdout.split()[-1])
+    print("; ".join([model, f"Linux {os.uname().release}", *versions, f"in the machine {machine}, {MEMORY} MiB", f"best of {RUNS}", f"load {os.getloadavg()[0]:.1f}", "seconds, and all runs"]))
+    print(f"{'':10}" + "".join(f"{e:>28}" for e in ENGINES))
     for j in JOBS:
-        best = [min(t[j] for t in all[e]) for e in ENGINES]
-        print(f"{j:10}" + "".join(f"{b:12.2f}" for b in best) + (f"{best[1] / best[0]:19.2f}×" if both else ""))
+        times = [sorted(t[j] for t in all[e]) for e in ENGINES]
+        print(f"{j:10}" + "".join(f"{f'{t[0]:.2f} ({t[0]:.2f}-{t[-1]:.2f})':>28}" for t in times))
 main()

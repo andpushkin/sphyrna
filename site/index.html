@@ -137,9 +137,23 @@ sudo dnf install sphyrna</code></pre>
 
 <section class="band" id="speed">
   <h2>Speed</h2>
-  <p>Jobs in an arm64 machine with one processor on an x86-64 computer:</p>
+  <p>An x86-64 machine with eight processors on an x86-64 computer, in seconds. Less is better:</p>
   <div class="wide after"><table class="speed">
-    <thead><tr><th></th><th>sphyrna</th><th>QEMU</th><th>faster</th></tr></thead>
+    <thead><tr><th></th><th>sphyrna</th><th>QEMU 8.2.2</th><th>VirtualBox 7.2.24</th></tr></thead>
+    <tbody>
+      <tr><th>Boot Ubuntu 26.04</th><td><b>3.1</b></td><td>4.5</td><td>6.4</td></tr>
+      <tr><th>Get 1 GB by network</th><td><b>0.74</b></td><td>1.12</td><td>2.64</td></tr>
+      <tr><th>Read 1 GB from the disk</th><td>0.14</td><td>0.15</td><td>0.77</td></tr>
+      <tr><th>Start 2000 programs</th><td>0.74</td><td>0.78</td><td>0.92</td></tr>
+      <tr><th>Python loop</th><td>1.03</td><td>1.06</td><td>1.09</td></tr>
+      <tr><th>7-Zip, 300 MB</th><td>2.6</td><td>2.7</td><td>2.7</td></tr>
+      <tr><th>Build a Linux kernel</th><td>24.8</td><td>25.6</td><td>28.1</td></tr>
+    </tbody>
+  </table></div>
+  <p class="after note">Bold is where sphyrna is clearly faster than both. In the other rows the runs of sphyrna and QEMU overlap, since the processor runs the code of the machine itself. Best of five runs, sphyrna and QEMU with KVM. Try it yourself with <code>tests/bench/machines_host_x86-64.py</code>.</p>
+  <p class="after">Jobs in an arm64 machine with one processor on the same computer. VirtualBox cannot run arm64 machines there:</p>
+  <div class="wide after"><table class="speed">
+    <thead><tr><th></th><th>sphyrna</th><th>QEMU 8.2.2</th><th>faster</th></tr></thead>
     <tbody>
       <tr><th>Build a Linux kernel</th><td>518 s</td><td>2875 s</td><td>5.5×</td></tr>
       <tr><th>Start 300 programs</th><td>0.24 s</td><td>4.68 s</td><td>20×</td></tr>
@@ -150,7 +164,7 @@ sudo dnf install sphyrna</code></pre>
     </tbody>
   </table></div>
   <p class="after note">Core Ultra 7 155H, Linux 7.0.0-56-generic, QEMU 8.2.2 without KVM: QEMU cannot use KVM for a machine of another architecture. With eight processors each, sphyrna builds the kernel in 124 s and QEMU in 760 s. Try it yourself with <code>tests/bench/kernel_build_host_x86-64.sh</code> and <code>shell_host_x86-64.sh</code>.</p>
-  <p class="after">x86-64 containers on x86-64 are as fast as with the Docker of the computer: a Python loop takes 0.96 s instead of 0.94 s. An x86-64 machine boots Ubuntu in 3.0 s, and in VirtualBox 7.2.24 in 7.7 s.</p>
+  <p class="after">x86-64 containers on x86-64 are as fast as with the Docker of the computer: a Python loop takes 0.96 s instead of 0.94 s.</p>
   <p class="after">CI measures each change of the code: see <a href="speed.html">the speed of every commit</a> as graphs.</p>
 </section>
 
