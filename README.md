@@ -254,7 +254,7 @@ also need a processor with AVX2, BMI2, FMA, F16C and AES.
 
 ### On Windows
 
-`sphyrna boot` also runs on Windows itself, without WSL: x86-64 machines with Linux, on x86-64 Windows 10 (20H2) and later. Hyper-V's hypervisor runs the processors. Take
+`sphyrna boot` also runs on Windows itself, without WSL: x86-64 machines with Linux, on x86-64 Windows 10 (20H2) and later. It was tried on Windows 11 and Windows Server 2025, not on Windows 10. Hyper-V's hypervisor runs the processors. Take
 `sphyrna-VERSION-windows-x86_64-setup.exe` or the `.zip` from the [release](https://github.com/andpushkin/sphyrna/releases/latest); the first one that has them is the one after 0.7.0.
 
 ```bat
