@@ -23,6 +23,12 @@ dev/run.sh sh -euc '
 # It is one file: only what every Windows has, and the hypervisor is looked for when it is needed.
 echo "needs $(tr '\n' ' ' <"$out/$name.dlls")"
 if grep -vE '^(kernel32|ntdll|ws2_32|bcrypt|bcryptprimitives|iphlpapi|advapi32|userenv|msvcrt|ucrtbase|api-ms-win-[a-z0-9-]*)\.dll$' "$out/$name.dlls"; then echo "does not belong there"; exit 1; fi
+# The large picture of the icon is a PNG, which has to be in the program just as it is in the file.
+python3 - packaging/windows/sphyrna.ico "$out/$name/sphyrna.exe" <<'E'
+import sys
+icon, program = (open(f, "rb").read() for f in sys.argv[1:])
+if icon[icon.index(b"\x89PNG"):] not in program: sys.exit("sphyrna.exe has no icon")
+E
 cp LICENSE README.md "$out/$name/"
 dev/run.sh sh -euc 'cd "$1" && zip -qr "$2.zip" "$2"' sh "$out" "$name"
 image=$(docker build -q - <packaging/windows/Dockerfile)
