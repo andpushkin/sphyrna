@@ -119,7 +119,11 @@ procedure AddToPath(Folder: String);
 var
   Path: String;
 begin
-  if not RegQueryStringValue(PathRoot, PathKey, 'Path', Path) then Path := '';
+  if not RegQueryStringValue(PathRoot, PathKey, 'Path', Path) then begin
+    { What cannot be read must not be replaced. }
+    if RegValueExists(PathRoot, PathKey, 'Path') then begin Log('The PATH cannot be read, and stays as it is'); exit; end;
+    Path := '';
+  end;
   if Find(Path, Folder) > 0 then exit;
   { After a semicolon at the end comes another one: so RemoveFromPath finds out how it was. }
   if Path = '' then WritePath(Folder)
