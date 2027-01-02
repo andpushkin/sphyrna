@@ -2,13 +2,12 @@
 //!
 //! What the guest sends goes from its memory to the socket. What comes in stays in the socket until
 //! the guest has acknowledged it, so this needs no buffer, and what got lost is read again.
-use super::poll::{discard, peek_from};
 use super::{header, Address};
 use crate::virtio::{part, scatter, Piece};
-use rustix::fd::{AsFd, OwnedFd};
+use sphyrna_host::net::Stream;
 use sphyrna_mem::Ram;
 use std::collections::VecDeque;
-use std::io::{ErrorKind, Result};
+use std::io::ErrorKind;
 use std::time::{Duration, Instant};
 
 pub const FIN: u8 = 1;
@@ -36,8 +35,7 @@ enum State {
 pub struct Segment { pub seq: u32, pub ack: u32, pub flags: u8, pub window: u16, pub shift: Option<u8>, pub mss: Option<u16>, pub data: Vec<Piece>, pub len: u32 }
 
 pub struct Flow {
-    socket: OwnedFd,
-    tcp: bool,
+    socket: Stream,
     pub guest: Address,
     pub peer: Address,
     state: State,
@@ -73,12 +71,11 @@ pub struct Flow {
 
 impl Flow {
     /// `syn`: the guest's request. Without it, the connection goes to the guest.
-    pub fn new(socket: OwnedFd, tcp: bool, guest: Address, peer: Address, start: u32, syn: Option<&Segment>) -> Result<Flow> {
-        peek_from(socket.as_fd(), 0)?;
-        let mut f = Flow { socket, tcp, guest, peer, state: State::Guest, una: start, nxt: start, top: start, end: None, window: 0, shift: 0, mss: 1460, greeted: false, opening: false, ended: false,
+    pub fn new(socket: Stream, guest: Address, peer: Address, start: u32, syn: Option<&Segment>) -> Flow {
+        let mut f = Flow { socket, guest, peer, state: State::Guest, una: start, nxt: start, top: start, end: None, window: 0, shift: 0, mss: 1460, greeted: false, opening: false, ended: false,
             readable: false, over: false, since: Instant::now(), tries: 0, same: 0, expect: 0, left: VecDeque::new(), last: false, shut: false, answer: false, told: 0 };
         if let Some(s) = syn { f.state = State::Host; f.hello(s) }
-        Ok(f)
+        f
     }
     fn hello(&mut self, s: &Segment) {
         self.expect = s.seq.wrapping_add(1);
@@ -92,7 +89,7 @@ impl Flow {
 
     pub fn event(&mut self, input: bool, output: bool) {
         if self.state == State::Host && output {
-            match rustix::net::sockopt::socket_error(&self.socket) { Ok(Ok(())) => self.state = State::Open, _ => { self.state = State::Reset; return } }
+            match self.socket.connected() { Ok(()) => self.state = State::Open, Err(_) => { self.state = State::Reset; return } }
         }
         self.readable |= input;
         if output { self.empty() }
@@ -100,10 +97,10 @@ impl Flow {
     /// Send what was left over.
     fn empty(&mut self) {
         while !self.left.is_empty() {
-            match rustix::net::send(&self.socket, self.left.as_slices().0, rustix::net::SendFlags::DONTWAIT | rustix::net::SendFlags::NOSIGNAL) {
+            match self.socket.write(self.left.as_slices().0) {
                 Ok(n) => { self.left.drain(..n); }
-                Err(rustix::io::Errno::AGAIN) => break,
-                Err(rustix::io::Errno::INTR) => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(_) => { self.state = State::Reset; return }
             }
         }
@@ -113,7 +110,7 @@ impl Flow {
     fn finish(&mut self) {
         if self.last && !self.shut && self.left.is_empty() && self.state == State::Open {
             self.shut = true;
-            let _ = rustix::net::shutdown(&self.socket, rustix::net::Shutdown::Write);
+            self.socket.shutdown();
         }
     }
     /// Send again from the last acknowledged byte on.
@@ -122,7 +119,7 @@ impl Flow {
         self.nxt = self.una;
         (self.ended, self.over, self.readable, self.same) = (false, false, true, 0);
         self.since = Instant::now();
-        let _ = peek_from(self.socket.as_fd(), 0);
+        self.socket.seek(0);
     }
     pub fn tick(&mut self) -> bool {
         if !self.waits() || self.since.elapsed() < Duration::from_millis(300 << self.tries) { return false }
@@ -189,9 +186,9 @@ impl Flow {
             if self.opening { self.opening = false; data -= 1 }
             if self.ended && s.ack == self.nxt { data -= 1 }
             if data > 0 {
-                discard(self.socket.as_fd(), data as usize, self.tcp);
+                self.socket.discard(data as usize);
                 let ahead = self.nxt.wrapping_sub(s.ack) - (self.ended && s.ack != self.nxt) as u32;
-                let _ = peek_from(self.socket.as_fd(), ahead);
+                self.socket.seek(ahead);
             }
             self.una = s.ack;
             (self.since, self.tries, self.same) = (Instant::now(), 0, 0);
@@ -245,7 +242,7 @@ impl Flow {
         let sent = self.nxt.wrapping_sub(self.una);
         if self.readable && !self.over && !self.opening && self.window > sent {
             let most = (self.window - sent).min(crate::virtio::total(to).saturating_sub(FRONT)).min(65000 / self.mss * self.mss);
-            match ram.peek(&self.socket, &part(to, FRONT, most)) {
+            match ram.peek(&mut self.socket, &part(to, FRONT, most)) {
                 Ok(0) => self.over = true,
                 Ok(n) => {
                     if !self.waits() { self.since = Instant::now() }
