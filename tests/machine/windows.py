@@ -3,7 +3,8 @@
 
    SPHYRNA=.../sphyrna.exe tests/machine/windows.py flush     what the machine has on its disk stays there when Windows closes the program
 
-   WORK   a folder on a disk of Windows, by default sphyrna-tests in the folder that Windows has for temporary files"""
+   WORK   a folder on a disk of Windows, by default sphyrna-tests in the folder that Windows has for temporary files
+   BUSYBOX  a busybox without libraries, if it is not installed"""
 import functools, os, shutil, subprocess, sys
 WINDOWS = os.environ.get("SPHYRNA", "").endswith(".exe")
 
@@ -21,7 +22,7 @@ def near(p, name=None):
     if not WINDOWS: return p
     to = os.path.join(work(), name or os.path.basename(p))
     os.makedirs(os.path.dirname(to), exist_ok=True)
-    if not os.path.exists(to) or os.path.getsize(to) != os.path.getsize(p): shutil.copyfile(p, to + ".part"); os.replace(to + ".part", to)
+    if not os.path.exists(to) or os.path.getsize(to) != os.path.getsize(p): part = f"{to}.{os.getpid()}"; shutil.copyfile(p, part); os.replace(part, to)
     return to
 def left_over():
     """The numbers of all sphyrna.exe that run."""
@@ -41,19 +42,20 @@ $o = [IO.File]::Create('{os.path.join(path(work()), os.path.basename(back))}'); 
 
 def flush():
     """The guest writes 64 MiB, calls `sync` and says so. Then the program is asked to end, and made to after 5 seconds."""
-    import hashlib, tempfile, threading, time
+    import hashlib, threading, time
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from download import ubuntu_kernel
     size = 64 << 20
-    with tempfile.TemporaryDirectory() as root:
-        for d in ("bin", "dev", "proc", "sys"): os.mkdir(os.path.join(root, d))
-        shutil.copy(shutil.which("busybox") or sys.exit("needs busybox without libraries (busybox-static)"), os.path.join(root, "bin/busybox"))
-        with open(os.path.join(root, "init"), "w") as f:
-            f.write("#!/bin/busybox sh\n/bin/busybox mount -t devtmpfs d /dev\ncd /bin; b=/bin/busybox\n"
-                    "$b dd if=/dev/urandom of=/dev/vda bs=1M count=64 2>/dev/null; $b sync\n$b dd if=/dev/vda bs=1M count=64 2>/dev/null | $b sha256sum | $b sed 's/^/FLUSHED /'\n$b sleep 1000\n")
-        os.chmod(os.path.join(root, "init"), 0o755)
-        initrd = os.path.join(work(), "flush.initrd")
-        with open(initrd, "wb") as f: subprocess.run("find . | cpio -o -H newc --quiet", shell=True, cwd=root, stdout=f, check=True)
+    busybox = os.environ.get("BUSYBOX") or shutil.which("busybox") or sys.exit("needs busybox without libraries (busybox-static), or BUSYBOX")
+    init = ("#!/bin/busybox sh\n/bin/busybox mount -t devtmpfs d /dev\nb=/bin/busybox\n"
+            "$b dd if=/dev/urandom of=/dev/vda bs=1M count=64 2>/dev/null; $b sync\n$b dd if=/dev/vda bs=1M count=64 2>/dev/null | $b sha256sum | $b sed 's/^/FLUSHED /'\n$b sleep 1000\n")
+    with open(busybox, "rb") as f: files = [("bin", 0o40755, b""), ("dev", 0o40755, b""), ("bin/busybox", 0o100755, f.read()), ("init", 0o100755, init.encode()), ("TRAILER!!!", 0, b"")]
+    initrd = os.path.join(work(), "flush.initrd")
+    with open(initrd, "wb") as f:
+        # A cpio archive of the kind `newc`.
+        for n, (name, mode, data) in enumerate(files):
+            name = name.encode() + b"\0"
+            for part in (b"070701" + b"".join(b"%08x" % v for v in (n + 1, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name), 0)) + name, data): f.write(part + bytes(-len(part) % 4))
     disk = os.path.join(work(), "flush.raw")
     with open(disk, "wb") as f: f.truncate(size)
     before = set(left_over())
