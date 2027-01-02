@@ -489,6 +489,8 @@ fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
         let mut all = false;
         // As long as the place stays the same.
         loop {
+            #[cfg(test)]
+            tests::ENTERED.set(tests::ENTERED.get() + 1);
             // SAFETY: translated code, with page tables that have it.
             let why = unsafe { let t = stats::before(p.mode.el); let why = vm::enter(at, p.root, base, all); stats::after(t, why, p.mode.el); why };
             all = false;
@@ -654,6 +656,9 @@ fn exception(e: &mut Engine, c: &mut Cpu, p: &Place, kind: u32, at: u64) -> bool
         _ => {}
     }
     let i = c.sys.ram.read::<u32>(page + 4 * f.index as u64);
-    one(e, c, i);
+    // An address that this processor does not have: a kernel at low addresses uses high ones, to move itself to where it wants to be. No base of `gs` does for
+    // both, and it will do that again at once. Then it is faster to interpret all of it than to stop each time.
+    let more = kind == 13 && e.which(c) == Which::Low;
+    if one(e, c, i) && more { for _ in 0..1000 { if !c.sys.notes.is_empty() || c.sys.asked || c.pc >> 55 & 1 != 0 || !one(e, c, 0) { break } } }
     false
 }

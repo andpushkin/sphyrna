@@ -442,6 +442,29 @@ fn low_addresses_are_forgotten() {
     assert_eq!(left, Some((0, 0, 0)));
 }
 
+/// Linux moves itself while it is at low addresses, and writes to high ones for that, half a million times. Each time translated code would have to stop.
+#[test]
+fn from_low_addresses_to_high_ones() {
+    if !kvm() { return }
+    let (c, steps, _, entered) = counted(moves_itself, 1, true);
+    assert_eq!((c.x[3], c.sys.ram.read::<u64>(0x20000 + 8 * 255)), (0, 1));
+    assert!(steps > 20000 && entered < steps / 200, "translated code was entered {entered} times for {steps} instructions");
+}
+fn moves_itself(a: &mut Asm) {
+    a.imm(1, AT_HIGH + 0x20000);
+    a.imm(3, 5000);
+    let top = a.code.len();
+    a.w(0xd340_1c62); // ubfx x2, x3, #0, #8
+    a.w(0xf822_7823); // str x3, [x1, x2, lsl #3]
+    a.w(0xaa03_03e4); // mov x4, x3
+    a.w(0xf100_0463); // subs x3, x3, #1
+    let back = (top as i32 - a.code.len() as i32) as u32 & 0x7ffff;
+    a.w(0x5400_0001 | back << 5); // b.ne
+    a.imm(5, 1);
+    a.w(0xf903_fc25); // str x5, [x1, #2040]
+    a.w(0xd400_0002); // hvc #0
+}
+
 /// Where the page tables are, and those that are used second. Both begin with a table for 1 GiB each.
 const TABLES: [u64; 2] = [0x30_0000, 0x30_4000];
 /// The first 4 MiB of memory at low addresses and at the end of them all, in pages of 4 KiB and one of 2 MiB. `MOVES` is somewhere else in the second tables.
@@ -513,13 +536,21 @@ fn tables(a: &mut Asm) {
 
 /// Runs a program in both ways, each on a thread of its own, since a thread has one machine. Gives what the interpreter made of it.
 fn both(program: fn(&mut Asm), processors: usize, paging: bool) -> Cpu {
+    let (c, steps, left, _) = counted(program, processors, paging);
+    assert!(steps < 1000 || left < steps / 4, "{left} of {steps} instructions were interpreted");
+    c
+}
+/// Also how many instructions the program has, how many of them were interpreted, and how often translated code was entered.
+fn counted(program: fn(&mut Asm), processors: usize, paging: bool) -> (Cpu, u64, u64, u64) {
     std::thread::scope(|s| s.spawn(|| compare(program, processors, paging)).join().unwrap())
 }
 thread_local! {
     /// How many instructions the engine has left to the interpreter.
     pub static INTERPRETED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How often it has entered translated code.
+    pub static ENTERED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
-fn compare(program: fn(&mut Asm), processors: usize, paging: bool) -> Cpu {
+fn compare(program: fn(&mut Asm), processors: usize, paging: bool) -> (Cpu, u64, u64, u64) {
     let mut a = Asm::default();
     program(&mut a);
     let start = |ram: &Arc<Ram>| {
@@ -544,13 +575,11 @@ fn compare(program: fn(&mut Asm), processors: usize, paging: bool) -> Cpu {
     let ram = Arc::new(Ram::new(4 << 20).unwrap());
     let mut p = Processor::new(&ram, || start(&ram)).unwrap();
     assert_eq!(p.run().unwrap(), End::Off);
-    let left = INTERPRETED.get();
-    assert!(steps < 1000 || left < steps / 4, "{left} of {steps} instructions were interpreted");
     // SAFETY: the machine stands still.
     let fast = unsafe { &*p.cpu };
     assert_eq!((fast.x, fast.v, fast.nzcv(), fast.fpsr), (slow.x, slow.v, slow.nzcv(), slow.fpsr));
     assert!((0..4 << 20).step_by(8).all(|k| ram.read::<u64>(k) == own.read::<u64>(k)));
-    slow
+    (slow, steps, INTERPRETED.get(), ENTERED.get())
 }
 
 /// Each processor has a KVM machine of its own, and the memory of the guest is the same.
