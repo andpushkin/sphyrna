@@ -26,7 +26,7 @@ concurrency:
 jobs:
   commits:
     name: Which commits
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       list: ${{ steps.list.outputs.list }}
@@ -67,7 +67,7 @@ jobs:
       matrix:
         commit: ${{ fromJSON(needs.commits.outputs.list) }}
         host: [arm64, x86-64]
-    runs-on: ${{ matrix.host == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.host == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 30
     env:
       NEW: ${{ matrix.commit.new }}
@@ -107,7 +107,7 @@ jobs:
     name: Slower than before?
     needs: [commits, measure]
     if: always() && github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -147,7 +147,7 @@ jobs:
     needs: measure
     # What was measured is kept, even if one of several commits could not be built.
     if: always() && github.ref == 'refs/heads/main' && needs.measure.result != 'skipped' && needs.measure.result != 'cancelled'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: write

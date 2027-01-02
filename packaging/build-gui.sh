@@ -4,7 +4,7 @@
 #   packaging/build-gui.sh             all
 #   packaging/build-gui.sh deb rpm     only these, of: deb rpm archlinux
 #
-# Needs docker, Rust and nfpm (https://nfpm.goreleaser.com).
+# Needs docker. The rest is in packaging/Dockerfile.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -21,15 +21,9 @@ export VERSION ARCH FOLDER
 rm -rf dist-gui
 mkdir -p "$FOLDER" dist-gui
 
-# With glibc 2.35 of 2022, so that the program also runs on older distributions.
-docker build -q -t sphyrna-gui-build - >/dev/null <<'D'
-FROM ubuntu:22.04
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates gcc g++ libc6-dev pkg-config cmake \
-    libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libx11-dev libfontconfig-dev libfreetype-dev && rm -rf /var/lib/apt/lists/*
-D
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD/gui" -v "${RUSTUP_HOME:-$HOME/.rustup}:/rustup:ro" -v "${CARGO_HOME:-$HOME/.cargo}/bin:/cargo/bin:ro" \
-    -e HOME=/tmp -e RUSTUP_HOME=/rustup -e "RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable}" -e "CARGO_HOME=$PWD/target/packages/cargo" -e PATH=/cargo/bin:/usr/bin:/bin \
-    sphyrna-gui-build cargo build --release --locked --target-dir "$FOLDER"
+image=$(packaging/docker.sh --image gui)
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD/gui" -e HOME=/tmp -e "CARGO_HOME=$PWD/target/packages/cargo" \
+    "$image" cargo build --release --locked --target-dir "$FOLDER"
 cp "$FOLDER/release/sphyrna-gui" "$FOLDER/sphyrna-gui"
-for f; do nfpm package --config packaging/nfpm-gui.yaml --packager "$f" --target dist-gui/; done
+for f; do packaging/docker.sh nfpm package --config packaging/nfpm-gui.yaml --packager "$f" --target dist-gui/; done
 ls -l dist-gui

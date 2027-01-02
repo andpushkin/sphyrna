@@ -1,5 +1,5 @@
 #!/bin/bash
-# Checks the proofs in proofs/*/ against the source with Anneal, on x86-64 Linux. To install it, which takes 4 GB:
+# Checks the proofs in proofs/*/ against the source with Anneal, on x86-64 Linux. proofs/docker.sh does this with Docker only. To install it here, which takes 4 GB:
 #
 #   cargo install cargo-anneal --version 0.2.0-alpha.19 --locked && cargo anneal setup
 set -euo pipefail

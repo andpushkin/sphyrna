@@ -26,7 +26,7 @@ jobs:
     # By hand it can be started on any branch, with what that branch makes of this file. So the key belongs to an environment that GitHub
     # gives to jobs on main only, whatever the file says. This line is for honest mistakes.
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     environment: github-pages
     outputs:
@@ -36,7 +36,6 @@ jobs:
         id: key
         run: |
           if [ -n "$REPO_SIGNING_KEY" ]; then
-            printf '%s\n' "$REPO_SIGNING_KEY" | gpg --batch --import
             echo ready=yes >>"$GITHUB_OUTPUT"
           else echo "::warning::The secret REPO_SIGNING_KEY is not set: nothing is published"; fi
         env:
@@ -46,12 +45,14 @@ jobs:
       - name: Build the repositories
         if: steps.key.outputs.ready
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils createrepo-c rpm
           gh release download --pattern '*.deb' --pattern '*.rpm' --dir packages
-          packaging/deb/repo.sh site/apt packages/*.deb
-          packaging/rpm/repo.sh site/rpm packages/*.rpm
+          packaging/docker.sh bash -euo pipefail -c '
+            printf "%s\n" "$REPO_SIGNING_KEY" | gpg --batch --import
+            packaging/deb/repo.sh site/apt packages/*.deb
+            packaging/rpm/repo.sh site/rpm packages/*.rpm'
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO_SIGNING_KEY: ${{ secrets.REPO_SIGNING_KEY }}
       - name: Install from them before anybody else does
         if: steps.key.outputs.ready
         run: packaging/test-repos.sh site
@@ -66,7 +67,7 @@ jobs:
     name: Publish
     needs: build
     if: needs.build.outputs.ready
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       pages: write

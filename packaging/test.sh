@@ -5,7 +5,7 @@
 #   packaging/test.sh                all
 #   packaging/test.sh debian:11      only this
 #
-# Needs docker and curl; on arm64 gcc-x86-64-linux-gnu, on x86-64 cpio and /dev/kvm.
+# Needs docker, and on x86-64 /dev/kvm.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,12 +19,12 @@ declare -A packages=(
 files=$PWD/target/packages/files; mkdir -p "$files"
 kvm=()
 if [ "$(uname -m)" = x86_64 ]; then
-    [ -e "$files/initrd" ] || tests/boot/alpine.sh "$files"
+    [ -e "$files/initrd" ] || packaging/docker.sh tests/boot/alpine.sh "$files"
     kvm=(--device /dev/kvm)
 else
     # There is no official image for others.
     unset 'packages[archlinux:latest]'
-    x86_64-linux-gnu-gcc -static -O2 -mavx2 -mfma -o "$files/avx" tests/x86/avx.c -lm
+    packaging/docker.sh x86_64-linux-gnu-gcc -static -O2 -mavx2 -mfma -o "$files/avx" tests/x86/avx.c -lm
 fi
 images=("$@")
 [ ${#images[@]} -gt 0 ] || images=("${!packages[@]}")
