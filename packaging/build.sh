@@ -30,9 +30,10 @@ build() {
     local folder=$1 image=$2 p; shift 2
     rm -rf "${folder:?}/modules"; mkdir -p "$folder/modules"
     docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" -e "CARGO_HOME=$PWD/$out/cargo" "$@" "$image" \
-        sh -c 'PATH=/cargo/bin:$PATH exec cargo build --release --locked -p sphyrna --target-dir "$1"' sh "$folder"
+        sh -c 'PATH=/cargo/bin:$PATH exec cargo build --release --locked -p sphyrna -p sphyrna-bridge --target-dir "$1"' sh "$folder"
     tests/modules.sh "$folder/release"
     strip -o "$folder/sphyrna" "$folder/release/sphyrna"
+    strip -o "$folder/sphyrna-bridge" "$folder/release/sphyrna-bridge"
     for p in "${MODULES[@]}"; do strip -o "$folder/modules/$p" "$folder/release/$p"; done
 }
 wanted() { local k; for k in "${formats[@]}"; do case " $* " in *" $k "*) return ;; esac; done; return 1; }
@@ -50,7 +51,7 @@ for f in "${formats[@]}"; do
     if [ "$f" = tar.gz ]; then
         name=sphyrna-$VERSION-linux-$machine
         rm -rf "${out:?}/$name"; mkdir "$out/$name"
-        cp -r "$FOLDER/sphyrna" "$FOLDER"/modules/* README.md LICENSE docs "$out/$name/"
+        cp -r "$FOLDER/sphyrna" "$FOLDER/sphyrna-bridge" "$FOLDER"/modules/* README.md LICENSE docs "$out/$name/"
         tar -C "$out" --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
     else nfpm package --config packaging/nfpm.yaml --packager "$f" --target dist/; fi
 done

@@ -15,6 +15,17 @@ if [ "$(uname -m)" = x86_64 ]; then
 else
     sphyrna /files/avx
 fi
+# The program that connects machines to networks has the rights for it, and uses them for nobody who was not allowed to.
+helper=/usr/lib/sphyrna/sphyrna-bridge
+if [ "$1" = tar.gz ]; then helper=/usr/bin/sphyrna-bridge; chown 0 $helper; chmod 4755 $helper; fi
+[ -u $helper ]
+nobody() { if command -v su >/dev/null; then su -s /bin/sh nobody -c "$1"; else chroot --userspec="$(id -u nobody):$(id -g nobody)" / sh -c "$1"; fi; }
+try="$helper eth0 52:54:00:12:34:56 2>&1 | cat"
+nobody "$try" | grep "has allowed you"
+sphyrna bridge eth0 nobody
+nobody "sphyrna bridge" | grep "eth0 .* allowed$"
+# It gets as far as telling sphyrna, which did not ask.
+nobody "$try" | grep "does not listen"
 version=$(sphyrna --version)
 case $1 in
     deb) apt-get remove -qy sphyrna ;;
