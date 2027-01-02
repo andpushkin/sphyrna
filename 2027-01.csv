@@ -6504,3 +6504,130 @@ date,commit,parent,host,processor,group,test,nanoseconds,before,native,verdict
 2027-01-02T14:00:00Z,4354878ab79649636670103396431c75710d99a9,4914a8dd5848901be4f4f9c10eb814e211d19080,x86-64,INTEL(R) XEON(R) PLATINUM 8573C,machine arm64 with 4 processors,four_faults,6273,6282,2173,same
 2027-01-02T14:00:00Z,4354878ab79649636670103396431c75710d99a9,4914a8dd5848901be4f4f9c10eb814e211d19080,x86-64,INTEL(R) XEON(R) PLATINUM 8573C,machine arm64 with 4 processors,four_new_code,4822,4777,57.91,same
 2027-01-02T14:00:00Z,4354878ab79649636670103396431c75710d99a9,4914a8dd5848901be4f4f9c10eb814e211d19080,x86-64,INTEL(R) XEON(R) PLATINUM 8573C,machine arm64 with 4 processors,lost_pages,38435,38535,8241,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v1,integer,955066,955092,470698,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v1,bits,62500,62499,37365,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v1,sort,265327,265999,228817,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v1,calls,202835,202811,103841,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v1,scalar-fp,764936,777406,529397,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v1,float-loop,2303240,2303176,2302773,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v1,matmul,62244,62244,61524,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v1,byte-sad,411343,411317,167125,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v3,integer,954346,954403,470730,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v3,bits,55117,55756,37366,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v3,sort,265399,266047,228305,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v3,calls,202851,202835,103714,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v3,scalar-fp,617888,617880,529397,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v3,float-loop,2308610,2308642,2302890,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v3,matmul,49949,49980,61524,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program x86-64-v3,byte-sad,478209,478257,167085,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit SSE,integer,2944597,2944571,470602,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit SSE,bits,11119142,11074933,37373,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit SSE,sort,314812,315332,228073,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit SSE,calls,195388,195435,103713,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit SSE,scalar-fp,849537,850234,529397,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit SSE,float-loop,363488,363544,2302810,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit SSE,matmul,167470,167461,61516,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit SSE,byte-sad,443276,443707,167069,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit x87,integer,1412029,1414381,470834,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit x87,bits,11115928,11041671,37366,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit x87,sort,317531,315707,228721,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit x87,calls,195403,195403,103809,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit x87,scalar-fp,8054513,8053086,529398,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit x87,float-loop,23902287,23907430,2302906,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit x87,matmul,2863369,2866143,61516,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,program 32-bit x87,byte-sad,752511,752481,167221,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,boot,1694658640,1691406240,,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,numbers,2.30,2.26,0.94,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,branches,6.47,6.46,1.79,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,memory,2.12,2.16,0.65,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,pages,3.55,3.58,1.60,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,calls,3.52,3.54,0.59,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,pointers,9.59,9.59,1.77,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,doubles,9.79,9.86,5.60,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,floats,1.57,1.58,2.06,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,vectors,3.19,3.09,3.46,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,atomics,1.90,1.90,4.13,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,copies,1750,1704,2437,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,system_calls,535.01,532.34,208.45,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,switches,16347,16366,5113,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,processes,803982,785384,193192,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,faults,5191,5012,1291,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64,new_code,4436,4315,27.99,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64 with 4 processors,boot,1899304029,1877106788,,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64 with 4 processors,four_numbers,2.52,2.49,0.98,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64 with 4 processors,four_memory,2.49,2.53,0.69,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64 with 4 processors,same_number,27.14,29.15,25.09,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64 with 4 processors,four_switches,24119,22015,6415,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64 with 4 processors,four_processes,1238253,1226785,451683,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64 with 4 processors,four_faults,7098,6982,1707,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64 with 4 processors,four_new_code,21185,21298,47.09,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine x86-64 with 4 processors,lost_pages,30951,30621,10574,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,boot,1338985967,1343238087,,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,numbers,0.93,0.94,0.94,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,branches,1.81,1.81,1.78,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,memory,1.64,1.65,0.65,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,pages,7.50,7.73,1.61,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,calls,2.83,2.82,0.59,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,pointers,3.44,3.46,1.77,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,doubles,5.66,5.66,5.60,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,floats,2.08,2.08,2.06,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,vectors,3.44,3.46,3.47,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,atomics,11.38,11.38,4.13,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,copies,7978,8003,2401,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,system_calls,317.73,314.34,207.73,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,switches,9119,8993,4886,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,processes,432109,431069,188465,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,faults,2565,2552,1238,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64,new_code,1447,1464,27.84,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64 with 4 processors,boot,1578127816,1577824783,,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64 with 4 processors,four_numbers,1.00,1.02,0.97,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64 with 4 processors,four_memory,1.73,1.74,0.69,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64 with 4 processors,same_number,52.92,52.70,27.83,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64 with 4 processors,four_switches,9585,9633,6863,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64 with 4 processors,four_processes,682585,683034,400093,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64 with 4 processors,four_faults,3391,3415,1656,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64 with 4 processors,four_new_code,1761,1707,44.98,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,arm64,arm64 0x41:0xd49,machine arm64 with 4 processors,lost_pages,18599,18109,9177,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,boot,335328290,334946729,,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,numbers,2.03,2.03,2.01,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,branches,2.11,2.11,2.09,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,memory,0.58,0.58,0.58,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,pages,1.86,1.85,1.82,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,calls,0.87,0.87,0.86,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,pointers,1.53,1.53,1.51,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,doubles,7.59,7.60,7.48,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,floats,2.33,2.33,2.30,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,vectors,1.63,1.63,1.61,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,atomics,6.13,6.13,6.04,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,copies,963.42,967.99,927.27,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,system_calls,84.77,84.79,104.15,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,switches,2218,2230,3017,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,processes,87341,87424,121542,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,faults,1054,1032,1228,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine x86-64,new_code,28.47,28.11,29.95,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,boot,1618483757,1610308515,,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,numbers,2.04,2.04,2.00,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,branches,2.49,2.50,2.08,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,memory,1.20,1.19,0.58,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,pages,1.99,2.02,1.81,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,calls,1.78,1.79,0.86,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,pointers,2.69,2.68,1.51,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,doubles,7.27,7.28,7.48,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,floats,1.63,1.63,2.30,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,vectors,1.42,1.39,1.60,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,atomics,2.69,2.71,6.04,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,copies,3230,3243,949.21,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,system_calls,791.45,794.95,104.15,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,switches,13992,14001,2935,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,processes,301820,311495,123346,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,faults,3448,3430,1355,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64,new_code,2280,2255,30.21,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64 with 4 processors,boot,2269253863,2265075742,,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64 with 4 processors,four_numbers,3.11,3.11,2.38,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64 with 4 processors,four_memory,2.51,2.51,1.76,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64 with 4 processors,same_number,74.76,74.14,61.48,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64 with 4 processors,four_switches,22204,22258,5424,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64 with 4 processors,four_processes,723954,730437,305635,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64 with 4 processors,four_faults,6317,6255,2189,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64 with 4 processors,four_new_code,4775,4790,54.46,same
+2027-01-02T20:02:09Z,54b5ba3ebaef61a8a0ed02a21043afdf2d4f3e39,52deba38b35c220d3eb7edc1d2e28d1351dcaad2,x86-64,Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz,machine arm64 with 4 processors,lost_pages,39012,38491,7596,same
