@@ -20,6 +20,8 @@ pub fn begin() {
 pub fn begin() {}
 
 pub fn fail(m: &str) -> ! {
+    // A machine may have begun already.
+    sphyrna_host::terminal::restore();
     eprintln!("sphyrna: {m}");
     std::process::exit(127)
 }
