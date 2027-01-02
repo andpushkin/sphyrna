@@ -132,9 +132,26 @@ impl Machine {
             BOARD => { let m = self.board.write(at & 0xfff, v as u32); self.send(m) }
             w => {
                 let k = (w.wrapping_sub(WINDOWS) >> 12) as usize;
+                if at & 0xfff == 0x50 && self.kick.watches() { self.kick.now() }
                 if self.windows.get_mut(k).is_some_and(|w| w.write(at & 0xfff, v as u32, &self.ram)) { self.raise(PINS + k) }
             }
         }
+    }
+    /// From now on somebody waits for `kick`, then calls `look` until there was nothing for `LOOK`, and then `poll`. After all devices are there.
+    pub fn watch(&mut self) { self.kick.watch(); for w in &mut self.windows { w.watched = true } }
+    /// Do what waits for the devices, without asking the guest to tell of more. Whether there was something.
+    pub fn look(&mut self) -> bool {
+        let mut any = false;
+        for k in 0..self.windows.len() {
+            let (found, tell) = self.windows[k].look(&self.ram);
+            any |= found;
+            if tell { self.raise(PINS + k) }
+        }
+        any
+    }
+    /// Pages with what the guest reads from its virtio devices, and where they belong. They are always up to date, so that it can read them itself.
+    pub fn pages(&mut self) -> std::io::Result<Vec<(u64, *mut u8)>> {
+        self.windows.iter_mut().enumerate().map(|(k, w)| Ok((WINDOWS + 0x1000 * k as u64, w.show()?))).collect()
     }
     /// Take in what happened on other threads.
     pub fn poll(&mut self) {

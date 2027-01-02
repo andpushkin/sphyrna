@@ -1,12 +1,13 @@
 //! A disk in a file. Data goes between the file and the guest's memory without a stop.
 use super::{Device, Piece, Queue};
-use crate::kick::Kick;
+use crate::kick::{Kick, LOOK};
 pub use sphyrna_host::disk::Access;
 use sphyrna_host::disk::Image;
 use sphyrna_mem::Ram;
 use std::io::Result;
 use std::path::Path;
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::Instant;
 
 struct Job { head: u16, kind: u32, sector: u64, data: Vec<Piece>, status: u64 }
 struct Done { head: u16, len: u32, status: u64, result: u8 }
@@ -35,10 +36,17 @@ impl Block {
         let (jobs, work) = mpsc::channel::<Job>();
         let done = Arc::new(Mutex::new(Vec::new()));
         let (file, out, keep) = (f.clone(), done.clone(), access == Access::Write);
-        std::thread::Builder::new().name("disk".into()).spawn(move || for j in work {
-            let d = run(&ram, &file, sectors, keep, j);
-            out.lock().unwrap().push(d);
-            kick.now();
+        std::thread::Builder::new().name("disk".into()).spawn(move || {
+            let next = || {
+                let begin = Instant::now();
+                while kick.watches() && begin.elapsed() < LOOK { if let Ok(j) = work.try_recv() { return Ok(j) } for _ in 0..20 { std::hint::spin_loop() } }
+                work.recv()
+            };
+            while let Ok(j) = next() {
+                let d = run(&ram, &file, sectors, keep, j);
+                out.lock().unwrap().push(d);
+                kick.now();
+            }
         })?;
         Ok(Block { sectors, read_only: access == Access::Read, jobs, done, file: f, keep })
     }
@@ -120,7 +128,7 @@ impl Drop for Block { fn drop(&mut self) { if self.keep { let _ = self.file.flus
 mod tests {
     use super::super::driver::Driver;
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     struct Disk { ram: Arc<Ram>, kick: Arc<Kick>, driver: Driver, queue: [Queue; 1], block: Block }
     impl Disk {

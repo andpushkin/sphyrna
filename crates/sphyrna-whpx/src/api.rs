@@ -33,6 +33,7 @@ functions! {
     set_up = WHvSetupPartition(Partition);
     delete = WHvDeletePartition(Partition);
     property = WHvSetPartitionProperty(Partition, WHV_PARTITION_PROPERTY_CODE, *const c_void, u32);
+    advise = WHvAdviseGpaRange(Partition, *const WHV_MEMORY_RANGE_ENTRY, u32, WHV_ADVISE_GPA_RANGE_CODE, *const c_void, u32);
     map = WHvMapGpaRange(Partition, *const c_void, u64, u64, WHV_MAP_GPA_RANGE_FLAGS);
     translate = WHvTranslateGva(Partition, u32, u64, WHV_TRANSLATE_GVA_FLAGS, *mut WHV_TRANSLATE_GVA_RESULT, *mut u64);
     create_processor = WHvCreateVirtualProcessor(Partition, u32, u32);
