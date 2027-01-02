@@ -16,6 +16,28 @@ pub struct Kick {
 }
 /// To wake a thread costs more than that, above all where the system is a guest itself.
 pub const LOOK: Duration = Duration::from_micros(50);
+/// Calls `look` until there was nothing for `LOOK`. It says whether there was something. Work may never end, so `listen` has its turn each millisecond: for what
+/// does not come from a queue. It says whether to go on.
+pub fn attend(mut look: impl FnMut() -> bool, mut listen: impl FnMut() -> bool) {
+    let (mut last, mut heard) = (Instant::now(), Instant::now());
+    loop {
+        if look() { last = Instant::now() } else if last.elapsed() >= LOOK { return }
+        if heard.elapsed() >= LISTEN {
+            if !listen() { return }
+            heard = Instant::now()
+        }
+        for _ in 0..20 { std::hint::spin_loop() }
+    }
+}
+#[test]
+fn work_without_end() {
+    let (begin, mut heard) = (Instant::now(), 0);
+    attend(|| { assert!(begin.elapsed() < Duration::from_secs(1), "nobody listens"); true }, || { heard += 1; heard < 3 });
+    assert_eq!(heard, 3);
+    // And without work it ends by itself.
+    attend(|| false, || true);
+}
+const LISTEN: Duration = Duration::from_millis(1);
 #[derive(Default)]
 struct State { called: bool, asleep: bool }
 /// To wake a thread takes the host 50 µs and more, and a core that sleeps often becomes slow, above all on phones. So a wait begins with a look at the
