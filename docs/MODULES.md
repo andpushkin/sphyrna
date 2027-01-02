@@ -14,6 +14,8 @@ what the others need costs it nothing: no memory, no time at the start, and no e
 | `sphyrna-machine-aarch64` | translator and interpreter for arm64 | arm64 machines |
 | `sphyrna-program-x86_64` | translator and interpreter for x86, Linux's system calls | single x86-64 and 32-bit programs, on arm64 |
 
+`sphyrna-bridge` is no engine. It is apart because it has [rights](NETWORK.md#who-may-do-that) that nothing else here should have.
+
 People start `sphyrna` only. It looks at the kernel, disk or program, which says what architecture it is for. If that is the computer's own, and there is KVM
 for a machine, it goes on alone. Otherwise a module **takes the place** of it in the same process (`execve`). So the native engine is gone when an emulator begins,
 and the other way round there never was one. Process number, terminal, open files and signals stay.

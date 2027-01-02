@@ -19,7 +19,8 @@ needs the package `sphyrna`, so that servers do not get a desktop's libraries.
 | Full screen, scaled | A button in the machine's window for each: the whole screen, and letters as large as fit |
 | Preview | A small live picture of the console. A click opens the window |
 | Logs | What was on the console, of this time and the time before |
-| NAT with port forwarding | The same. There are no other kinds of networks |
+| NAT with port forwarding | The same |
+| Bridged adapter | *Bridge*, to a card or a bridge of this computer. An administrator has to allow it once, and the button *Allow…* asks for the password. [Not for wireless cards](NETWORK.md) |
 | Remove | The same, with or without the disks |
 
 What a machine has on its screen is text: the text screen of a PC or the serial port, and a button changes between them.

@@ -146,6 +146,8 @@ jobs:
           SPHYRNA: sphyrna
           CPUS: 4
           PROGRAMS: /tmp/processors /tmp/litmus
+      - name: Machines on a bridge and on a network card
+        run: sudo env PATH="$PATH" SPHYRNA=sphyrna tests/machine/bridge.py ${{ matrix.guest }}
       - name: Boot Alpine's CD with its own boot loader
         if: matrix.guest == 'x86-64'
         run: tests/machine/image.py alpine

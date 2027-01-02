@@ -58,7 +58,7 @@ From then on it is updated with the rest of the system. For others, each
 | Fedora, RHEL without the repository | `sudo dnf install ./sphyrna-[0-9]*.rpm` |
 | Arch Linux | `sudo pacman -U sphyrna-[0-9]*.pkg.tar.zst` |
 | Alpine | `sudo apk add --allow-untrusted ./sphyrna_*.apk` |
-| Any other | programs without libraries in the `.tar.gz`; keep the three of them together |
+| Any other | programs without libraries in the `.tar.gz`; keep them together |
 
 The last two cannot take the graphics and C libraries of an arm64 computer for x86-64 programs: use `--sysroot` there.
 On x86-64, sphyrna is fast only if you may open `/dev/kvm`.
@@ -166,6 +166,7 @@ choose the place, with one translator and one set of devices behind all of them.
 - [docs/DESIGN.md](docs/DESIGN.md): the design
 - [docs/STATUS.md](docs/STATUS.md): what works, how it was tested, and what is missing
 - [docs/GUI.md](docs/GUI.md): the window program for machines, a package of its own
+- [docs/NETWORK.md](docs/NETWORK.md): NAT and bridge, and who may use one
 - [docs/MODULES.md](docs/MODULES.md): why a job loads one engine only, and what a new architecture needs
 - [docs/MULTICORE.md](docs/MULTICORE.md): how machines without KVM get several processors
 - [The speed of every commit](https://andpushkin.github.io/sphyrna/speed.html) as graphs, always up to date. [docs/SPEED_HISTORY.md](docs/SPEED_HISTORY.md) says how CI measures it, also for pull requests
@@ -240,6 +241,7 @@ sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubu
 
 - `--disk FILE`, `FILE,ro` or `FILE,temporary`: the last keeps no changes. More than one is possible
 - `--net`: a network card with a way out, without root. `--forward 2222=22` leads a port here to one of the guest
+- `--bridge eth0`: a network card on the network of this computer itself, instead of `--net`. Each user has to be allowed to do that once: `sudo sphyrna bridge eth0`. Not for wireless networks. See [docs/NETWORK.md](docs/NETWORK.md)
 - `--share NAME=DIRECTORY`: for `mount -t virtiofs NAME /somewhere` in the guest
 - `--initrd FILE`, `--memory MIB` (2048 without it, at most 64512), `--interp`, and on arm64 `--cpu`
 - `--cpus N`: how many processors the machine has, by default 1. Up to 0.5.0 a machine for arm64 on x86-64 computers could have only one
