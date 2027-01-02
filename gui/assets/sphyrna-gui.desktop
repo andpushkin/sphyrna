@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=sphyrna
+GenericName=Virtual machines
+Comment=Machines for x86-64 and arm64
+Exec=sphyrna-gui
+Icon=sphyrna-gui
+Terminal=false
+Categories=System;Emulator;
+Keywords=virtual;machine;emulator;vm;x86;arm64;
+StartupWMClass=sphyrna-gui
