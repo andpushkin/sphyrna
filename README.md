@@ -129,6 +129,21 @@ An x86-64 container on the same x86-64 computer, where KVM does the work ([detai
 - **Measured with:** Linux 7.0.0-56-generic on the host, Docker 29.1.3, no QEMU
 - **Again:** `tests/bench/containers_host_x86-64.sh`
 
+An x86-64 machine on an x86-64 computer, compared with VirtualBox: both boot the same disk with Ubuntu 26.04 ([details](docs/STATUS.md#compared-with-virtualbox)):
+
+| | sphyrna | VirtualBox | sphyrna is faster |
+|---|---|---|---|
+| boot Ubuntu | 3.01 s | 7.71 s | 2.6× |
+| get 1 GB from this computer by network | 0.82 s | 2.48 s | 3.0× |
+| read 1 GB from the disk, in this computer's cache | 0.14 s | 0.67 s | 4.9× |
+| start 2000 programs | 0.74 s | 0.94 s | 1.3× |
+| build a small Linux kernel | 26.7 s | 28.4 s | about the same |
+
+Where the processor only calculates, both are about as fast, since it runs the guest's code itself in both. VirtualBox can do much more, such as a graphical screen, Windows, USB and snapshots.
+
+- **Measured with:** Core Ultra 7 155H, Linux 7.0.0-56-generic on the host, VirtualBox 7.2.24, eight processors and 4 GiB for the machine; the best of three
+- **Again:** `tests/bench/virtualbox_host_x86-64.py`
+
 The speed of `native` was not measured: no arm64 computer with KVM was at hand.
 
 The idea in one sentence: box86 is fast because it changes from one instruction
@@ -234,6 +249,7 @@ On x86-64, against QEMU and against no emulator at all:
 tests/bench/shell_host_x86-64.sh              # small jobs in an arm64 machine; ten minutes
 tests/bench/kernel_build_host_x86-64.sh       # a kernel, 7-Zip and a boot in an arm64 container; hours, without arguments
 tests/bench/containers_host_x86-64.sh         # x86-64 containers
+tests/bench/virtualbox_host_x86-64.py         # an x86-64 machine, against VirtualBox; five minutes, and some more the first time
 ```
 
 On arm64 `tests/bench/kernel_build_host_arm64.sh` does the same with an x86-64 machine, in half an hour, or ten minutes without QEMU.

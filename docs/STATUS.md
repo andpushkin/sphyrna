@@ -461,6 +461,28 @@ Interpreted (`--interp`), it is only for computers without `/dev/kvm`, and for t
 takes 100 s, and starting a program from a compressed disk image can take minutes. `tests/machine/run.py` passes its first four checks that way and
 then runs out of 25 minutes.
 
+#### Compared with VirtualBox
+
+Both boot the same disk, Ubuntu 26.04's minimal image with its own boot loader, and the same jobs run in it then. The two take turns, three times, and the best of each counts:
+
+- **Measured with:** the laptop, Linux 7.0.0-56-generic, sphyrna after 0.4.1, VirtualBox 7.2.24; Linux 7.0.0-48-generic in the machine, with eight processors and 4 GiB. VirtualBox used VT-x with
+  nested paging, a disk and a network card of virtio, and NAT. The desktop of the laptop was in use, with a load of 2 before the runs
+- **Again:** `tests/bench/virtualbox_host_x86-64.py`. On Linux 7.0 VirtualBox has to be 7.2.8 or later: the module of 7.0.16, which Ubuntu 24.04 has, cannot be built there
+
+| | sphyrna | VirtualBox | sphyrna is faster | all three of sphyrna | all three of VirtualBox |
+|---|---|---|---|---|---|
+| start of the program until Ubuntu has started its services | 3.01 s | 7.71 s | 2.6× | 3.0–3.8 | 7.7–8.7 |
+| get 1 GB from this computer | 0.82 s | 2.48 s | 3.0× | 0.8–1.3 | 2.5–6.2 |
+| read 1 GB of the disk, in this computer's cache | 0.14 s | 0.67 s | 4.9× | 0.14 | 0.7–1.2 |
+| `/bin/true` 2000 times | 0.74 s | 0.94 s | 1.3× | 0.7–0.8 | 0.9–1.2 |
+| Python, 20 million rounds of a loop | 1.01 s | 1.65 s | not clear | 1.0–2.1 | 1.7–2.6 |
+| 7-Zip, 300 MB, all processors | 2.74 s | 3.67 s | not clear | 2.7–4.2 | 3.7–5.0 |
+| build Linux 6.18.71, `tinyconfig`, in memory | 26.7 s | 28.4 s | not clear | 26.7–29.8 | 28.4–41.8 |
+
+- In the first four rows the slowest run of sphyrna was faster than the fastest of VirtualBox. In the other three they overlap, so they show no difference: the processor runs the guest's code itself in both,
+  and the laptop changes its clock.
+- The same some hours before, with sphyrna 0.4.1: 3.3× for the boot, 4.6× for the network, 1.8× for the disk, and VirtualBox 4 % faster in the build.
+
 ### Network and containers
 
 200 MB between a program in the guest and one on the same phone; QEMU with its user-mode network (TCG):

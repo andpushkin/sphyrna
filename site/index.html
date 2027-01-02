@@ -150,7 +150,7 @@ sudo dnf install sphyrna</code></pre>
     </tbody>
   </table></div>
   <p class="after note">Core Ultra 7 155H, Linux 7.0.0-56-generic, QEMU 8.2.2 without KVM: QEMU cannot use KVM for a machine of another architecture. With eight processors each, sphyrna builds the kernel in 124 s and QEMU in 760 s. Try it yourself with <code>tests/bench/kernel_build_host_x86-64.sh</code> and <code>shell_host_x86-64.sh</code>.</p>
-  <p class="after">x86-64 containers on x86-64 are as fast as with the Docker of the computer: a Python loop takes 0.96 s instead of 0.94 s.</p>
+  <p class="after">x86-64 containers on x86-64 are as fast as with the Docker of the computer: a Python loop takes 0.96 s instead of 0.94 s. An x86-64 machine boots Ubuntu in 3.0 s, and in VirtualBox 7.2.24 in 7.7 s.</p>
   <p class="after">CI measures each change of the code: see <a href="speed.html">the speed of every commit</a> as graphs.</p>
 </section>
 
