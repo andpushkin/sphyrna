@@ -376,8 +376,8 @@ impl Manager {
             let size = match e.disks.get(k) { Some(Some((all, now))) if now + (1 << 20) < *all => format!("{}, {} used", bytes(*all), bytes(*now)), Some(Some((all, _))) => bytes(*all), _ => "the file is missing".into() };
             (format!("Disk {}", k + 1), format!("{} ({size}{how})", d.file.file_name().unwrap_or_default().to_string_lossy()))
         }).collect();
-        let mut network = vec![t("Card", if m.network { "Behind this computer (NAT)".into() } else { "None".into() })];
-        if m.network { network.extend(m.forwards.iter().map(|f| (format!("Port {}", f.host), format!("to port {} of the machine{}", f.guest, if f.address == "0.0.0.0" { ", for other computers too" } else { "" })))) }
+        let mut network = vec![t("Card", if !m.network { "None".into() } else if m.bridge.is_empty() { "Behind this computer (NAT)".into() } else { format!("On the network of {} (bridge)", m.bridge) })];
+        if m.network && m.bridge.is_empty() { network.extend(m.forwards.iter().map(|f| (format!("Port {}", f.host), format!("to port {} of the machine{}", f.guest, if f.address == "0.0.0.0" { ", for other computers too" } else { "" })))) }
         let shares: Vec<_> = m.shares.iter().map(|s| (s.name.clone(), s.folder.display().to_string())).collect();
         let (o1, o2, o3, o4, o5) = (opens(Page::General, cx), opens(Page::System, cx), opens(Page::Storage, cx), opens(Page::Network, cx), opens(Page::Shares, cx));
         let id = e.id.clone();

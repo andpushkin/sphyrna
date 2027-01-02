@@ -4,10 +4,12 @@ use crate::machine::{Access, Disk, Forward, LEAST_MEMORY, Machine, Share, Store,
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::radio::Radio;
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use sphyrna_bridge::Kind;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +27,12 @@ struct ForwardRow { number: usize, host: Entity<InputState>, guest: Entity<Input
 struct ShareRow { number: usize, name: Entity<InputState>, folder: Entity<FileField> }
 
 const LEVELS: [&str; 4] = ["Usual", "x86-64-v1", "x86-64-v2", "x86-64-v3"];
+
+/// What machines can be connected to here, and whether this user may do that.
+fn networks() -> Vec<(String, Kind, bool)> {
+    let (rules, user) = (std::fs::read_to_string(sphyrna_bridge::RULES).unwrap_or_default(), rustix::process::getuid());
+    sphyrna_bridge::all().into_iter().map(|(n, k)| { let may = user.is_root() || sphyrna_bridge::allows(&rules, &n, user.as_raw()); (n, k, may) }).collect()
+}
 
 /// The machine was changed.
 pub struct Saved;
@@ -45,6 +53,10 @@ pub struct Settings {
     initrd: Entity<FileField>,
     disks: Vec<DiskRow>,
     network: bool,
+    bridged: bool,
+    /// The one that was chosen for a bridge, and all that there are, and whether the user may have them.
+    bridge: String,
+    networks: Vec<(String, Kind, bool)>,
     forwards: Vec<ForwardRow>,
     shares: Vec<ShareRow>,
     /// For names of new rows.
@@ -80,7 +92,7 @@ impl Settings {
             append: cx.new(|cx| InputState::new(window, cx).default_value(m.append.clone()).placeholder("None")),
             kernel: cx.new(|cx| FileField::new("Kernel", &path(&m.kernel), false, true, window, cx)),
             initrd: cx.new(|cx| FileField::new("Initrd", &path(&m.initrd), false, false, window, cx)),
-            disks: vec![], network: m.network, forwards: vec![], shares: vec![], store, id, before: m.clone(),
+            disks: vec![], network: m.network, bridged: !m.bridge.is_empty(), bridge: m.bridge.clone(), networks: networks(), forwards: vec![], shares: vec![], store, id, before: m.clone(),
         };
         for d in m.disks { s.add_disk(Some(d), window, cx) }
         for f in m.forwards { s.add_forward(Some(f), window, cx) }
@@ -145,10 +157,12 @@ impl Settings {
             };
             disks.push(Disk { file: path, access })
         }
+        if self.network && self.bridged && self.bridge.is_empty() { return Err("Choose the network that the machine is bridged to".into()) }
         let m = Machine {
             name: text(&self.name), notes: self.notes.read(cx).value().to_string(),
             memory: self.memory.read(cx).value(cx)?, processors: self.processors.read(cx).value(cx)? as usize,
             disks, kernel: file(&self.kernel), initrd: file(&self.initrd), append: text(&self.append), network: self.network,
+            bridge: if self.bridged { self.bridge.clone() } else { String::new() },
             forwards: self.forwards.iter().map(|f| Ok(Forward {
                 address: match (f.everybody, f.address.as_str()) { (true, _) => "0.0.0.0".into(), (false, "0.0.0.0") => String::new(), (false, a) => a.into() },
                 host: port(&f.host)?, guest: port(&f.guest)?,
@@ -215,12 +229,60 @@ impl Settings {
     fn network(&self, cx: &mut Context<Self>) -> Div {
         v_flex().gap_3()
             .child(Checkbox::new("network").label("The machine has a network card").checked(self.network).on_click(cx.listener(|s, on: &bool, _, cx| { s.network = *on; cx.notify() })))
-            .child(remark("It reaches what this computer reaches (NAT). To reach the machine, lead ports of this computer to it:", cx))
+            .when(self.network, |d| d
+                .child(line("Attached to", cx, v_flex().gap_2().pt_1p5()
+                    .child(Radio::new("nat").label("NAT").checked(!self.bridged).on_click(cx.listener(|s, _: &bool, _, cx| { s.bridged = false; cx.notify() })))
+                    .child(Radio::new("bridge").label("Bridge").checked(self.bridged).on_click(cx.listener(|s, _: &bool, _, cx| {
+                        s.bridged = true;
+                        s.networks = networks();
+                        if s.bridge.is_empty() && let Some(n) = s.networks.first() { s.bridge = n.0.clone() }
+                        cx.notify()
+                    }))))))
+            .map(|d| if !self.network { d } else if self.bridged { self.bridges(d, cx) } else { self.ports(d, cx) })
+    }
+    /// What the machine can be connected to itself.
+    fn bridges(&self, d: Div, cx: &mut Context<Self>) -> Div {
+        // One that was chosen stays, also while it is not there.
+        let gone = (!self.bridge.is_empty() && !self.networks.iter().any(|n| n.0 == self.bridge)).then(|| (self.bridge.clone(), None, true));
+        let all: Vec<_> = self.networks.iter().map(|(n, k, may)| (n.clone(), Some(*k), *may)).chain(gone).collect();
+        let none = all.is_empty();
+        d.child(remark("The machine is a computer of its own on the network of this one, and gets its address there.", cx))
+            .when(none, |d| d.child(div().text_sm().child("This computer has no network for that. It takes a network card with a cable, or a bridge. A wireless card cannot do it.")))
+            .children(all.into_iter().map(|(name, kind, may)| {
+                let what = match kind { Some(Kind::Bridge) => "a bridge", Some(Kind::Card) => "a network card", None => "not there now" };
+                let (chosen, asked) = (name.clone(), name.clone());
+                h_flex().gap_2().min_h(px(32.)).text_sm()
+                    .child(Radio::new(SharedString::from(format!("on-{name}"))).label(format!("{name}, {what}")).checked(self.bridge == name)
+                        .on_click(cx.listener(move |s, _: &bool, _, cx| { s.bridge = chosen.clone(); cx.notify() })))
+                    .when(!may, |d| d.child(Button::new(SharedString::from(format!("allow-{name}"))).label("Allow…").tooltip("An administrator has to allow it once").on_click(cx.listener(move |s, _, _, cx| s.allow(asked.clone(), cx)))))
+            }))
+            .when(self.networks.iter().any(|n| n.0 == self.bridge && n.1 == Kind::Card), |d| d.child(remark("On a card, the machine and this computer do not reach each other, only all others. On a bridge they do.", cx)))
+    }
+    /// Asks for the password of an administrator, and writes the rule.
+    fn allow(&mut self, name: String, cx: &mut Context<Self>) {
+        self.wrong = None;
+        cx.spawn(async move |this, cx| {
+            let by_hand = format!("In a terminal: sudo sphyrna bridge {name}");
+            let done = cx.background_spawn(async move { std::process::Command::new("pkexec").arg(crate::keeper::sphyrna()).args(["bridge", &name]).stdin(std::process::Stdio::null()).output() }).await;
+            let _ = this.update(cx, |s, cx| {
+                s.networks = networks();
+                s.wrong = match done {
+                    Ok(o) if o.status.success() => None,
+                    Ok(o) => Some(format!("{} {by_hand}", String::from_utf8_lossy(&o.stderr).trim())),
+                    Err(_) => Some(format!("There is no pkexec here to ask for a password. {by_hand}")),
+                };
+                cx.notify()
+            });
+        }).detach()
+    }
+    /// The ways into a machine behind this computer.
+    fn ports(&self, d: Div, cx: &mut Context<Self>) -> Div {
+        d.child(remark("The machine reaches what this computer reaches. To reach the machine, lead ports of this computer to it:", cx))
             .children(self.forwards.iter().map(|r| {
                 let number = r.number;
                 h_flex().gap_2().text_sm()
-                    .child("Port").child(div().w(px(84.)).flex_none().child(Input::new(&r.host).id(("host-port", number)).aria_label("Port of this computer").disabled(!self.network)))
-                    .child("to the machine's port").child(div().w(px(84.)).flex_none().child(Input::new(&r.guest).id(("guest-port", number)).aria_label("Port of the machine").disabled(!self.network)))
+                    .child("Port").child(div().w(px(84.)).flex_none().child(Input::new(&r.host).id(("host-port", number)).aria_label("Port of this computer")))
+                    .child("to the machine's port").child(div().w(px(84.)).flex_none().child(Input::new(&r.guest).id(("guest-port", number)).aria_label("Port of the machine")))
                     .child(Checkbox::new(("everybody", number)).label("For others too").checked(r.everybody).on_click(cx.listener(move |s, on: &bool, _, cx| {
                         if let Some(r) = s.forwards.iter_mut().find(|r| r.number == number) { r.everybody = *on }
                         cx.notify()
@@ -228,7 +290,7 @@ impl Settings {
                     .child(div().flex_1())
                     .child(Button::new(("remove-port", number)).icon(IconName::Close).ghost().tooltip("Remove").on_click(cx.listener(move |s, _, _, cx| { s.forwards.retain(|r| r.number != number); cx.notify() })))
             }))
-            .child(h_flex().child(Button::new("add-port").icon(IconName::Plus).label("Port").disabled(!self.network).on_click(cx.listener(|s, _, window, cx| { s.add_forward(None, window, cx); cx.notify() }))))
+            .child(h_flex().child(Button::new("add-port").icon(IconName::Plus).label("Port").on_click(cx.listener(|s, _, window, cx| { s.add_forward(None, window, cx); cx.notify() }))))
     }
     fn folders(&self, cx: &mut Context<Self>) -> Div {
         v_flex().gap_3()

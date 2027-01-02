@@ -12,6 +12,7 @@ repository = "https://github.com/andpushkin/sphyrna"
 [workspace]
 
 [dependencies]
+sphyrna-bridge = { path = "../crates/sphyrna-bridge" }
 sphyrna-machine = { path = "../crates/sphyrna-machine" }
 gpui-kit = "1"
 alacritty_terminal = "0.26"
