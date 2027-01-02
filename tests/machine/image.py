@@ -38,7 +38,7 @@ ALPINE = [
     ("a shell", r"localhost:~# ", "ip link set eth0 up && udhcpc -q -i eth0\r"),
     ("the network", r"lease of 10\.0\.2\.15 obtained", ""),
     ("a shell again", r"localhost:~# ", "wget -q -O - http://dl-cdn.alpinelinux.org/alpine/ | grep -c latest-stable; echo $((6 * 7))-done\r"),
-    ("a page from the network", r"\n[1-9]\d*\s+42-done", "poweroff\r"),
+    ("a page from the network", r"\s[1-9]\d*\s+42-done", "poweroff\r"),
 ]
 GUESTS = {
     "x86-64": ("https://cdimage.ubuntu.com/ubuntu-mini-iso/resolute/daily-live/current", "resolute-mini-iso-amd64.iso", "SHA256SUMS",
@@ -74,6 +74,7 @@ def from_cd(image, path):
 
 def plain(t):
     """The text without colors. A move to the beginning of a line is a new line."""
+    t = re.sub(r"\x1b\]\d+;[^\x07\x1b]*(\x07|\x1b\\)", "", t)
     t = re.sub(r"\x1b\[\d*(;1)?H", "\n", t)
     return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()].|\x1b[=>78cM]", "", t)
 
@@ -100,6 +101,8 @@ def main():
         if left <= 0 or not select.select([fd], [], [], left)[0]: return False
         try: b = os.read(fd, 65536)
         except OSError: return False
+        # Windows' console shows nothing before its terminal has said where the cursor is.
+        if b"\x1b[6n" in b: os.write(fd, b"\x1b[1;1R")
         # The end may be a part of something that the next piece completes.
         rest += decode(b)
         cut = m.start() if (m := re.search(r"\x1b[\[()]?[0-9;?]*$", rest)) else len(rest)
