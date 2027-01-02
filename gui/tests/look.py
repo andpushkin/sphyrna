@@ -17,6 +17,11 @@ home = pathlib.Path(tempfile.mkdtemp(prefix="look"))
 (home / "run").mkdir(mode=0o700)
 env = dict(os.environ, HOME=str(home), XDG_DATA_HOME=str(home / "data"), XDG_RUNTIME_DIR=str(home / "run"), DISPLAY=":77", GPUI_KIT_DRIVER=f"socket:{home}/driver")
 env.pop("WAYLAND_DISPLAY", None)
+# The program that asks for an administrator's password. This one says what it was asked for, and that nobody knew it.
+(home / "bin").mkdir()
+(home / "bin/pkexec").write_text(f"#!/bin/sh\necho \"$*\" > {home}/asked; echo Not authorized. >&2; exit 126\n")
+(home / "bin/pkexec").chmod(0o755)
+env["PATH"] = f"{home}/bin:{env['PATH']}"
 if not image:
     script = home / "sphyrna"
     script.write_text("""#!/bin/sh
@@ -123,7 +128,9 @@ def main():
     for page in ["System", "Storage", "Network", "Shared folders"]:
         d("wait 300"); d(f'click id:"page-{page}"')
         if page == "Network":
-            d("click id:bridge"); d("find id:on-eth0"); picture("settings-bridge"); d("click id:nat"); d("wait 200")
+            d("click id:bridge"); d("find id:on-eth0"); d("click id:allow-eth0")
+            until(lambda: (home / "asked").exists() and (home / "asked").read_text().endswith("sphyrna bridge eth0\n"), "the question for a password", 10)
+            picture("settings-bridge"); d("click id:nat"); d("wait 200")
             d("click id:add-port"); d("wait 200")
             first = d.ask('find label:"Port of this computer"'); assert first.get("ok"), first
             d('click label:"Port of this computer"'); d("type 2222"); d('click label:"Port of the machine"'); d("type 22")
