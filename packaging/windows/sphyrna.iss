@@ -44,19 +44,45 @@ Name: "platform"; Description: "Switch on the Windows Hypervisor Platform, which
 
 [Code]
 const
+  OwnKey = 'Software\sphyrna';
   Advice = 'sphyrna runs machines with the Windows Hypervisor Platform. To switch it on, run this as an administrator, and restart Windows:' + #13#10#13#10 +
     'dism /Online /Enable-Feature /FeatureName:HypervisorPlatform /All';
   OnlyText = $10000002; { RRF_RT_REG_SZ and RRF_NOEXPAND }
 var
   Restart: Boolean;
+  Platform: Integer;
 
 function RegGetValue(Root: NativeInt; Key, Name: String; Flags: Cardinal; Kind, Data, Size: NativeInt): Integer;
   external 'RegGetValueW@advapi32.dll stdcall';
 
+{ 1 is on, 2 is off, 3 is not there, as Windows says it, and 0 is no answer. Windows 11 has the library also where this is off, so that says nothing. }
+function PlatformState: Integer;
+var
+  Locator, Service, Found, One: Variant;
+begin
+  Result := 0;
+  try
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Locator.ConnectServer('.', 'root\CIMV2');
+    Found := Service.ExecQuery('SELECT InstallState FROM Win32_OptionalFeature WHERE Name = ''HypervisorPlatform''');
+    if Found.Count > 0 then begin
+      One := Found.ItemIndex(0);
+      Result := One.InstallState;
+    end;
+  except
+    Log('No answer: ' + GetExceptionMessage);
+  end;
+end;
+function InitializeSetup: Boolean;
+begin
+  Platform := PlatformState;
+  Log('Windows Hypervisor Platform: state ' + IntToStr(Platform));
+  Result := True;
+end;
 { Without a person there is nobody who could agree to that. }
 function NoPlatform: Boolean;
 begin
-  Result := not WizardSilent and not FileExists(ExpandConstant('{sys}\WinHvPlatform.dll'));
+  Result := not WizardSilent and (Platform <> 1) and ((Platform <> 0) or not FileExists(ExpandConstant('{sys}\WinHvPlatform.dll')));
 end;
 
 function PathRoot: Integer;
@@ -114,13 +140,22 @@ begin
   WritePath(Path);
 end;
 
-procedure SwitchOnPlatform;
+{ Asks for an administrator, unless this one is. }
+function Dism(What: String): Boolean;
 var
   Code: Integer;
 begin
-  if ShellExec('runas', ExpandConstant('{sys}\dism.exe'), '/Online /Enable-Feature /FeatureName:HypervisorPlatform /All /NoRestart', '', SW_SHOW, ewWaitUntilTerminated, Code)
-    and ((Code = 0) or (Code = 3010)) then Restart := True
-  else MsgBox('The Windows Hypervisor Platform was not switched on.' + #13#10#13#10 + Advice, mbInformation, MB_OK);
+  Result := ShellExec('runas', ExpandConstant('{sys}\dism.exe'), '/Online ' + What + ' /FeatureName:HypervisorPlatform /NoRestart', '', SW_SHOW, ewWaitUntilTerminated, Code)
+    and ((Code = 0) or (Code = 3010));
+  if Result then Restart := True;
+  Log('dism ' + What + ': ' + IntToStr(Code));
+end;
+procedure SwitchOnPlatform;
+begin
+  if Dism('/Enable-Feature /All') then begin
+    { For the uninstaller, which leaves alone what was on before. }
+    if not RegWriteDWordValue(PathRoot, OwnKey, 'SwitchedOnPlatform', 1) then Log('The uninstaller will not know of this');
+  end else MsgBox('The Windows Hypervisor Platform was not switched on.' + #13#10#13#10 + Advice, mbInformation, MB_OK);
 end;
 procedure CurStepChanged(Step: TSetupStep);
 begin
@@ -132,7 +167,25 @@ function NeedRestart: Boolean;
 begin
   Result := Restart;
 end;
+procedure SwitchOffPlatform;
+var
+  Ours: Cardinal;
+begin
+  if not RegQueryDWordValue(PathRoot, OwnKey, 'SwitchedOnPlatform', Ours) or (Ours <> 1) then exit;
+  if UninstallSilent and not IsAdmin then Log('The Windows Hypervisor Platform stays on: nobody can agree to switch it off')
+  else if not Dism('/Disable-Feature') and not UninstallSilent then
+    MsgBox('The Windows Hypervisor Platform stays on. To switch it off, run this as an administrator, and restart Windows:' + #13#10#13#10 +
+      'dism /Online /Disable-Feature /FeatureName:HypervisorPlatform', mbInformation, MB_OK);
+  RegDeleteValue(PathRoot, OwnKey, 'SwitchedOnPlatform');
+  RegDeleteKeyIfEmpty(PathRoot, OwnKey);
+end;
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
-  if Step = usUninstall then RemoveFromPath(ExpandConstant('{app}'));
+  if Step <> usUninstall then exit;
+  RemoveFromPath(ExpandConstant('{app}'));
+  SwitchOffPlatform;
+end;
+function UninstallNeedRestart: Boolean;
+begin
+  Result := Restart;
 end;
