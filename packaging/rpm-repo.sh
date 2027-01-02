@@ -47,6 +47,9 @@ repo_gpgcheck=1
 gpgkey=$url/sphyrna.asc
 Y
 version=$(for f in packages/*.rpm; do rpm -qp --qf '%{VERSION}\n' "$f" 2>/dev/null; done | sort -V | tail -n 1)
+# Releases up to 0.5.0 have no window program.
+gui=; ! ls packages/sphyrna-gui-* >/dev/null 2>&1 || gui="<p>For a desktop there is also <code>sphyrna-gui</code>, which shows the machines in windows.</p>
+"
 cat >index.html <<Y
 <!doctype html>
 <html lang="en">
@@ -63,7 +66,7 @@ sudo dnf install sphyrna</pre>
 <pre>sudo zypper addrepo $url/sphyrna.repo
 sudo zypper refresh
 sudo zypper install sphyrna</pre>
-<p>Fingerprint of the signing key: <code>$key</code></p>
+$gui<p>Fingerprint of the signing key: <code>$key</code></p>
 <p><a href="${url%/rpm}/">About sphyrna</a></p>
 Y
 echo "sphyrna $version in $(ls packages | wc -l) packages, signed with $key"

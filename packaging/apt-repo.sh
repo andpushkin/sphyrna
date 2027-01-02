@@ -63,6 +63,8 @@ Components: main
 Architectures: ${archs[*]}
 Signed-By: /usr/share/keyrings/sphyrna.gpg
 EOF
+# Releases up to 0.5.0 have no window program.
+gui=; ! ls pool/main/sphyrna-gui_* >/dev/null 2>&1 || gui=$'\nsudo apt install sphyrna-gui   # windows, for a desktop'
 on=$(printf '%s and ' "${archs[@]}")
 cat >index.html <<EOF
 <!doctype html>
@@ -76,7 +78,7 @@ cat >index.html <<EOF
 <pre>sudo curl -fsSL -o /usr/share/keyrings/sphyrna.gpg $url/sphyrna.gpg
 sudo curl -fsSL -o /etc/apt/sources.list.d/sphyrna.sources $url/sphyrna.sources
 sudo apt update
-sudo apt install sphyrna</pre>
+sudo apt install sphyrna$gui</pre>
 <p>Fingerprint of the signing key: <code>$key</code></p>
 <p><a href="${url%/apt}/">About sphyrna</a></p>
 EOF
