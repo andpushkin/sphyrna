@@ -21,7 +21,7 @@ version=$(sphyrna-gui --version)
 ! ldd /usr/bin/sphyrna-gui | grep "not found"
 export XDG_RUNTIME_DIR=/tmp DISPLAY=:7
 Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 &
-sleep 2
+for i in $(seq 60); do xwininfo -root >/dev/null 2>&1 && break; sleep 1; done
 sphyrna-gui & gui=$!
 for i in $(seq 60); do xwininfo -root -tree | grep '"sphyrna"' && break; kill -0 $gui; sleep 1; done
 xwininfo -root -tree | grep '"sphyrna"'
