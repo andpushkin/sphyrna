@@ -424,6 +424,24 @@ fn as_a_boot_loader() {
     assert_eq!((c.x[11], c.x[16]), (0x12_1212_3333, 0x77));
 }
 
+/// What a boot loader had is forgotten as a whole, or it only grows.
+#[test]
+fn low_addresses_are_forgotten() {
+    if !kvm() { return }
+    let ram = Arc::new(Ram::new(4 << 20).unwrap());
+    let mut p = Processor::new(&ram, || cpu(&ram)).unwrap();
+    let mut left = None;
+    p.vm.inside(|| {
+        let mut e = super::engine();
+        e.low.used = 1;
+        e.low.code.insert(1, 4096);
+        e.low.large.insert((21, 1));
+        e.low_clear();
+        left = Some((e.low.used, e.low.code.len(), e.low.large.len()))
+    }).unwrap();
+    assert_eq!(left, Some((0, 0, 0)));
+}
+
 /// Where the page tables are, and those that are used second. Both begin with a table for 1 GiB each.
 const TABLES: [u64; 2] = [0x30_0000, 0x30_4000];
 /// The first 4 MiB of memory at low addresses and at the end of them all, in pages of 4 KiB and one of 2 MiB. `MOVES` is somewhere else in the second tables.

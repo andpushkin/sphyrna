@@ -68,6 +68,9 @@ impl Space {
         vm::forget_space(self.pcid)
     }
 
+    /// Forget everything that comes from the guest's page tables.
+    pub fn forget(&mut self) { self.clear(); self.code.clear(); self.large.clear() }
+
     pub fn note(&mut self, va: u64, l: &Leaf) { if l.size > 12 { self.large.insert((l.size, va >> l.size)); } }
     /// Is this address in a large page that something comes from?
     pub fn is_large(&self, va: u64) -> bool { [21, 30].iter().any(|s| self.large.contains(&(*s, va >> s))) }
