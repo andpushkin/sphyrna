@@ -1,6 +1,7 @@
 # sphyrna on Windows: the first version
 
-Status: approved on 2027-01-02. Nothing of it is built yet.
+Status: approved on 2027-01-02, and built on the same day. This is the design as it was approved; *What was found out* has what the work showed since.
+How fast it is, and what is missing, is in [STATUS.md](../../STATUS.md#whole-images-on-windows-in-wsl-and-in-qemu).
 
 ## What and why
 
@@ -63,12 +64,19 @@ With a throwaway program on a Ryzen 9 7940HX, Windows 10.0.26300, one processor:
 
 So computing is no problem, and the number of stops is what this design has to keep small.
 
-**Not known:**
+**What was found out** later, in steps 1 and 7:
 
-- *Doorbells* let a guest signal a device without a stop. In the test they never rang. A second test, which also started guests in 64-bit mode, hung without
-  any output, and its processes could not be ended. The reason was not found, so the design does not use doorbells. And whether guests
-  start in 64-bit mode has to be shown first, in step 1.
-- What an interrupt costs, how several processors start, and how the guest learns the frequency of its clock.
+- *Doorbells* let a guest signal a device without a stop. In the test they never rang. A second test hung without any output, and only a restart of Windows ended its
+  processes. The reason was not found, so nothing uses doorbells.
+- Guests start in 64-bit mode. Other processors start as on a real computer, by messages between their APICs, which the hypervisor carries.
+- An interrupt costs about 21 µs until the guest knows of it, and 6 µs of that are the call (on an EPYC in CI). So fewer of them is what counts: a queue that had work is
+  watched for 50 µs.
+- The clock: the first choice works. Linux finds Hyper-V's interface and learns the right frequency from it. Without that interface it is told 0 Hz.
+- Answers for `cpuid` can be put into the hypervisor's list only for all processors at once. Leaves that differ between processors cost an exit.
+- The first use of each page of memory is expensive. With 400 MiB prepared ahead, a small machine in CI booted in 0.60 instead of 1.59 s. So memory is now prepared when it
+  is first used, 2 MiB at a time.
+- A page of device registers that the guest may read (*Fewer stops*) made it slower, so it is not there.
+- GitHub's Windows runners have the hypervisor, so CI boots machines there.
 
 ## Parts
 
