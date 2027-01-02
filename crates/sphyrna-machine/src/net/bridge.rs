@@ -22,7 +22,7 @@ impl Bridge {
     pub fn new(kick: Arc<Kick>, to: OwnedFd, head: u32) -> Result<Bridge> {
         rustix::io::ioctl_fionbio(&to, true)?;
         let poll = Poll::new(kick)?;
-        poll.listen(&to, 1)?;
+        poll.waiter.listen(&to, 1)?;
         Ok(Bridge { to, head, poll, more: true })
     }
     /// A request without that of the header which only the guest knows.

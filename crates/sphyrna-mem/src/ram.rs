@@ -1,6 +1,6 @@
 use crate::bounds::fits;
 use crate::Crew;
-use sphyrna_host::{disk::Image, memory::reserve, Slice};
+use sphyrna_host::{disk::Image, memory::reserve, net::Stream, Slice};
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::*};
 use std::sync::Mutex;
@@ -171,25 +171,17 @@ impl Ram {
         if !into_file { self.wrote_pieces(to, r as u64) }
         Ok(r as usize)
     }
-    /// Send these pieces over a socket, as much as goes without waiting.
-    pub fn send(&self, s: &impl AsRawFd, from: &[(u64, u32)]) -> std::io::Result<usize> { self.message(s, from, true) }
-    /// Receive from a socket what is there already, and leave it there.
-    pub fn peek(&self, s: &impl AsRawFd, to: &[(u64, u32)]) -> std::io::Result<usize> {
-        let n = self.message(s, to, false)?;
+    /// Send these pieces over a connection, as much as goes without waiting.
+    pub fn send(&self, s: &Stream, from: &[(u64, u32)]) -> std::io::Result<usize> {
+        // SAFETY: every piece was checked to be RAM.
+        unsafe { s.send(&self.vectors(from)?) }
+    }
+    /// Receive from a connection what is there already, and leave it there.
+    pub fn peek(&self, s: &mut Stream, to: &[(u64, u32)]) -> std::io::Result<usize> {
+        // SAFETY: every piece was checked to be RAM.
+        let n = unsafe { s.peek(&self.vectors(to)?)? };
         self.wrote_pieces(to, n as u64);
         Ok(n)
-    }
-    fn message(&self, s: &impl AsRawFd, pieces: &[(u64, u32)], send: bool) -> std::io::Result<usize> {
-        let mut v = self.vectors(pieces)?;
-        // SAFETY: every piece was checked to be RAM, and all else in the header may be zero.
-        let r = unsafe {
-            let mut m: libc::msghdr = std::mem::zeroed();
-            m.msg_iov = v.as_mut_ptr() as *mut libc::iovec;
-            m.msg_iovlen = v.len() as _;
-            if send { libc::sendmsg(s.as_raw_fd(), &m, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) }
-            else { libc::recvmsg(s.as_raw_fd(), &mut m, libc::MSG_DONTWAIT | libc::MSG_PEEK) }
-        };
-        if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(r as usize) }
     }
 
     /// Ask to be told when this page changes in another way than by the engine itself.

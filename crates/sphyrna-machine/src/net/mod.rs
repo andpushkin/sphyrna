@@ -11,13 +11,12 @@ use crate::kick::Kick;
 use crate::virtio::{gather, part, scatter, total, Piece, Queue};
 pub use bridge::Bridge;
 use poll::Poll;
-use rustix::fd::OwnedFd;
-use rustix::net::{self as sock, AddressFamily, SocketAddrV4, SocketFlags, SocketType};
+use sphyrna_host::net::{udp, Stream, Watched};
 use sphyrna_mem::Ram;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::{ErrorKind, Result};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
-use std::os::unix::net::UnixListener;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{atomic::Ordering::Relaxed, mpsc, Arc};
 use std::time::{Duration, Instant};
 use tcp::{Flow, Segment, ACK, RST, SYN};
@@ -43,7 +42,9 @@ impl Doors {
     pub fn close(&self, port: u16) { let _ = self.changes.send(Change::Close(port)); self.poll.call() }
 }
 
-struct Port { socket: UdpSocket, guest: Address, used: Instant }
+/// A door that is watched.
+enum Open { Unix(Watched<UnixListener>), Tcp(Watched<TcpListener>) }
+struct Port { socket: Watched<UdpSocket>, guest: Address, used: Instant }
 
 pub struct Nat {
     poll: Arc<Poll>,
@@ -54,7 +55,7 @@ pub struct Nat {
     busy: BTreeSet<u64>,
     ports: HashMap<u64, Port>,
     by_port: HashMap<Address, u64>,
-    doors: HashMap<u64, (Door, u16)>,
+    doors: HashMap<u64, (Open, u16)>,
     changes: (mpsc::Sender<Change>, mpsc::Receiver<Change>),
     /// Small packets for the guest.
     ready: VecDeque<Vec<u8>>,
@@ -94,11 +95,7 @@ fn header(mac: [u8; 6], from: Ipv4Addr, to: Ipv4Addr, protocol: u8, own: usize, 
 fn closed(a: Ipv4Addr) -> bool { a.is_loopback() || a.is_unspecified() || a.is_broadcast() || a.is_multicast() || a.octets()[..3] == ROUTER.octets()[..3] }
 
 /// The host's name server.
-fn names() -> SocketAddrV4 {
-    let t = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
-    let a = t.lines().filter_map(|l| l.strip_prefix("nameserver")?.trim().parse().ok()).next();
-    SocketAddrV4::new(a.unwrap_or(Ipv4Addr::new(127, 0, 0, 53)), 53)
-}
+fn names() -> SocketAddrV4 { SocketAddrV4::new(sphyrna_host::names::server().unwrap_or(Ipv4Addr::new(127, 0, 0, 53)), 53) }
 
 impl Nat {
     pub fn new(kick: Arc<Kick>, doors: Vec<(Door, u16)>) -> Result<Nat> {
@@ -111,10 +108,10 @@ impl Nat {
     pub fn doors(&self) -> Doors { Doors { changes: self.changes.0.clone(), poll: self.poll.clone() } }
     fn open(&mut self, d: Door, port: u16) -> Result<()> {
         let id = self.id();
-        match &d {
-            Door::Unix(l) => { l.set_nonblocking(true)?; self.poll.add(l, id)? }
-            Door::Tcp(l) => { l.set_nonblocking(true)?; self.poll.add(l, id)? }
-        }
+        let d = match d {
+            Door::Unix(l) => { l.set_nonblocking(true)?; Open::Unix(self.poll.waiter.watch(l, id)?) }
+            Door::Tcp(l) => { l.set_nonblocking(true)?; Open::Tcp(self.poll.waiter.watch(l, id)?) }
+        };
         self.doors.insert(id, (d, port));
         Ok(())
     }
@@ -207,7 +204,8 @@ impl Nat {
         if s.flags & (SYN | ACK) == SYN {
             let start = self.first();
             if let Ok((socket, id)) = self.connect(peer) {
-                if let Ok(f) = Flow::new(socket, true, guest, peer, start, Some(&s)) { self.keep(id, f); return }
+                self.keep(id, Flow::new(socket, guest, peer, start, Some(&s)));
+                return;
             }
         }
         // Nobody is there.
@@ -227,14 +225,10 @@ impl Nat {
         self.busy.insert(id);
     }
     /// Begin to connect. The end of it is an event.
-    fn connect(&mut self, to: Address) -> Result<(OwnedFd, u64)> {
+    fn connect(&mut self, to: Address) -> Result<(Stream, u64)> {
         let to = if to == (NAMES, 53) { self.names } else if closed(to.0) { return Err(ErrorKind::ConnectionRefused.into()) } else { SocketAddrV4::new(to.0, to.1) };
-        let s = sock::socket_with(AddressFamily::INET, SocketType::STREAM, SocketFlags::NONBLOCK | SocketFlags::CLOEXEC, None)?;
-        sock::sockopt::set_tcp_nodelay(&s, true)?;
-        match sock::connect(&s, &to) { Ok(()) | Err(rustix::io::Errno::INPROGRESS) => {} Err(e) => return Err(e.into()) }
         let id = self.id();
-        self.poll.add(&s, id)?;
-        Ok((s, id))
+        Ok((Stream::connect(to, &self.poll.waiter, id)?, id))
     }
 
     fn udp(&mut self, ram: &Ram, v: &[Piece], guest: Address, peer: Address, at: u32, own: u32) {
@@ -246,9 +240,8 @@ impl Nat {
             None => {
                 let old: Vec<u64> = self.ports.iter().filter(|(_, p)| p.used.elapsed() > Duration::from_secs(120)).map(|(k, _)| *k).collect();
                 for k in old { let p = self.ports.remove(&k).unwrap(); self.by_port.remove(&p.guest); }
-                let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else { return };
                 let id = self.id();
-                if socket.set_nonblocking(true).is_err() || self.poll.add(&socket, id).is_err() { return }
+                let Ok(socket) = udp().and_then(|s| self.poll.waiter.watch(s, id)) else { return };
                 self.ports.insert(id, Port { socket, guest, used: Instant::now() });
                 self.by_port.insert(guest, id);
                 id
@@ -269,6 +262,7 @@ impl Nat {
             // Larger ones would have to be cut.
             if n <= 1472 { self.ready.push_back(datagram(self.mac, peer, p.guest, &d[..n])) }
         }
+        p.socket.again(true, false)
     }
 
     fn dhcp(&mut self, ram: &Ram, data: &[Piece]) {
@@ -293,19 +287,21 @@ impl Nat {
     }
 
     fn accept(&mut self, id: u64) {
+        enum Caller { Unix(UnixStream), Tcp(TcpStream) }
         while let Some((door, port)) = self.doors.get(&id) {
             let port = *port;
-            let (socket, tcp): (OwnedFd, bool) = match door {
-                Door::Unix(l) => match l.accept() { Ok((s, _)) => (s.into(), false), Err(_) => return },
-                Door::Tcp(l) => match l.accept() { Ok((s, _)) => { let _ = s.set_nodelay(true); (s.into(), true) } Err(_) => return },
+            let s = match door {
+                Open::Unix(l) => match l.accept() { Ok((s, _)) => Caller::Unix(s), Err(_) => return l.again(true, false) },
+                Open::Tcp(l) => match l.accept() { Ok((s, _)) => Caller::Tcp(s), Err(_) => return l.again(true, false) },
             };
             let id = self.id();
             let start = self.first();
             // Any port that is free will do.
             let guest = (GUEST, port);
             let Some(own) = (0..28000u32).map(|k| 32768 + ((id as u32 + k) % 28000) as u16).find(|p| !self.by_ends.contains_key(&(guest, (ROUTER, *p)))) else { return };
-            if self.poll.add(&socket, id).is_err() { return }
-            if let Ok(f) = Flow::new(socket, tcp, guest, (ROUTER, own), start, None) { self.keep(id, f) }
+            let w = &self.poll.waiter;
+            let s = match s { Caller::Unix(s) => Stream::from_unix(s, w, id), Caller::Tcp(s) => Stream::from_tcp(s, w, id) };
+            if let Ok(s) = s { self.keep(id, Flow::new(s, guest, (ROUTER, own), start, None)) }
         }
     }
 
@@ -430,9 +426,9 @@ mod tests {
     }
     /// Whether the host lets one look into a TCP socket from a place on: Linux since 6.9, but not QEMU for single programs.
     fn can_peek() -> bool {
-        use rustix::fd::AsFd;
-        let s = sock::socket(AddressFamily::INET, SocketType::STREAM, None).unwrap();
-        let yes = poll::peek_from(s.as_fd(), 0).is_ok();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let SocketAddr::V4(a) = l.local_addr().unwrap() else { unreachable!() };
+        let yes = Stream::connect(a, &sphyrna_host::net::Waiter::new().unwrap(), 1).is_ok();
         if !yes { eprintln!("not tested: this kernel has no SO_PEEK_OFF for TCP") }
         yes
     }
@@ -445,6 +441,7 @@ mod tests {
     /// A guest that only listens, and has said nothing yet, takes what comes from outside only if it is for its card.
     #[test]
     fn a_quiet_guest_is_called_by_its_address() {
+        if !can_peek() { return }
         let door = TcpListener::bind("127.0.0.1:0").unwrap();
         let to = door.local_addr().unwrap();
         let mut g = Guest::new(vec![(Door::Tcp(door), 80)]);
