@@ -141,6 +141,12 @@ fn kvm() -> bool { cfg!(target_arch = "x86_64") || File::options().read(true).wr
 
 /// The file of a disk, and how it is used if that is said.
 fn path_of(d: &str) -> (&str, Option<Access>) { match d.rsplit_once(',') { Some((p, "ro")) => (p, Some(Access::Read)), Some((p, "temporary")) => (p, Some(Access::Temporary)), _ => (d, None) } }
+#[test]
+fn names_of_disks() {
+    assert!(matches!(path_of(r"C:\Meine Bücher\ubuntu 1.raw,temporary"), (r"C:\Meine Bücher\ubuntu 1.raw", Some(Access::Temporary))));
+    assert!(matches!(path_of(r"C:\a,b.raw"), (r"C:\a,b.raw", None)));
+    assert!(matches!(path_of("/a,b.iso,ro"), ("/a,b.iso", Some(Access::Read))));
+}
 /// Whether this is the image of a CD, which nobody writes to.
 fn is_cd(path: &str) -> bool {
     let mut b = [0; 5];

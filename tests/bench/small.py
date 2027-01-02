@@ -16,7 +16,7 @@
    read, write, network    a stream in large pieces: from the disk, to it, and from the machine to this computer through --forward
 
 All is timed by the clock of this computer. Files of the disk are in the cache of this computer. It fails if the machine does not do all of it, does not
-have as many processors as it should, or complains about its clock. Needs only Python for `run`, and no root."""
+have as many processors as it should, or its clock is wrong or complained about. Needs only Python for `run`, and no root."""
 import json, os, re, socket, statistics, subprocess, sys, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 SLOW = os.environ.get("SLOW") == "1"
@@ -29,6 +29,7 @@ broken() { echo "BENCH broken: $1"; cat /tmp/out; poweroff -f; }
 job() { echo "BENCH begin $1"; shift; "$@" >/tmp/out 2>&1 || broken "$*"; echo "BENCH end"; }
 loop() { i=0; while [ $i -lt $LOOP ]; do i=$((i + 1)); done; }
 programs() { i=0; while [ $i -lt $PROGRAMS ]; do /bin/true; i=$((i + 1)); done; }
+echo "BENCH time $(cut -d" " -f1 /proc/uptime)"
 echo "BENCH processors $(nproc)"
 echo "BENCH clock $(cat /sys/devices/system/clocksource/clocksource0/current_clocksource)"
 job loop loop
@@ -40,6 +41,7 @@ ip link set lo up; ip addr add 10.0.2.15/24 dev eth0; ip link set eth0 up; ip ro
 mkdir /tmp/www; truncate -s ${SEND}M /tmp/www/data; httpd -p 80 -h /tmp/www
 echo "BENCH serves"
 read -r go </dev/ttyS0
+echo "BENCH time $(cut -d" " -f1 /proc/uptime)"
 [ $(nproc) = 1 ] || for p in /programs/*; do [ -x "$p" ] && job "${p##*/}" "$p" 0.5; done
 # Linux says the first of these to every guest of Hyper-V that is not told more, and then takes the clock of Hyper-V.
 dmesg | grep -v 'unstable due to running on Hyper-V' | grep -iE 'unstable|calibration failed|soft lockup|rcu.*stall|BUG:' | sed 's/^/BENCH complains /'
@@ -81,7 +83,7 @@ def once(folder, program, options):
     words = "console=ttyS0 quiet panic=-1 " + " ".join(f"{k}={v}" for k, v in WORK.items())
     command = [program, *([] if os.environ.get("MODULE") == "1" else ["boot"]), "--kernel", file("kernel"), "--initrd", file("initrd"), "--disk", file("disk.raw") + os.environ.get("DISK", ""),
                "--net", "--forward", f"{port}=80", "--memory", "1024", "--append", words, *options]
-    said, took, processors, clock, done, begin = [], {}, None, None, False, time.monotonic()
+    said, took, times, processors, clock, done, begin = [], {}, [], None, None, False, time.monotonic()
     p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     limit = threading.Timer(float(os.environ.get("LIMIT") or 120), p.kill); limit.start()
     for l in p.stdout:
@@ -92,6 +94,7 @@ def once(folder, program, options):
         elif l == "BENCH end": took[job] = now - since
         elif m := re.match(r"BENCH processors (\d+)", l): processors = int(m[1])
         elif m := re.match(r"BENCH clock (.*)", l): clock = m[1]
+        elif m := re.match(r"BENCH time ([\d.]+)", l): times.append((now, float(m[1])))
         elif l == "BENCH serves":
             try: took["network"] = receive(port)
             except (OSError, RuntimeError) as e: said.append(f"network: {e}"); p.kill(); break
@@ -99,7 +102,9 @@ def once(folder, program, options):
         elif l == "BENCH done": done = True
     off = time.monotonic(); said += [l.decode(errors="replace").strip() for l in p.stdout]; code = p.wait(); limit.cancel()
     wanted = int(options[options.index("--cpus") + 1]) if "--cpus" in options else 1
-    wrong = [w for w, bad in (("it did not do all", not done), (f"exit code {code}", code != 0), (f"{processors} processors", processors != wanted),
+    # Seconds by the clock of this computer and by that of the machine, which says it in steps of 10 ms.
+    here, there = (b - a for a, b in zip(*times)) if len(times) == 2 else (0, 0)
+    wrong = [w for w, bad in ((f"{here:.3f} s here are {there:.2f} s there", abs(here - there) > 0.05 + here / 1000), ("it did not do all", not done), (f"exit code {code}", code != 0), (f"{processors} processors", processors != wanted),
                              ("it complains", any(l.startswith("BENCH complains") for l in said))) if bad]
     if wrong: print("The last that the machine said:", *said[-60:], "WRONG: " + ", ".join(wrong), sep="\n  "); sys.exit(1)
     # What the engine has counted, with SPHYRNA_STATS.
