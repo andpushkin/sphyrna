@@ -1,6 +1,7 @@
 //! Puts a Linux kernel into memory as a boot loader would, and says how the processor must start:
 //! Documentation/arch/x86/boot.rst, the 64-bit protocol, and the 32-bit one for kernels that have no other.
 use sphyrna_mem::Ram;
+use sphyrna_host::disk::Image;
 use std::fs::File;
 use std::io::{Error, Read, Result};
 
@@ -73,8 +74,9 @@ pub fn linux(ram: &Ram, kernel: &File, initrd: Option<&File>, command: &str) -> 
 }
 
 fn load(ram: &Ram, f: &File, mut from: u64, mut to: u64, mut size: u64) -> Result<()> {
+    let f = Image::from_file(f.try_clone()?);
     while size > 0 {
-        match ram.transfer(f, Some(from), &[(to, size.min(1 << 30) as u32)], false)? {
+        match ram.transfer(&f, from, &[(to, size.min(1 << 30) as u32)], false)? {
             0 => return Err(bad("the file is shorter than it says")),
             n => { from += n as u64; to += n as u64; size -= n as u64 }
         }

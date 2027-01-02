@@ -11,6 +11,7 @@ repository.workspace = true
 stats = ["sphyrna-kvm/stats"]
 
 [dependencies]
+sphyrna-host.workspace = true
 sphyrna-arm.workspace = true
 sphyrna-bridge.workspace = true
 sphyrna-kvm.workspace = true

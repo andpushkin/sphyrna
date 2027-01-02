@@ -160,6 +160,7 @@ dependencies = [
  "serde_json",
  "sphyrna-arm",
  "sphyrna-bridge",
+ "sphyrna-host",
  "sphyrna-jit",
  "sphyrna-kvm",
  "sphyrna-linux",

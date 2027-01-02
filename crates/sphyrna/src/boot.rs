@@ -1,5 +1,6 @@
 //! `sphyrna boot`: a whole machine that runs a disk image, or a kernel.
 use crate::{bridge, fail};
+use sphyrna_host::disk::Image;
 use sphyrna_machine::net::{Bridge, Door, Nat};
 use sphyrna_machine::virtio::{Access, Block, Entropy, Net, Share};
 use sphyrna_machine::virtio::Device;
@@ -57,7 +58,7 @@ pub fn main(args: impl Iterator<Item = OsString>, engine: Engine) -> ! {
     // An image says by its boot loader what it is for. Without one, the machine for x86-64 says what is missing.
     let guest = match &kernel {
         Some(k) => if arm::boot::is_kernel(k) { "aarch64" } else { "x86_64" },
-        None => disks.iter().find_map(|d| sphyrna_machine::uefi::guest(&open(path_of(d).0.into())).ok()?).map_or("x86_64", |g| g.architecture),
+        None => disks.iter().find_map(|d| sphyrna_machine::uefi::guest(&Arc::new(Image::from_file(open(path_of(d).0.into())))).ok()?).map_or("x86_64", |g| g.architecture),
     };
     if engine.native && (o.interpret || guest != engine.guest || !kvm()) { crate::launch::module("machine", guest, given) }
     if guest != engine.guest { fail(&format!("this is for {guest}, and not for {}", engine.guest)) }
@@ -118,9 +119,8 @@ fn kvm() -> bool { cfg!(target_arch = "x86_64") || File::options().read(true).wr
 fn path_of(d: &str) -> (&str, Option<Access>) { match d.rsplit_once(',') { Some((p, "ro")) => (p, Some(Access::Read)), Some((p, "temporary")) => (p, Some(Access::Temporary)), _ => (d, None) } }
 /// Whether this is the image of a CD, which nobody writes to.
 fn is_cd(path: &str) -> bool {
-    use std::os::unix::fs::FileExt;
     let mut b = [0; 5];
-    File::open(path).is_ok_and(|f| f.read_exact_at(&mut b, 0x8001).is_ok()) && &b == b"CD001"
+    Image::open(path.as_ref(), Access::Read).is_ok_and(|f| f.read_exact_at(&mut b, 0x8001).is_ok()) && &b == b"CD001"
 }
 
 /// Puts the kernel into memory, or the firmware that looks for one on the disks.

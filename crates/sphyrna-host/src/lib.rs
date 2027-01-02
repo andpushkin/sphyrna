@@ -1,5 +1,7 @@
 //! Everything that Linux and Windows do in different ways. What uses this crate does not ask which of them it runs on.
+pub mod disk;
 pub mod memory;
+mod overlay;
 pub mod random;
 pub mod terminal;
 

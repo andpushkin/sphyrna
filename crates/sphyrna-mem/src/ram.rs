@@ -1,6 +1,6 @@
 use crate::bounds::fits;
 use crate::Crew;
-use sphyrna_host::memory::reserve;
+use sphyrna_host::{disk::Image, memory::reserve, Slice};
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::*};
 use std::sync::Mutex;
@@ -141,17 +141,25 @@ impl Ram {
     }
 
     /// The pieces as the kernel wants them, if all are RAM.
-    fn vectors(&self, v: &[(u64, u32)]) -> std::io::Result<Vec<libc::iovec>> {
-        v.iter().map(|&(at, len)| Some(libc::iovec { iov_base: self.host(at, len as u64)? as _, iov_len: len as usize }))
+    fn vectors(&self, v: &[(u64, u32)]) -> std::io::Result<Vec<Slice>> {
+        v.iter().map(|&(at, len)| Some(Slice { at: self.host(at, len as u64)?, len: len as usize }))
             .collect::<Option<_>>().ok_or_else(|| std::io::Error::from_raw_os_error(libc::EFAULT))
     }
     fn wrote_pieces(&self, v: &[(u64, u32)], mut left: u64) { for &(at, len) in v { let n = left.min(len as u64); self.wrote(at, n); left -= n } }
 
-    /// Let the kernel move data between a file and the pieces of memory in `to`, without a copy here.
+    /// Let the kernel move data between a disk and the pieces of memory in `to`, without a copy here.
     /// Says how many bytes were moved.
-    pub fn transfer(&self, f: &impl AsRawFd, offset: Option<u64>, to: &[(u64, u32)], into_file: bool) -> std::io::Result<usize> {
+    pub fn transfer(&self, f: &Image, offset: u64, to: &[(u64, u32)], into_file: bool) -> std::io::Result<usize> {
+        // SAFETY: every piece was checked to be RAM.
+        let n = unsafe { f.transfer(offset, &self.vectors(to)?, into_file)? };
+        if !into_file { self.wrote_pieces(to, n as u64) }
+        Ok(n)
+    }
+    /// The same with anything that Linux has a number for. What has no places has no `offset`.
+    pub fn stream(&self, f: &impl AsRawFd, offset: Option<u64>, to: &[(u64, u32)], into_file: bool) -> std::io::Result<usize> {
         let v = self.vectors(to)?;
-        let (fd, p, n) = (f.as_raw_fd(), v.as_ptr(), v.len() as i32);
+        // A `Slice` is the same as an `iovec`.
+        let (fd, p, n) = (f.as_raw_fd(), v.as_ptr() as *const libc::iovec, v.len() as i32);
         // SAFETY: every piece was checked to be RAM.
         let r = unsafe { match (offset, into_file) {
             (Some(o), true) => libc::pwritev(fd, p, n, o as i64),
@@ -176,7 +184,7 @@ impl Ram {
         // SAFETY: every piece was checked to be RAM, and all else in the header may be zero.
         let r = unsafe {
             let mut m: libc::msghdr = std::mem::zeroed();
-            m.msg_iov = v.as_mut_ptr();
+            m.msg_iov = v.as_mut_ptr() as *mut libc::iovec;
             m.msg_iovlen = v.len() as _;
             if send { libc::sendmsg(s.as_raw_fd(), &m, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) }
             else { libc::recvmsg(s.as_raw_fd(), &mut m, libc::MSG_DONTWAIT | libc::MSG_PEEK) }
@@ -317,12 +325,12 @@ mod tests {
     #[test]
     fn files() {
         let r = Ram::new(1).unwrap();
-        let f = std::fs::File::open("/proc/self/exe").unwrap();
+        let f = Image::from_file(std::fs::File::open("/proc/self/exe").unwrap());
         r.watch(1, true);
-        assert_eq!(r.transfer(&f, Some(0), &[(0x100, 4), (0x1000, 4)], false).unwrap(), 8);
+        assert_eq!(r.transfer(&f, 0, &[(0x100, 4), (0x1000, 4)], false).unwrap(), 8);
         assert_eq!(r.read::<u32>(0x100), u32::from_le_bytes(*b"\x7fELF"));
         assert!(r.has_changed());
         r.changes(|p| assert_eq!(p, 1));
-        assert!(r.transfer(&f, Some(0), &[(r.size() - 2, 4)], false).is_err());
+        assert!(r.transfer(&f, 0, &[(r.size() - 2, 4)], false).is_err());
     }
 }

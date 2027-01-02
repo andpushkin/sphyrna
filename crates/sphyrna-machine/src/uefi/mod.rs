@@ -8,9 +8,9 @@ mod volume;
 
 use crate::serial::Serial;
 use crate::terminal::Front;
+use sphyrna_host::disk::Image;
 use sphyrna_mem::{End, Ram};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
 use std::io::{Error, Result as Io};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,7 +20,7 @@ use volume::{Entry, Fat, SECTOR};
 pub const PORT: u16 = 0x5e0;
 
 #[derive(Clone)]
-pub struct Disk { pub file: Arc<File>, pub sectors: u64, pub read_only: bool }
+pub struct Disk { pub file: Arc<Image>, pub sectors: u64, pub read_only: bool }
 
 type Guid = [u8; 16];
 const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> Guid {
@@ -122,10 +122,9 @@ pub enum Platform { Pc { acpi: u64 }, Arm { tree: u64, door: u64, first: u64 } }
 impl Platform { fn guest(&self) -> &'static Guest { match self { Platform::Pc { .. } => &X86, Platform::Arm { .. } => &ARM } } }
 
 /// What kind of guest a disk image is for, if there is a boot loader on it.
-pub fn guest(file: &File) -> Io<Option<&'static Guest>> {
-    let file = Arc::new(file.try_clone()?);
-    let sectors = file.metadata()?.len() / SECTOR;
-    Ok([&X86, &ARM].into_iter().find(|g| volume::parts(&file, sectors).iter().any(|p| Fat::open(file.clone(), p).is_ok_and(|f| !loaders(&f, g).is_empty()))))
+pub fn guest(file: &Arc<Image>) -> Io<Option<&'static Guest>> {
+    let sectors = file.len()? / SECTOR;
+    Ok([&X86, &ARM].into_iter().find(|g| volume::parts(file, sectors).iter().any(|p| Fat::open(file.clone(), p).is_ok_and(|f| !loaders(&f, g).is_empty()))))
 }
 /// Boot loaders, that of an installed system first: the usual one only looks for it then, and starts the computer again.
 fn loaders(f: &Fat, g: &Guest) -> Vec<String> {
@@ -870,7 +869,6 @@ impl Firmware {
         name
     }
     fn whole(&self, volume: usize, name: &str) -> std::result::Result<Vec<u8>, u64> {
-        use std::os::unix::fs::FileExt;
         let fat = &self.volumes[volume].1;
         let e = fat.find(&[], name).and_then(|mut p| p.pop()).filter(|e| !e.directory).ok_or(NOT_FOUND)?;
         let mut b = vec![];
@@ -1009,11 +1007,11 @@ fn file_info(e: &Entry) -> Vec<u8> {
 }
 
 /// Moves these pieces of a file to or from memory, and says how much that was.
-fn transfer(ram: &Ram, f: &File, pieces: &[(u64, u64)], mut to: u64, into_file: bool) -> std::result::Result<u64, u64> {
+fn transfer(ram: &Ram, f: &Image, pieces: &[(u64, u64)], mut to: u64, into_file: bool) -> std::result::Result<u64, u64> {
     let mut done = 0;
     for &(mut at, mut left) in pieces {
         while left > 0 {
-            match ram.transfer(f, Some(at), &[(to, left.min(1 << 30) as u32)], into_file) {
+            match ram.transfer(f, at, &[(to, left.min(1 << 30) as u32)], into_file) {
                 Ok(0) | Err(_) => return Err(DEVICE_ERROR),
                 Ok(n) => { let n = n as u64; at += n; to += n; left -= n; done += n }
             }
@@ -1046,7 +1044,7 @@ fn crc32(b: &[u8]) -> u32 { !b.iter().fold(!0, |c, x| (0..8).fold(c ^ *x as u32,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::FileExt;
+    use std::fs::File;
 
     /// A program in the format of UEFI: its code, and after that in the next page the address of its beginning.
     fn program(code: &[u8]) -> Vec<u8> { program_for(&X86, code) }
@@ -1073,6 +1071,7 @@ mod tests {
         let f = File::options().read(true).write(true).custom_flags(libc::O_TMPFILE).open(std::env::temp_dir()).unwrap();
         let (start, sectors) = (64u64, 16384u64);
         f.set_len((start + sectors) * SECTOR).unwrap();
+        let f = Image::from_file(f);
         let mut b = [0u8; 512];
         b[446..462].copy_from_slice(&[&[0, 0, 0, 0, 0xef, 0, 0, 0][..], &(start as u32).to_le_bytes(), &(sectors as u32).to_le_bytes()].concat());
         b[510..].copy_from_slice(&[0x55, 0xaa]);
@@ -1267,7 +1266,7 @@ mod tests {
     #[test]
     fn places() {
         let d = disk(&program(b""), &[]);
-        let known = |f: &File| guest(f).unwrap().is_some_and(|g| std::ptr::eq(g, &X86));
+        let known = |f: &Arc<Image>| guest(f).unwrap().is_some_and(|g| std::ptr::eq(g, &X86));
         assert!(known(&d.file));
         // A partition that does not say what it is for.
         d.file.write_all_at(&[0], 450).unwrap();
@@ -1288,7 +1287,7 @@ mod tests {
         (first[0], head[0], head[1], head[2]) = (1, 0x91, 0xef, 1);
         for sectors in [sectors as u16, 0] {
             d.file.write_all_at(&[first, entry(4, 18), head, entry(sectors, 20)].concat(), 19 * 2048).unwrap();
-            let p = volume::parts(&d.file, d.file.metadata().unwrap().len() / SECTOR);
+            let p = volume::parts(&d.file, d.file.len().unwrap() / SECTOR);
             assert_eq!((p.len(), p[0].start, p[0].sectors), (1, 80, d.sectors - 64));
             assert!(known(&d.file));
         }
