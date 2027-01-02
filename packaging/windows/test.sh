@@ -54,13 +54,15 @@ if [ -z "${WINEPREFIX:-}" ]; then
     echo "good: the Windows Hypervisor Platform has the state $is"
     # The uninstaller switches it off if the installer had switched it on, and only then. This one is an administrator, so nobody is asked. It counts after a restart,
     # which does not come here.
-    now() { dism /online /get-featureinfo /featurename:HypervisorPlatform | tr -d '\r' | sed -n 's/^State : //p'; }
+    # Git's bash in CI does not find it by its name alone.
+    dism=$(cygpath -u 'C:\Windows\System32\Dism.exe')
+    now() { "$dism" /online /get-featureinfo /featurename:HypervisorPlatform | tr -d '\r' | sed -n 's/^State : //p'; }
     before=$(now); own='HKCU\Software\sphyrna'
     if [ "$before" = Enabled ]; then
         install; run reg add "$own" /v SwitchedOnPlatform /t REG_DWORD /d 1 /f >/dev/null; uninstall
         case "$(now)" in Disable*) ;; *) bad "the platform is '$(now)' after the uninstaller" ;; esac
         ! run reg query "$own" >/dev/null 2>&1 || bad "$own is still there"
-        dism /online /enable-feature /featurename:HypervisorPlatform /all /norestart >/dev/null || [ $? = 194 ] || bad "it does not switch on again"
+        "$dism" /online /enable-feature /featurename:HypervisorPlatform /all /norestart >/dev/null || [ $? = 194 ] || bad "it does not switch on again"
         echo "good: the uninstaller switches off what the installer switched on; now '$(now)'"
     else echo "not tested: the platform is '$before' here"; fi
 fi
