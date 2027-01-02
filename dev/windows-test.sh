@@ -26,7 +26,7 @@ if [ $mode = build ]; then
 fi
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 jobs=() bad=0
-for p in "${programs[@]}"; do timeout 60 "$p" "${more[@]}" >"$out/$(basename "$p")" 2>&1 </dev/null & jobs+=($!); done
+for p in "${programs[@]}"; do timeout 60 "$p" --show-output "${more[@]}" >"$out/$(basename "$p")" 2>&1 </dev/null & jobs+=($!); done
 for k in "${!jobs[@]}"; do
     code=0; wait "${jobs[$k]}" || code=$?
     f=$out/$(basename "${programs[$k]}"); echo "== $(basename "$f")"

@@ -39,8 +39,10 @@ The translator and the interpreter of a guest stay together. A translator needs 
 What the two do in different ways is in the crate `sphyrna-host`: memory, random numbers, the terminal, files of disks, and waiting for sockets. The devices and
 boards in `sphyrna-machine` use it, and do not ask which system they are on. On Linux it is a thin layer over the calls that were there before.
 
-`sphyrna-whpx` is for the native engine on Windows, with the hypervisor of Windows instead of KVM. **It is not ready**: there is only its decoder of instructions that
-access devices, and `sphyrna boot` on Windows says that it comes later. [The design](superpowers/specs/2027-01-02-windows-host-design.md) has the rest.
+`sphyrna-whpx` is the native engine on Windows: **Hyper-V's hypervisor** runs the processors, as KVM does on Linux. Programs reach it through the *Windows Hypervisor Platform*
+(WHPX), a part of Windows that is also in the Home edition and needs no administrator once it is switched on. The manager, the services and the virtual switches of Hyper-V
+are not used. The hypervisor does the local APICs and their timers; the I/O APIC and all devices are sphyrna's own.
+[The design](superpowers/specs/2027-01-02-windows-host-design.md) has the rest. It is new, and not in a release yet.
 
 ## Why programs and not libraries
 
