@@ -749,8 +749,9 @@ In `full` mode, and for x86-64 machines with KVM:
 - A machine with a lot of memory needs as much on this computer once it has used it. Ubuntu's small CD fills 5 GiB with the CD of a server, twice 2 GB.
 - x86-64 machines have no 8259 interrupt controller. A kernel whose ACPI does not work, such as a very small one without PCI, gets no interrupts of
   the serial port: its own messages appear, those of programs do not.
-- The network is IPv4 only, with TCP, UDP and ping to the router. The guest can reach other computers as this user can, but
-  not this computer's loopback address.
+- With `--net` the network is IPv4 only, with TCP, UDP and ping to the router. The guest can reach other computers as this user can, but
+  not this computer's loopback address. `--bridge` has none of these limits, but [others](NETWORK.md): not with wireless cards, and on a card
+  the machine and this computer do not reach each other.
 - Shared directories have no extended attributes, and giving a file to another user does nothing but says it did.
   A slow disk of the host makes the guest wait.
 
