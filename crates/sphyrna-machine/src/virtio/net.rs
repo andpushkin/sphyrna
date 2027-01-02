@@ -1,24 +1,31 @@
 //! A network card. What is on the other end of the cable is in `crate::net`.
 use super::{Device, Queue};
-use crate::net::{Nat, CARD};
+use crate::net::{Bridge, Nat, CARD};
 use sphyrna_mem::Ram;
 
 /// The packets from the guest may be large and without checksums, and it takes such packets too:
 /// neither side has to cut or to add up data that never leaves this computer.
 const FEATURES: u64 = 1 | 1 << 1 | 1 << 5 | 1 << 7 | 1 << 11 | 1 << 16;
+/// The same for IPv6, which our own router does not know.
+const IPV6: u64 = 1 << 8 | 1 << 12;
 
-pub struct Net(Nat);
-impl Net { pub fn new(nat: Nat) -> Net { Net(nat) } }
+enum Cable { Nat(Nat), Bridge(Bridge) }
+pub struct Net { cable: Cable, card: [u8; 6] }
+impl Net {
+    pub fn new(nat: Nat) -> Net { Net { cable: Cable::Nat(nat), card: CARD } }
+    /// On a network with others, each card needs an address of its own.
+    pub fn bridge(b: Bridge, card: [u8; 6]) -> Net { Net { cable: Cable::Bridge(b), card } }
+}
 impl Device for Net {
     fn kind(&self) -> u32 { 1 }
-    fn features(&self) -> u64 { FEATURES }
+    fn features(&self) -> u64 { match self.cable { Cable::Nat(_) => FEATURES, Cable::Bridge(_) => FEATURES | IPV6 } }
     fn queues(&self) -> usize { 2 }
-    fn config(&self, at: u64) -> u8 { match at { 0..=5 => CARD[at as usize], 6 => 1, _ => 0 } }
+    fn config(&self, at: u64) -> u8 { match at { 0..=5 => self.card[at as usize], 6 => 1, _ => 0 } }
     fn work(&mut self, q: &mut [Queue], ram: &Ram) {
         while let Some(r) = q[1].pop(ram) {
-            self.0.from_guest(ram, &r.input);
+            match &mut self.cable { Cable::Nat(n) => n.from_guest(ram, &r.input), Cable::Bridge(b) => b.from_guest(ram, r.input) }
             q[1].push(ram, r.head, 0);
         }
-        self.0.to_guest(ram, &mut q[0]);
+        match &mut self.cable { Cable::Nat(n) => n.to_guest(ram, &mut q[0]), Cable::Bridge(b) => b.to_guest(ram, &mut q[0]) }
     }
 }

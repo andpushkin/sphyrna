@@ -48,6 +48,11 @@ impl Poll {
         use epoll::EventFlags as F;
         Ok(epoll::add(&self.fd, s, epoll::EventData::new_u64(id), F::IN | F::OUT | F::RDHUP | F::ET)?)
     }
+    /// Report under `id` that there is something to read.
+    pub fn listen(&self, s: impl AsFd, id: u64) -> Result<()> {
+        use epoll::EventFlags as F;
+        Ok(epoll::add(&self.fd, s, epoll::EventData::new_u64(id), F::IN | F::ET)?)
+    }
     /// What happened since the last call, and whether to look at the clock.
     pub fn take(&self) -> Option<(Vec<Event>, bool)> {
         if !self.any.swap(false, Acquire) { return None }

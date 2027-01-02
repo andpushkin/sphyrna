@@ -12,11 +12,13 @@ stats = ["sphyrna-kvm/stats"]
 
 [dependencies]
 sphyrna-arm.workspace = true
+sphyrna-bridge.workspace = true
 sphyrna-kvm.workspace = true
 sphyrna-mem.workspace = true
 sphyrna-machine.workspace = true
 sphyrna-x86.workspace = true
 libc.workspace = true
+rustix.workspace = true
 serde_json.workspace = true
 
 # For programs and machines of x86-64.

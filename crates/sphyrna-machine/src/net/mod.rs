@@ -3,11 +3,13 @@
 //!
 //! The guest is 10.0.2.15, the router 10.0.2.2 and the name server 10.0.2.3, all by DHCP. The guest can
 //! reach what the host's user can, except the host itself by its loopback address.
+mod bridge;
 mod poll;
 mod tcp;
 
 use crate::kick::Kick;
 use crate::virtio::{gather, part, scatter, total, Piece, Queue};
+pub use bridge::Bridge;
 use poll::Poll;
 use rustix::fd::OwnedFd;
 use rustix::net::{self as sock, AddressFamily, SocketAddrV4, SocketFlags, SocketType};

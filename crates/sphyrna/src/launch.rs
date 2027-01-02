@@ -3,9 +3,10 @@ use crate::fail;
 use std::ffi::OsString;
 use std::fs::File;
 use std::os::unix::{fs::FileExt, process::CommandExt};
+use std::path::PathBuf;
 use std::process::Command;
 
-pub const USAGE: &str = "usage: sphyrna [OPTION]... [--] PROGRAM [ARGUMENTS]\n       sphyrna docker ...\n       sphyrna boot --help\noptions, for programs of another processor: [--interp] [--ordered] [--cpu v1|v2|v3] [--x87 f80|f64] [--native LIST] [--sysroot DIR] [--argv0 NAME]";
+pub const USAGE: &str = "usage: sphyrna [OPTION]... [--] PROGRAM [ARGUMENTS]\n       sphyrna docker ...\n       sphyrna boot --help\n       sphyrna bridge --help\noptions, for programs of another processor: [--interp] [--ordered] [--cpu v1|v2|v3] [--x87 f80|f64] [--native LIST] [--sysroot DIR] [--argv0 NAME]";
 /// Options before a program that have a value.
 const VALUES: [&str; 5] = ["--cpu", "--x87", "--native", "--sysroot", "--argv0"];
 
@@ -51,15 +52,18 @@ pub fn program(args: Vec<OsString>) -> ! {
     }
 }
 
-/// The module for a kind of job and an architecture takes the place of this program. So memory has only what the job needs.
-/// It is next to this one, or in `lib`.
-pub fn module(kind: &str, architecture: &str, args: Vec<OsString>) -> ! {
-    let name = format!("sphyrna-{kind}-{architecture}");
+/// Another program of sphyrna. It is next to this one, or in `lib`.
+pub fn find(name: &str) -> Option<PathBuf> {
     let own = std::env::current_exe().unwrap_or_else(|e| fail(&format!("cannot find this program: {e}")));
     let dir = own.parent().unwrap_or(&own);
-    let places = [dir.join(&name), dir.join("../lib/sphyrna").join(&name)];
-    let Some(path) = places.iter().find(|p| p.exists()) else { fail(&format!("there is no {name}, which a {kind} for {architecture} needs on this computer")) };
-    let e = Command::new(path).arg0("sphyrna").args(args).exec();
+    [dir.join(name), dir.join("../lib/sphyrna").join(name)].into_iter().find(|p| p.exists())
+}
+
+/// The module for a kind of job and an architecture takes the place of this program. So memory has only what the job needs.
+pub fn module(kind: &str, architecture: &str, args: Vec<OsString>) -> ! {
+    let name = format!("sphyrna-{kind}-{architecture}");
+    let Some(path) = find(&name) else { fail(&format!("there is no {name}, which a {kind} for {architecture} needs on this computer")) };
+    let e = Command::new(&path).arg0("sphyrna").args(args).exec();
     fail(&format!("{}: {e}", path.display()))
 }
 
