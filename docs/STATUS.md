@@ -374,6 +374,31 @@ The same in WSL 2, whose KVM runs inside of Hyper-V and shows no PCID there ([wh
 | 60 processes, one after another | 0.04 | 0.06 | 0.33 | 0.66 | 8× | 11× |
 | all of it, from start to off | 7.3 | 6.5 | 24.8 | 25.5 | 3.4× | 3.9× |
 
+#### A whole image
+
+Ubuntu 26.04's minimal image for arm64 as it is downloaded, with its own boot loader and kernel. sphyrna and QEMU took turns. The middle one of three runs, and in brackets the fastest and
+the slowest, in seconds:
+
+- **Measured with:** the PC, a Ryzen 9 7940HX with Windows 11, in WSL 2 (Linux 6.6.87.1-microsoft-standard-WSL2), sphyrna 0.7.0 as of 2 January 2027, QEMU 10.2.1 (TCG, `thread=multi`, cortex-a76, AAVMF);
+  Linux 7.0.0-48-generic in the machine, with four processors and 2 GiB
+- **Again:** `CPUS=4 tests/bench/images.py arm64 sphyrna qemu`
+
+| | sphyrna | QEMU | sphyrna is faster |
+|---|---|---|---|
+| until Linux starts: firmware and boot loader | 1.57 (1.48–1.71) | 13.84 (13.27–13.88) | 8.8× |
+| until somebody could log in | 11.39 (10.06–14.89) | 54.67 (51.56–55.08) | 4.8× |
+| until its first boot has set up the system | 14.57 (14.07–21.88) | 66.27 (62.85–66.75) | 4.5× |
+| Python, 5 million rounds of a loop | 0.94 (0.92–1.39) | 4.67 (4.64–4.93) | 5.0× |
+| four such loops at once, 2 million rounds each | 0.47 (0.47–0.66) | 3.31 (2.82–3.58) | 7.0× |
+| `sha256sum` of 300 MB | 0.71 (0.66–0.85) | 3.90 (3.86–4.31) | 5.5× |
+| `gzip` of 30 MB | 1.04 (1.01–1.08) | 2.72 (2.68–2.82) | 2.6× |
+| `/bin/true` 1000 times | 1.69 (1.68–1.86) | 13.24 (13.19–13.75) | 7.8× |
+| read 512 MB of the disk | 2.62 (0.54–4.15) | 0.80 (0.76–2.94) | not clear |
+
+- The runs that read the disk overlap. Both were slow at times, perhaps when the image was not in the computer's cache. That was not looked into.
+- Before these runs QEMU stopped once in its firmware and did nothing for more than three minutes. That run is not in the table.
+- Up to 0.7.0 the boot loader was interpreted, and it took 19 s until Linux started. `gzip` took 5.0 s, as `uqsub` was interpreted.
+
 ### A kernel built in an arm64 container on x86-64
 
 The same Ubuntu 24.04 container for arm64 builds Linux 6.18.71 with its own GCC, packs 60 MB of the sources with 7-Zip, and the new kernel boots

@@ -5,7 +5,7 @@
 
    SPHYRNA      the program for Linux, by default target/release/sphyrna      SPHYRNA_EXE  that for Windows
    RUNS         by default 3; the engines take turns, and the median counts   CPUS, MEMORY  of the machine, by default all of this computer and 2048 MiB
-   LIMIT        seconds for one run, by default 300
+   LIMIT        seconds for one run, by default 300. A run that takes longer is counted and done again, at most twice
    INSIDE       words before each command for Linux, such as `docker exec -i NAME`, where that has KVM or QEMU and this has not
 
    kernel    from the start of the program until Linux speaks, so firmware and boot loader
@@ -14,7 +14,7 @@
    sha256    of 300 MB                                                  gzip      30 MB of Python's library
    programs  starts /bin/true 1000 times, one after the other           disk      reads 512 MB of the disk, which the machine has not in its cache
 
-All is timed by the clock of this computer. Each run begins with a fresh copy of the image, which is made before the clock starts; on Windows it is `,temporary`.
+All is timed by the clock of this computer. A run begins when other programs use less than one processor, or after a minute. Each run begins with a fresh copy of the image, which is made before the clock starts; on Windows it is `,temporary`.
 Needs curl, qemu-img, xorriso, and for QEMU its firmware (OVMF, AAVMF). No root."""
 import os, re, shlex, statistics, subprocess, sys, threading, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../machine"))
@@ -25,6 +25,8 @@ if not KIND or not ENGINES or not set(ENGINES) <= {"sphyrna", "windows", "qemu"}
 get = lambda name, default: os.environ.get(name) or default
 SPHYRNA, EXE = os.path.abspath(get("SPHYRNA", os.path.join(ROOT, "target/release/sphyrna"))), os.path.abspath(get("SPHYRNA_EXE", "sphyrna.exe"))
 CPUS, MEMORY, RUNS, LIMIT, INSIDE = get("CPUS", str(min(64, len(os.sched_getaffinity(0))))), get("MEMORY", "2048"), int(get("RUNS", 3)), float(get("LIMIT", 300)), shlex.split(get("INSIDE", ""))
+# Ends the emulator itself. To stop `docker exec` would leave it running.
+END = ["timeout", "-k", "5", str(int(LIMIT))]
 STEPS, JOBS = ["kernel", "boot", "ready"], ["loop", "loops", "sha256", "gzip", "programs", "disk"]
 SCRIPT = r"""#!/bin/bash
 set -E
@@ -71,23 +73,34 @@ def command(engine, raw, seed):
         return [EXE, "boot", path(near(raw)) + ",temporary", "--disk", path(here) + ",ro", *common]
     copy = raw + ".copy"
     subprocess.run(["cp", "--reflink=auto", "--sparse=always", raw, copy], check=True); os.sync()
-    if engine == "sphyrna": return [*INSIDE, SPHYRNA, "boot", copy, "--disk", seed + ",ro", *common]
+    if engine == "sphyrna": return [*INSIDE, *END, SPHYRNA, "boot", copy, "--disk", seed + ",ro", *common]
     own = os.uname().machine == {"amd64": "x86_64", "arm64": "aarch64"}[KIND]
     code, vars, program = ("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd", "qemu-system-x86_64") if KIND == "amd64" else ("/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd", "/usr/share/AAVMF/AAVMF_VARS.fd", "qemu-system-aarch64")
     subprocess.run([*INSIDE, "cp", vars, raw + ".vars"], check=True)
     # With a random address for the kernel Linux keeps its page tables from programs, which slows system calls down. sphyrna gives no such number.
     machine = "q35" if KIND == "amd64" else "virt,gic-version=3,dtb-randomness=off"
-    return [*INSIDE, program, "-nodefaults", "-machine", machine, *(["-accel", "kvm", "-cpu", "host"] if own else ["-accel", "tcg,thread=multi", "-cpu", "cortex-a76" if KIND == "arm64" else "max"]),
+    return [*INSIDE, *END, program, "-nodefaults", "-machine", machine, *(["-accel", "kvm", "-cpu", "host"] if own else ["-accel", "tcg,thread=multi", "-cpu", "cortex-a76" if KIND == "arm64" else "max"]),
             "-smp", CPUS, "-m", MEMORY, "-display", "none", "-serial", "stdio", "-drive", f"if=pflash,format=raw,readonly=on,file={code}", "-drive", f"if=pflash,format=raw,file={raw}.vars",
             "-drive", f"if=virtio,format=raw,file={copy}", "-drive", f"if=virtio,format=raw,readonly=on,file={seed}", "-nic", "user,model=virtio-net-pci"]
 
+def quiet():
+    """Until others use less than one processor for two seconds, or a minute is over. Says how many they use."""
+    def busy():
+        with open("/proc/stat") as f: v = [int(x) for x in f.readline().split()[1:9]]
+        return sum(v) - v[3] - v[4]
+    for _ in range(30):
+        before = busy(); time.sleep(2)
+        if (used := (busy() - before) / 2 / os.sysconf("SC_CLK_TCK")) < 1: break
+    return used
+
 def run(engine, raw, seed):
+    """What took how long, or None if it did not get to the end."""
     c, log = command(engine, raw, seed), os.path.join(WORK, f"images-{KIND}-{engine}.log")
     took, job, over, machine, rest, begin = {}, None, False, "", b"", time.monotonic()
     # /mnt/c for Windows, whose programs do not like to begin in a directory of Linux.
     p = subprocess.Popen(c, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd="/mnt/c" if engine == "windows" else None)
-    limit = threading.Timer(LIMIT, p.kill); limit.start()
-    with open(log, "wb") as f:
+    limit = threading.Timer(LIMIT + 10, p.kill); limit.start()
+    with open(log, "wb", 0) as f:
         while b := os.read(p.stdout.fileno(), 65536):
             now = time.monotonic(); f.write(b)
             *lines, rest = (rest + b).split(b"\n")
@@ -100,20 +113,25 @@ def run(engine, raw, seed):
                 elif m[1] == "machine": machine = m[2]; took["ready"] = now - begin
                 else: over = m[1] == "over"
     p.wait(); limit.cancel()
-    if not over or not {*STEPS, *JOBS} <= set(took): sys.exit(f"{engine} did not do all: {took}; see {log}")
-    return took, machine
+    return (took if over and {*STEPS, *JOBS} <= set(took) else print(f"{engine} did not do all: {took}", file=sys.stderr, flush=True)), machine
 
 def main():
     os.makedirs(WORK, exist_ok=True)
     raw, seed = prepare()
-    all, machines = {e: [] for e in ENGINES}, {}
+    all, machines, failed = {e: [] for e in ENGINES}, {}, {e: 0 for e in ENGINES}
     for n in range(RUNS):
         for e in ENGINES:
-            took, machines[e] = run(e, raw, seed); all[e].append(took)
-            print(f"run {n + 1}, {e}:", ", ".join(f"{k} {v:.2f}" for k, v in took.items()), file=sys.stderr, flush=True)
+            for _ in range(3):
+                others = quiet()
+                took, machines[e] = run(e, raw, seed)
+                if took: break
+                failed[e] += 1; os.replace(os.path.join(WORK, f"images-{KIND}-{e}.log"), os.path.join(WORK, f"images-{KIND}-{e}-failed.log"))
+            else: sys.exit(f"{e} did not get to the end three times")
+            all[e].append(took)
+            print(f"run {n + 1}, {e} (others used {others:.1f} processors):", ", ".join(f"{k} {v:.2f}" for k, v in took.items()), file=sys.stderr, flush=True)
     for f in (raw + ".copy", raw + ".vars"):
         if os.path.exists(f): os.remove(f)
-    for e, m in machines.items(): print(f"{e}: {m}")
+    for e, m in machines.items(): print(f"{e}: {m}" + (f"; {failed[e]} more runs did not get to the end" if failed[e] else ""))
     print(f"{'seconds, median of ' + str(RUNS):24}" + "".join(f"{e:>26}" for e in ENGINES))
     for j in [*STEPS, *JOBS]:
         v = [sorted(t[j] for t in all[e]) for e in ENGINES]
