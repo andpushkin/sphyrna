@@ -12,8 +12,8 @@ mod tests;
 mod translate;
 pub(crate) mod vm;
 
-use crate::numbers::{control, page_slot, slot, CALL_SLOTS, JUMP_SLOTS, PAGE_SLOTS};
-use space::{Space, HIGH, LOW};
+use crate::numbers::{bias, control, is_high, page_slot, slot, CALL_SLOTS, HIGH, JUMP_SLOTS, LOW, PAGE_SLOTS};
+use space::Space;
 use sphyrna_arm::{attend, bits, finish, signed, step, Cpu, Note, Sys};
 use sphyrna_mem::{End, Ram};
 use std::collections::HashMap;
@@ -130,7 +130,7 @@ fn patch(at: u32, b: &[u8]) {
 impl Engine {
     fn space(&mut self, w: Which) -> &mut Space { match w { Which::Kernel => &mut self.kernels[self.kernel], Which::Flat => &mut self.flat, Which::Low => &mut self.low, Which::User => &mut self.spaces[self.now] } }
 
-    fn which(&self, c: &Cpu) -> Which { if !c.sys.paging() { Which::Flat } else if c.el == 0 { Which::User } else if c.pc >> 55 & 1 != 0 { Which::Kernel } else { Which::Low } }
+    fn which(&self, c: &Cpu) -> Which { if !c.sys.paging() { Which::Flat } else if c.el == 0 { Which::User } else if is_high(c.pc) { Which::Kernel } else { Which::Low } }
 
     fn new_space(&mut self, asid: Option<u16>, from: u64) -> Option<Space> {
         let (tag, user_tag) = (self.new_tag(), self.new_user_tag());
@@ -265,7 +265,7 @@ impl Engine {
                     for k in 0..self.spaces.len() { if self.spaces[k].asid.is_some_and(|a| a ^ asid == 1) { self.spaces[k].user_tag = self.new_user_tag() } }
                     if let Some(k) = self.spaces.iter().position(|s| s.asid == Some(asid)) { let f = self.spaces[k].from; self.reset(k, Some(asid), f) }
                 }
-                Note::Page(va, _) if va >> 55 & 1 != 0 => {
+                Note::Page(va, _) if is_high(va) => {
                     if self.kernels.iter().any(|k| k.is_large(va)) {
                         for k in &mut self.kernels { k.clear(); k.large.clear() }
                         self.kernel_moved(sys, None)
@@ -330,7 +330,7 @@ impl Engine {
         // Code with other rights must not be found.
         const OTHER: [u64; 4] = [0x6a09_e667_f3bc_c908, 0xbb67_ae85_84ca_a73c, 0x3c6e_f372_fe94_f82c, 0xa54f_f53a_5f1d_36f0];
         let other = [mode.fp, mode.slow, mode.counter, mode.zero].iter().zip(OTHER).enumerate().fold(0, |v, (k, (b, o))| if *b { v ^ (o & !space::DISTINCT | 4 << k) } else { v });
-        Place { root: s.cr3(), bias: if high { HIGH } else { LOW }, tag: if w == Which::Flat && el1 { 2 } else { s.tag ^ other }, user, mode }
+        Place { root: s.cr3(), bias: bias(high), tag: if w == Which::Flat && el1 { 2 } else { s.tag ^ other }, user, mode }
     }
 
     /// Translated code for the guest's place. None: it cannot run there.
@@ -599,7 +599,7 @@ fn leads(from: (u64, Mode), off: i64, to: (u64, Mode)) -> bool {
 /// Go on at another place with the same rights.
 fn same(e: &mut Engine, c: &mut Cpu, p: &Place) -> Option<u32> {
     // The kernel has other page tables for each half.
-    if c.el != 0 && c.sys.paging() && (c.pc >> 55 & 1 != 0) != (p.bias == HIGH) { return None }
+    if c.el != 0 && c.sys.paging() && bias(is_high(c.pc)) != p.bias { return None }
     let p = Place { mode: Mode { fixed: p.mode.fixed.map(|_| c.pc & !4095), ..p.mode }, ..*p };
     let n = e.find(c, &p)?;
     c.jit[HERE] = c.pc & !4095;
@@ -659,6 +659,6 @@ fn exception(e: &mut Engine, c: &mut Cpu, p: &Place, kind: u32, at: u64) -> bool
     // An address that this processor does not have: a kernel at low addresses uses high ones, to move itself to where it wants to be. No base of `gs` does for
     // both, and it will do that again at once. Then it is faster to interpret all of it than to stop each time.
     let more = kind == 13 && e.which(c) == Which::Low;
-    if one(e, c, i) && more { for _ in 0..1000 { if !c.sys.notes.is_empty() || c.sys.asked || c.pc >> 55 & 1 != 0 || !one(e, c, 0) { break } } }
+    if one(e, c, i) && more { for _ in 0..1000 { if !c.sys.notes.is_empty() || c.sys.asked || is_high(c.pc) || !one(e, c, 0) { break } } }
     false
 }

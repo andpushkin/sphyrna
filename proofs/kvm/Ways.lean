@@ -118,7 +118,16 @@ def reads_flags : List (SymBool × SymVal) :=
    ((((a32 0 >>> cs32 24) &&& c32 31) =. c32 20) &&. ((a32 0 >>> cs32 24) =. c32 84), .conc (.bool true)),
    ((((((a32 0 >>> cs32 24) &&& c32 31) ≠. c32 20) &&. (((a32 0 >>> cs32 24) &&& c32 31) ≠. c32 21)) &&. (((a32 0 >>> cs32 24) &&& c32 31) ≠. c32 26)) &&. (((a32 0 >>> cs32 24) &&& c32 31) ≠. c32 30), .conc (.bool false))]
 
-def every : List (List (SymBool × SymVal)) := [register, control, index, slot, page_slot, each, halves, words, quads, is_branch, is_direct, ends, reads_flags]
+/-- Function 13. -/
+def is_high : List (SymBool × SymVal) :=
+  [(SymBool.lit true, .bool (((a64 0 >>> cs32 55) &&& c64 1) ≠. c64 0))]
+
+/-- Function 14. -/
+def bias : List (SymBool × SymVal) :=
+  [(abool 0, .conc (.scalar (word .i64 false 140737486258176))),
+   (!.(abool 0), .conc (.scalar (word .i64 false 18446603336221196288)))]
+
+def every : List (List (SymBool × SymVal)) := [register, control, index, slot, page_slot, each, halves, words, quads, is_branch, is_direct, ends, reads_flags, is_high, bias]
 
 end Ways
 

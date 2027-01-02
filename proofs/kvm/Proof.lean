@@ -172,7 +172,50 @@ theorem reads_flags' (i : Nat) (hi : i < 2 ^ 32) :
   set_option synthInstance.maxSize 4096 in
   rcases parts with h | h | h | h | h | h | h | h <;> subst h <;> decide +kernel
 
+theorem is_high' (va : Nat) (hv : va < 2 ^ 64) :
+    Gives Captured.program 13 [u64 va] (bool (Spec.high va)) := by
+  refine gives (args := [.num .i64 false va]) Ways.is_high (by decide +kernel) rfl rfl rfl
+    ⟨hv, trivial⟩ ?_
+  unfold Ways.is_high
+  formulas
+  rw [Nat.mod_eq_of_lt hv, Nat.and_one_is_mod]
+  refine same_bool ?_
+  simp only [Spec.high, Bool.not_eq_true', decide_eq_true_eq, decide_eq_false_iff_not]
+  omega
+
+theorem bias' (h : Bool) : Gives Captured.program 14 [bool h] (u64 (Spec.bias h)) := by
+  refine gives (args := [.bool h]) Ways.bias (by decide +kernel) rfl rfl rfl
+    ⟨trivial, trivial⟩ ?_
+  unfold Ways.bias
+  formulas
+  cases h
+  · exact ⟨fun h => (nomatch h), fun _ => rfl⟩
+  · exact ⟨fun _ => rfl, fun h => nomatch h⟩
+
+theorem places' : Spec.places := by
+  have end' (va : Nat) (a : Spec.address va) : Spec.high va = true ↔ 2 ^ 64 - 2 ^ 48 ≤ va := by
+    unfold Spec.address at a
+    simp only [Spec.high, decide_eq_true_eq]
+    omega
+  refine ⟨end', fun va a first => ?_, fun va a h => ?_, fun base b => ?_, fun base va vb a b same => ?_⟩
+  · have e := end' va a
+    unfold Spec.address at a
+    unfold Spec.canonical Spec.moved Spec.bias
+    cases h : Spec.high va <;> simp only [h, Bool.false_eq_true, false_iff, true_iff, ite_true, ite_false] at e ⊢ <;> omega
+  · have e := (end' va a).mp h
+    unfold Spec.address at a
+    unfold Spec.canonical Spec.moved Spec.bias
+    simp only [Bool.false_eq_true, ite_false]
+    omega
+  · -- The lowest addresses of both ends are too far from each other.
+    unfold Spec.address Spec.canonical Spec.moved
+    rcases Decidable.em (base < 2 ^ 47 ∨ 2 ^ 64 - 2 ^ 47 ≤ base) with c | c
+    · exact ⟨2 ^ 64 - 2 ^ 48, by omega, by omega⟩
+    · exact ⟨0, by omega, by omega⟩
+  · unfold Spec.moved at same
+    omega
+
 public theorem verify : Expected.claim :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, harmless Ways.every (by decide +kernel), register', control', index', slot', page_slot', each', halves', words', quads', is_branch', is_direct', ends', reads_flags'⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, harmless Ways.every (by decide +kernel), register', control', index', slot', page_slot', each', halves', words', quads', is_branch', is_direct', ends', reads_flags', is_high', bias', places'⟩
 
 end Proof

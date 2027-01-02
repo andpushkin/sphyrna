@@ -9,12 +9,6 @@ use sphyrna_arm::Sys;
 use std::collections::HashSet;
 use std::hash::BuildHasherDefault;
 
-/// What is added to an address of the guest: for its kernel, whose addresses begin with ones, and for all others.
-/// It moves both halves of the kernel's addresses, 0xffff_0000... and 0xffff_8000..., to where x86-64 has some. There it cannot be 2^47 itself:
-/// the kernel's first 2 MiB get no place. Those are left to the interpreter, and hold no memory.
-pub const HIGH: u64 = 0x0000_7fff_ffe0_0000;
-pub const LOW: u64 = 0xffff_8000_0000_0000;
-
 pub struct Space {
     /// The highest page table, and the number that the host's processor knows this address space by.
     pub root: u64,

@@ -43,3 +43,13 @@ pub fn reads_flags(i: u32) -> bool {
         _ => false,
     }
 }
+
+/// Arm64 has addresses at the lower end of all numbers and at the upper one, 2^48 or fewer each, and page tables for each end. Is this one of the upper ones?
+pub fn is_high(va: u64) -> bool { va >> 55 & 1 != 0 }
+/// What is added to an address of the guest: for its kernel, whose addresses begin with ones, and for all others.
+/// It moves both halves of the kernel's addresses, 0xffff_0000... and 0xffff_8000..., to where x86-64 has some. There it cannot be 2^47 itself:
+/// the kernel's first 2 MiB get no place. Those are left to the interpreter, and hold no memory.
+/// No number does for low and high addresses. That is proven too, and that with `LOW` each access to a high address stops.
+pub const HIGH: u64 = 0x0000_7fff_ffe0_0000;
+pub const LOW: u64 = 0xffff_8000_0000_0000;
+pub fn bias(high: bool) -> u64 { if high { HIGH } else { LOW } }
