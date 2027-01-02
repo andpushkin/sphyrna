@@ -360,7 +360,7 @@ Ubuntu 26.04 with Python as its first program. Each job alone, and then eight of
 
 The same in WSL 2, whose KVM runs inside of Hyper-V and shows no PCID there ([what sphyrna does then](#how-arm64-machines-work-on-x86-64)). The middle one of three runs:
 
-- **Measured with:** the PC, a Ryzen 9 7940HX with Windows 11, Linux 6.6.87.1-microsoft-standard-WSL2, sphyrna 0.7.0 as of 2 January 2027, QEMU 10.2.1 (TCG, `thread=multi` for more than one)
+- **Measured with:** the PC, a Ryzen 9 7940HX with Windows 11, Linux 6.6.87.1-microsoft-standard-WSL2, sphyrna shortly before 0.8.0, QEMU 10.2.1 (TCG, `thread=multi` for more than one)
 - **Again:** as above
 
 | eight at once | sphyrna, 1 processor | 4 | QEMU, 1 processor | 4 | sphyrna is faster with 1 | with 4 |
@@ -379,7 +379,7 @@ The same in WSL 2, whose KVM runs inside of Hyper-V and shows no PCID there ([wh
 Ubuntu 26.04's minimal image for arm64 as it is downloaded, with its own boot loader and kernel. sphyrna and QEMU took turns. The middle one of three runs, and in brackets the fastest and
 the slowest, in seconds:
 
-- **Measured with:** the PC, a Ryzen 9 7940HX with Windows 11, in WSL 2 (Linux 6.6.87.1-microsoft-standard-WSL2), sphyrna 0.7.0 as of 2 January 2027, QEMU 10.2.1 (TCG, `thread=multi`, cortex-a76, AAVMF);
+- **Measured with:** the PC, a Ryzen 9 7940HX with Windows 11, in WSL 2 (Linux 6.6.87.1-microsoft-standard-WSL2), sphyrna shortly before 0.8.0, QEMU 10.2.1 (TCG, `thread=multi`, cortex-a76, AAVMF);
   Linux 7.0.0-48-generic in the machine, with four processors and 2 GiB
 - **Again:** `CPUS=4 tests/bench/images.py arm64 sphyrna qemu`
 
@@ -530,7 +530,7 @@ All three boot the same disk, Ubuntu 26.04's minimal image with its own boot loa
 Ubuntu 26.04's minimal image as it is downloaded, with its own boot loader and kernel, on the same computer: by `sphyrna.exe` on Windows, where Hyper-V's hypervisor runs the
 processors, and in WSL 2, whose KVM runs inside of Hyper-V. They took turns. The middle one of three runs, and in brackets the fastest and the slowest, in seconds:
 
-- **Measured with:** the PC, a Ryzen 9 7940HX with Windows 11, Linux 6.6.87.1-microsoft-standard-WSL2, sphyrna 0.7.0 as of 2 January 2027, QEMU 10.2.1 with KVM and OVMF; Linux 7.0.0-48-generic in
+- **Measured with:** the PC, a Ryzen 9 7940HX with Windows 11, Linux 6.6.87.1-microsoft-standard-WSL2, sphyrna shortly before 0.8.0, QEMU 10.2.1 with KVM and OVMF; Linux 7.0.0-48-generic in
   the machine, with 32 processors, as many as the computer has, and 2 GiB
 - **Again:** `tests/bench/images.py x86-64 windows sphyrna qemu`
 

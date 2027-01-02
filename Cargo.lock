@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "libc",
  "rustix",
@@ -220,11 +220,11 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-a64"
-version = "0.7.0"
+version = "0.8.0"
 
 [[package]]
 name = "sphyrna-arm"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "sphyrna-a64",
  "sphyrna-mem",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-bridge"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "libc",
  "rustix",
@@ -240,14 +240,14 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-fuzz"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "iced-x86",
 ]
 
 [[package]]
 name = "sphyrna-host"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "libc",
  "polling",
@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-jit"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "iced-x86",
  "libc",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-kvm"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "iced-x86",
  "libc",
@@ -282,7 +282,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-linux"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "libc",
  "sphyrna-x86",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-machine"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "libc",
  "miniz_oxide",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-mem"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "libc",
  "sphyrna-host",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-thunk"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "libc",
  "sphyrna-x86",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-whpx"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "iced-x86",
  "sphyrna-machine",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-x86"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "iced-x86",
  "sphyrna-mem",

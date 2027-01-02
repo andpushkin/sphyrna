@@ -39,14 +39,14 @@ contents:
 # It draws with Vulkan, or with OpenGL if there is none. Without a font that it knows it does not start at all.
 overrides:
   deb:
-    depends: [sphyrna (>= 0.7.0), libc6 (>= 2.35), libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libvulkan1 | libegl1, fonts-dejavu-core]
+    depends: [sphyrna (>= 0.8.0), libc6 (>= 2.35), libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libvulkan1 | libegl1, fonts-dejavu-core]
     recommends: [mesa-vulkan-drivers, libwayland-client0, xdg-desktop-portal, pkexec | policykit-1]
   rpm:
     # By the names of the libraries, as the packages have other names in each distribution.
-    depends: [sphyrna >= 0.7.0, glibc >= 2.35, "libgcc_s.so.1()(64bit)", "libxkbcommon.so.0()(64bit)", "libxkbcommon-x11.so.0()(64bit)", "libxcb.so.1()(64bit)", "libvulkan.so.1()(64bit)", font(dejavusans), font(dejavusansmono)]
+    depends: [sphyrna >= 0.8.0, glibc >= 2.35, "libgcc_s.so.1()(64bit)", "libxkbcommon.so.0()(64bit)", "libxkbcommon-x11.so.0()(64bit)", "libxcb.so.1()(64bit)", "libvulkan.so.1()(64bit)", font(dejavusans), font(dejavusansmono)]
     recommends: [xdg-desktop-portal, polkit]
   archlinux:
-    depends: [sphyrna>=0.7.0, glibc, gcc-libs, libxkbcommon, libxkbcommon-x11, libxcb, vulkan-icd-loader, ttf-dejavu]
+    depends: [sphyrna>=0.8.0, glibc, gcc-libs, libxkbcommon, libxkbcommon-x11, libxcb, vulkan-icd-loader, ttf-dejavu]
     suggests: ["xdg-desktop-portal: to choose files", "polkit: to allow bridges"]
 rpm:
   # Old versions of rpm have no zstd

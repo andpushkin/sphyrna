@@ -42,7 +42,7 @@ boards in `sphyrna-machine` use it, and do not ask which system they are on. On 
 `sphyrna-whpx` is the native engine on Windows: **Hyper-V's hypervisor** runs the processors, as KVM does on Linux. Programs reach it through the *Windows Hypervisor Platform*
 (WHPX), a part of Windows that is also in the Home edition and needs no administrator once it is switched on. The manager, the services and the virtual switches of Hyper-V
 are not used. The hypervisor does the local APICs and their timers; the I/O APIC and all devices are sphyrna's own.
-[The design](superpowers/specs/2027-01-02-windows-host-design.md) has the rest. It is new, and not in a release yet. [How fast it is](STATUS.md#whole-images-on-windows-in-wsl-and-in-qemu).
+[The design](superpowers/specs/2027-01-02-windows-host-design.md) has the rest. It is in the releases since 0.8.0. [How fast it is](STATUS.md#whole-images-on-windows-in-wsl-and-in-qemu).
 
 ## Why programs and not libraries
 
