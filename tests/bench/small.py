@@ -101,7 +101,7 @@ def once(folder, program, options):
             p.stdin.write(b"\n"); p.stdin.flush()
         elif l == "BENCH done": done = True
     off = time.monotonic(); said += [l.decode(errors="replace").strip() for l in p.stdout]; code = p.wait(); limit.cancel()
-    wanted = int(options[options.index("--cpus") + 1]) if "--cpus" in options else 1
+    wanted = int(options[options.index("--cpus") + 1]) if "--cpus" in options else min(64, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count())
     # Seconds by the clock of this computer and by that of the machine, which says it in steps of 10 ms.
     here, there = (b - a for a, b in zip(*times)) if len(times) == 2 else (0, 0)
     wrong = [w for w, bad in ((f"{here:.3f} s here are {there:.2f} s there", abs(here - there) > 0.05 + here / 1000), ("it did not do all", not done), (f"exit code {code}", code != 0), (f"{processors} processors", processors != wanted),

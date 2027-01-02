@@ -214,7 +214,7 @@ here() {
 boot() {
     local line="console=ttyS0 quiet reboot=t"
     case $1 in
-        sphyrna) "$SPHYRNA" boot --memory 256 --kernel result/kernel --append "$line" ;;
+        sphyrna) "$SPHYRNA" boot --memory 256 --cpus 1 --kernel result/kernel --append "$line" ;;
         sphyrna-smp) "$SPHYRNA" boot --memory 256 --cpus "$CPUS" --kernel result/kernel --append "$line" ;;
         qemu-system) qemu 1 -m 256 -kernel result/kernel -append "$line" ;;
         qemu-system-smp) qemu "$CPUS" -m 256 -kernel result/kernel -append "$line" ;;

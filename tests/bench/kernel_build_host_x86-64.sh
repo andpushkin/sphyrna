@@ -250,7 +250,7 @@ work() {
 # boot CASE: the third
 boot() {
     case $1 in
-        sphyrna) "$SPHYRNA" boot --memory 256 --kernel result/Image --append "console=ttyS0 quiet" ;;
+        sphyrna) "$SPHYRNA" boot --memory 256 --cpus 1 --kernel result/Image --append "console=ttyS0 quiet" ;;
         sphyrna-smp) "$SPHYRNA" boot --memory 256 --cpus "$CPUS" --kernel result/Image --append "console=ttyS0 quiet" ;;
         qemu-system) qemu tcg 1 -m 256 -kernel result/Image -append "console=ttyAMA0 quiet" ;;
         qemu-system-smp) qemu tcg,thread=multi "$CPUS" -m 256 -kernel result/Image -append "console=ttyAMA0 quiet" ;;

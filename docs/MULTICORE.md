@@ -19,7 +19,7 @@ its own. A process for each core would run on the same cores, and be worse at ev
 
 QEMU does it with threads too, and so does KVM. Programs without a machine (`sphyrna PROGRAM`) have run their threads that way from the beginning.
 
-`--cpus N` says how many. More than the computer has cores is allowed and slow: a guest that waits for a lock does not know that its owner sleeps.
+`--cpus N` says how many; without it there are as many as the computer has. More than the computer has cores is allowed and slow: a guest that waits for a lock does not know that its owner sleeps.
 
 ## What each processor has, and what they share
 

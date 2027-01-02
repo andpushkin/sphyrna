@@ -29,7 +29,7 @@ pub struct Engine { pub guest: &'static str, pub native: bool, pub run: fn(Optio
 pub fn main(args: impl Iterator<Item = OsString>, engine: Engine) -> ! {
     let given: Vec<OsString> = args.collect();
     let mut args = given.iter().cloned();
-    let mut o = Options { interpret: false, processors: 1, memory: 2048 << 20, append: None, initrd: None, level: None, x87: None };
+    let mut o = Options { interpret: false, processors: processors(), memory: 2048 << 20, append: None, initrd: None, level: None, x87: None };
     let mut kernel = None;
     let mut disks = vec![];
     let mut shares = vec![];
@@ -44,7 +44,7 @@ pub fn main(args: impl Iterator<Item = OsString>, engine: Engine) -> ! {
             "--initrd" => o.initrd = Some(open(value())),
             "--append" => o.append = Some(value().to_string_lossy().into_owned()),
             "--memory" => o.memory = value().to_str().and_then(|s| s.parse::<u64>().ok()).filter(|m| *m < 1 << 40).unwrap_or_else(|| fail("--memory needs a number of MiB")) << 20,
-            "--cpus" => o.processors = value().to_str().and_then(|s| s.parse().ok()).filter(|n| (1..=64).contains(n)).unwrap_or_else(|| fail("--cpus needs a number up to 64")),
+            "--cpus" => o.processors = value().to_str().and_then(|s| s.parse().ok()).filter(|n| (1..=MOST).contains(n)).unwrap_or_else(|| fail(&format!("--cpus needs a number up to {MOST}"))),
             "--disk" => disks.push(value().to_string_lossy().into_owned()),
             "--lock" => lock = Some(value()),
             "--net" => net = true,
@@ -187,6 +187,10 @@ pub fn load_arm(m: &mut arm::Machine, kernel: Option<&File>, o: &Options) -> arm
     }
 }
 
+/// As many processors as this program may use here, which is what a machine has if nobody says anything else.
+pub fn processors() -> usize { std::thread::available_parallelism().map_or(1, |n| n.get()).min(MOST) }
+/// More than that a machine cannot have.
+const MOST: usize = 64;
 fn open(p: OsString) -> File { File::open(&p).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display()))) }
 
 /// A place on the host that leads to a port of the guest. Ports are open to this computer only, unless an address is given.

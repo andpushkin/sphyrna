@@ -39,8 +39,8 @@ fn need<T>(r: std::io::Result<T>, what: impl std::fmt::Display) -> T { r.unwrap_
 /// As many processors as this computer has, without those that are less than half as fast as the best, as phones have them: programs wait for the slowest.
 fn processors() -> usize {
     let speed = |k: usize| fs::read_to_string(format!("/sys/devices/system/cpu/cpu{k}/cpu_capacity")).ok()?.trim().parse().ok();
-    let all = std::thread::available_parallelism().map_or(1, |n| n.get());
-    fast(&(0..all).map_while(speed).collect::<Vec<u32>>()).unwrap_or(all).min(64)
+    let all = crate::boot::processors();
+    fast(&(0..all).map_while(speed).collect::<Vec<u32>>()).unwrap_or(all)
 }
 fn fast(speeds: &[u32]) -> Option<usize> { let best = *speeds.iter().max()?; Some(speeds.iter().filter(|s| **s >= best.div_ceil(2)).count()) }
 

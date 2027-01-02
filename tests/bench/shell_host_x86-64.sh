@@ -51,7 +51,7 @@ NAMES=("" "Python, 3 million rounds of a loop" "sha256sum of 60 MB" "gzip of the
 once() {
     local line="root=/dev/vda1 rw init=/bin/bash"
     case $1 in
-        sphyrna) set -- "$SPHYRNA" boot --memory 2048 --kernel $BASE-vmlinuz-generic --append "console=ttyS0 $line" --disk $BASE.raw,temporary ;;
+        sphyrna) set -- "$SPHYRNA" boot --memory 2048 --cpus 1 --kernel $BASE-vmlinuz-generic --append "console=ttyS0 $line" --disk $BASE.raw,temporary ;;
         # With a random address for the kernel Linux keeps its page tables from programs, which slows system calls down. sphyrna gives none.
         *) set -- "$QEMU" -M virt,gic-version=3,dtb-randomness=off -cpu cortex-a76 -m 2048 -nographic -kernel $BASE-vmlinuz-generic -append "console=ttyAMA0 $line" \
             -drive file=$BASE.raw,format=raw,if=none,id=d,snapshot=on -device virtio-blk-device,drive=d ;;

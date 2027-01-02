@@ -1,6 +1,6 @@
 //! The dialog that makes a machine.
 use crate::form::{Amount, FileField, computer, line, remark, wrong};
-use crate::machine::{Access, Disk, Kind, LEAST_MEMORY, Machine, Store, kind, make_disk, system_on};
+use crate::machine::{Access, Disk, Kind, LEAST_MEMORY, MOST_PROCESSORS, Machine, Store, kind, make_disk, system_on};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -36,6 +36,7 @@ impl NewMachine {
     }
     pub fn new(store: Store, window: &mut Window, cx: &mut Context<Self>) -> NewMachine {
         let (processors, memory) = computer();
+        let processors = processors.min(MOST_PROCESSORS as u64);
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Debian"));
         let from = cx.new(|cx| FileField::new("Start from", "", false, true, window, cx));
         let changes = [
@@ -45,7 +46,7 @@ impl NewMachine {
         NewMachine {
             store, name, named: false, from, disk: true, size: cx.new(|cx| InputState::new(window, cx).default_value("20")),
             memory: cx.new(|cx| Amount::new("Memory", "MB", (memory / 4).next_multiple_of(256).clamp(512, 4096), LEAST_MEMORY, memory, 64, window, cx)),
-            processors: cx.new(|cx| Amount::new("Processors", "", (processors / 2).clamp(1, 4), 1, processors, 1, window, cx)),
+            processors: cx.new(|cx| Amount::new("Processors", "", processors, 1, processors, 1, window, cx)),
             start: true, wrong: None, _changes: changes,
         }
     }

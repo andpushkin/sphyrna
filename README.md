@@ -244,7 +244,7 @@ sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubu
 - `--bridge eth0`: a network card on the network of this computer itself, instead of `--net`. Each user has to be allowed to do that once: `sudo sphyrna bridge eth0`. Not for wireless networks. See [docs/NETWORK.md](docs/NETWORK.md)
 - `--share NAME=DIRECTORY`: for `mount -t virtiofs NAME /somewhere` in the guest
 - `--initrd FILE`, `--memory MIB` (2048 without it, at most 64512), `--interp`, and on arm64 `--cpu`
-- `--cpus N`: how many processors the machine has, by default 1. Up to 0.5.0 a machine for arm64 on x86-64 computers could have only one
+- `--cpus N`: how many processors the machine has, by default as many as this computer, and at most 64. Up to 0.7.0 the default was 1. Up to 0.5.0 a machine for arm64 on x86-64 computers could have only one
 - Ctrl-A x stops the machine. The exit code is 0 after a power off and 3 after a reset
 
 With `--kernel` it is the kernel that decides about the kind of the machine: a bzImage makes one for x86-64, an arm64 `Image` (also packed with

@@ -7,7 +7,7 @@ COMMAND boots a machine; {k} in it stands for KERNEL, one for Linux that all of 
 and {i} for the first files it gets, which hold only the program. It needs the serial port as its console, and has to say so to the
 kernel. For example:
 
-    parts.py Image "sphyrna=sphyrna boot --kernel {k} --initrd {i} --append 'console=ttyS0 quiet mitigations=off'" \\
+    parts.py Image "sphyrna=sphyrna boot --cpus 1 --kernel {k} --initrd {i} --append 'console=ttyS0 quiet mitigations=off'" \\
         "QEMU=qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a76 -accel tcg,thread=single -m 2048 -nographic
          -no-reboot -kernel {k} -initrd {i} -append 'console=ttyAMA0 quiet mitigations=off'"
 
