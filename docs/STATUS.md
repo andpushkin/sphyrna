@@ -358,6 +358,22 @@ Ubuntu 26.04 with Python as its first program. Each job alone, and then eight of
   measured. A long job gains more: see the next table.
 - This laptop turns turbo off and on, so the same loop takes 0.08 or 0.19 s, with one processor too.
 
+The same in WSL 2, whose KVM runs inside of Hyper-V and shows no PCID there ([what sphyrna does then](#how-arm64-machines-work-on-x86-64)). The middle one of three runs:
+
+- **Measured with:** the PC, a Ryzen 9 7940HX with Windows 11, Linux 6.6.87.1-microsoft-standard-WSL2, sphyrna 0.7.0 as of 2 January 2027, QEMU 10.2.1 (TCG, `thread=multi` for more than one)
+- **Again:** as above
+
+| eight at once | sphyrna, 1 processor | 4 | QEMU, 1 processor | 4 | sphyrna is faster with 1 | with 4 |
+|---|---|---|---|---|---|---|
+| a loop in Python | 0.91 | 0.32 | 5.43 | 2.52 | 6.0× | 7.9× |
+| `sha256sum` of 30 MB | 0.49 | 0.18 | 3.19 | 1.44 | 6.5× | 8.0× |
+| 60 processes, one after another | 0.34 | 0.15 | 2.71 | 2.78 | 8.0× | 19× |
+| 30 MB through two pipes | 0.16 | 0.07 | 1.07 | 1.39 | 6.7× | 20× |
+| the start of Python, twice | 0.49 | 0.19 | 2.70 | 1.70 | 5.5× | 8.9× |
+| **one alone:** a loop in Python | 0.11 | 0.22 | 0.63 | 0.73 | 5.7× | 3.3× |
+| 60 processes, one after another | 0.04 | 0.06 | 0.33 | 0.66 | 8× | 11× |
+| all of it, from start to off | 7.3 | 6.5 | 24.8 | 25.5 | 3.4× | 3.9× |
+
 ### A kernel built in an arm64 container on x86-64
 
 The same Ubuntu 24.04 container for arm64 builds Linux 6.18.71 with its own GCC, packs 60 MB of the sources with 7-Zip, and the new kernel boots
