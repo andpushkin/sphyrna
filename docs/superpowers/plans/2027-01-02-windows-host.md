@@ -537,15 +537,21 @@ assert!(matches!(path_of(r"C:\a,b.raw"), (r"C:\a,b.raw", None)));
 
 **Files:**
 - Modify: `.github/workflows/ci.yml`, `README.md`, `docs/{STATUS,MODULES,NETWORK}.md`
-- Create: `packaging/build-windows.sh`
+- Create: `packaging/build-windows.sh`, `packaging/windows.iss`, `packaging/test-windows.ps1`
 
 **Interfaces**
-- Produces: `dist/sphyrna-$VERSION-windows-x86_64.zip` with `sphyrna.exe`, `LICENSE` and `README.md`.
+- Produces: `dist/sphyrna-$VERSION-windows-x86_64.zip` with `sphyrna.exe`, `LICENSE` and `README.md`, and `dist/sphyrna-$VERSION-windows-x86_64-setup.exe`.
 
 - [ ] **Step 1: A job `windows`** on `windows-latest`: `cargo test --release --locked --target x86_64-pc-windows-gnu -p sphyrna-host -p sphyrna-mem -p sphyrna-machine -p sphyrna-whpx --lib`, then `-p sphyrna --lib`, with `RUSTFLAGS: -D warnings`. Then it builds the zip and keeps it as the artifact `windows-amd64`.
 - [ ] **Step 2: Find out about WHPX there.** The output says `not tested:` or that `a_small_guest` ran. If it runs, add a job that boots the kernel of Task 10 with the artifact. If not, STATUS.md says that whole machines on Windows are tested by hand before a release, with the commands of Tasks 10 to 12.
 - [ ] **Step 3: Write `build-windows.sh`:** builds on Linux with mingw in the container `rust:1`, strips, zips, and checks with `x86_64-w64-mingw32-objdump -p` that the program needs only DLLs of Windows and that `WinHvPlatform.dll` is not among them. Expected: `kernel32.dll`, `ws2_32.dll` and the like, no `libgcc` or `libwinpthread`.
-- [ ] **Step 4: The release** gets the zip: `needs` has `windows`, its artifact is downloaded too, and the number of files becomes 17.
-- [ ] **Step 5: The documents.** README: the table of hosts, *Install* with the zip, the `dism` line, and that Windows may warn about a program without a signature. STATUS.md: what was tested, the numbers, known gaps (what comes later, one name server read at the start, no Unix sockets, no graphics). MODULES.md: `sphyrna-host` and `sphyrna-whpx`. NETWORK.md: that `--bridge` is for Linux.
+- [ ] **Step 4: The installer,** with Inno Setup 7, in `windows.iss`: `ArchitecturesAllowed=x64compatible`, `ArchitecturesInstallIn64BitMode=x64compatible`, `PrivilegesRequired=lowest`,
+  `PrivilegesRequiredOverridesAllowed=dialog commandline`, `DefaultDirName={autopf}\sphyrna`, `ChangesEnvironment=yes`, an `AppId` that never changes. Version and folder come by `/D`.
+  A task `path` (on) adds the folder to the `PATH` of the user, or of the computer if installed for all, unless it is there, and keeps the kind of the registry value; the uninstaller removes only that entry.
+  A task `platform`, shown only if `{sys}\WinHvPlatform.dll` is missing, runs `dism.exe /Online /Enable-Feature /FeatureName:HypervisorPlatform /All /NoRestart` as administrator and then asks for a restart.
+- [ ] **Step 5: Test the installer** with `test-windows.ps1`, first red without `windows.iss`: install with `/VERYSILENT /CURRENTUSER /DIR=` a folder with a space; `sphyrna --version` works from a new `PATH`;
+  install again: the `PATH` has one entry; uninstall: folder and entry are gone, and the `PATH` is the same as before, byte for byte. In CI on `windows-latest`. On Andrei's Windows only after asking, as it changes their `PATH`.
+- [ ] **Step 5a: The release** gets both files: `needs` has `windows`, its artifact is downloaded too, and the number of files becomes 18.
+- [ ] **Step 5b: The documents.** README: the table of hosts, *Install* with the installer and the zip, the `dism` line, and that Windows may warn about a program without a signature. STATUS.md: what was tested, the numbers, known gaps (what comes later, one name server read at the start, no Unix sockets, no graphics). MODULES.md: `sphyrna-host` and `sphyrna-whpx`. NETWORK.md: that `--bridge` is for Linux.
 - [ ] **Step 6: Run everything once more:** the tests on Linux, those on Windows, `windows.py boot`, `image.py alpine` and `run.py x86-64` with the program from the zip. Expected: all pass.
 - [ ] **Step 7: Commit** `"A package for Windows, and what it can do"`
