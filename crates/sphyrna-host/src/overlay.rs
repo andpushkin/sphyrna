@@ -11,7 +11,7 @@ const SECTOR: u64 = 512;
 /// Two files of the same size. Each sector is in `changes` if its bit is set, and otherwise in `base`.
 pub(crate) struct Overlay { base: File, changes: File, sectors: u64, changed: Mutex<Vec<u64>> }
 // Linux can copy a file without its data, and needs this only for the tests.
-#[cfg_attr(all(unix, not(test)), allow(dead_code))]
+#[cfg_attr(unix, allow(dead_code))]
 impl Overlay {
     /// `changes` is empty.
     pub fn new(base: File, changes: File) -> Result<Overlay> {

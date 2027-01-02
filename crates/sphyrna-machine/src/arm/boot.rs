@@ -147,7 +147,7 @@ mod tests {
     }
     fn known(b: &[u8]) -> bool {
         use std::io::Write;
-        let mut f = File::from(rustix::fs::memfd_create("kernel", rustix::fs::MemfdFlags::empty()).unwrap());
+        let mut f = sphyrna_host::disk::scratch(&std::env::temp_dir()).unwrap();
         f.write_all(b).unwrap();
         f.rewind().unwrap();
         let known = is_kernel(&f);

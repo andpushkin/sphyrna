@@ -2,7 +2,11 @@
 use std::net::Ipv4Addr;
 
 /// The name server of this computer.
+#[cfg(unix)]
 pub fn server() -> Option<Ipv4Addr> { first(&std::fs::read_to_string("/etc/resolv.conf").ok()?) }
+#[cfg(windows)]
+pub fn server() -> Option<Ipv4Addr> { None }
+#[cfg(any(unix, test))]
 fn first(t: &str) -> Option<Ipv4Addr> { t.lines().filter_map(|l| l.strip_prefix("nameserver")?.trim().parse().ok()).next() }
 
 #[test]

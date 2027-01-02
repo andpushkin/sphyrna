@@ -1,6 +1,11 @@
 //! Sockets that do not block: one place to wait for all of them, and connections whose data stays until it is discarded.
-mod linux;
-pub use linux::{Source, Stream, Waiter, Watched};
+#[cfg(unix)]
+#[path = "linux.rs"]
+mod system;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod system;
+pub use system::{Source, Stream, Waiter, Watched};
 
 /// Something happened to the socket with this number: there is something to read, or its end; and there is room to send, or it is connected.
 #[derive(Clone, Copy, Debug, Default)]

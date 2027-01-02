@@ -10,7 +10,7 @@ use std::sync::Arc;
 pub const ENGINE: Engine = Engine { guest: "aarch64", native: false, run };
 
 fn run(kernel: Option<&File>, o: Options, devices: Devices) -> End {
-    let mut m = arm::Machine::new(o.memory, o.processors).unwrap_or_else(|e| fail(&format!("cannot make the machine: {e}")));
+    let mut m = arm::Machine::new(o.memory, o.processors).unwrap_or_else(|e| fail(&e.to_string()));
     for d in devices(&m.ram, &m.kick) { m.add(d) }
     let start = load_arm(&mut m, kernel, &o);
     let ram = m.ram.clone();

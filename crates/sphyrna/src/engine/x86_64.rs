@@ -11,7 +11,7 @@ fn run(kernel: Option<&File>, o: Options, devices: Devices) -> End {
     use sphyrna_x86::sys::{run::flag, Sys, Table};
     use sphyrna_x86::Cpu;
     let processors = o.processors;
-    let mut m = Machine::new(o.memory, processors).unwrap_or_else(|e| fail(&format!("cannot make the machine: {e}")));
+    let mut m = Machine::new(o.memory, processors).unwrap_or_else(|e| fail(&e.to_string()));
     for d in devices(&m.ram, &m.kick) { m.add(d) }
     m.describe();
     #[cfg(target_arch = "aarch64")]
