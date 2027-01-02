@@ -7,7 +7,7 @@ use sphyrna_mem::{End, Ram};
 use std::arch::x86_64::__cpuid_count;
 use std::ffi::c_void;
 use std::io::{Error, Result};
-use std::sync::atomic::{AtomicBool, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows_sys::core::HRESULT;
@@ -16,11 +16,35 @@ use windows_sys::Win32::System::Hypervisor::*;
 /// A machine that is not started yet.
 pub struct Vm { partition: Arc<Partition>, processors: usize, #[cfg(test)] test: Test }
 
-struct Partition { api: &'static Api, p: WHV_PARTITION_HANDLE }
+struct Partition { api: &'static Api, p: WHV_PARTITION_HANDLE, stats: Option<Stats> }
 impl Partition {
+    /// Do it, and count it if that is wanted.
+    fn count<R>(&self, what: Count, f: impl FnOnce() -> R) -> R {
+        let Some(s) = &self.stats else { return f() };
+        let (begin, r) = (Instant::now(), f());
+        let (n, time) = &s.0[what as usize];
+        n.fetch_add(1, Relaxed);
+        time.fetch_add(begin.elapsed().as_nanos() as u64, Relaxed);
+        r
+    }
     fn property<T: ?Sized>(&self, what: &str, code: WHV_PARTITION_PROPERTY_CODE, v: &T) -> Result<()> {
         // SAFETY: the value is read only, and its size is right.
         check(what, unsafe { (self.api.property)(self.p, code, v as *const T as _, size_of_val(v) as u32) })
+    }
+}
+
+/// How often a machine left the processor and why, and how long that took, for `SPHYRNA_STATS`. The first four are calls of the hypervisor, some
+/// of them on behalf of the others.
+#[derive(Clone, Copy)]
+enum Count { Run, Registers, Interrupt, Map, PortIn, PortOut, Read, Call, Write, Cpuid }
+const COUNTS: [&str; 10] = ["run", "registers", "interrupt", "map", "port in", "port out", "device read", "device call", "device write", "cpuid"];
+#[derive(Default)]
+struct Stats([(AtomicU64, AtomicU64); COUNTS.len()]);
+impl std::fmt::Display for Stats {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let all: Vec<_> = COUNTS.iter().zip(&self.0).map(|(name, (n, time))| (name, n.load(Relaxed), time.load(Relaxed))).filter(|a| a.1 != 0)
+            .map(|(name, n, time)| format!("{name} {n} of {:.1} us", time as f64 / n as f64 / 1e3)).collect();
+        f.write_str(&all.join(", "))
     }
 }
 
@@ -30,7 +54,7 @@ impl Vm {
         let mut p = 0;
         // SAFETY: a place for the answer. What follows are plain calls for what this one made.
         check("a new machine", unsafe { (api.create)(&mut p) })?;
-        let v = Partition { api, p };
+        let v = Partition { api, p, stats: (cfg!(test) || std::env::var_os("SPHYRNA_STATS").is_some()).then(Stats::default) };
         v.property("the number of processors", WHvPartitionPropertyCodeProcessorCount, &(processors as u32))?;
         v.property("the APICs", WHvPartitionPropertyCodeLocalApicEmulationMode, &WHvX64LocalApicEmulationModeXApic)?;
 
@@ -64,7 +88,7 @@ impl Vm {
             let c = control(m);
             let i = WHV_INTERRUPT_CONTROL { _bitfield: c.kind as u64 | (c.logical as u64) << 8, Destination: c.to, Vector: c.vector };
             // SAFETY: the partition stays until the machine has stopped.
-            if let Err(e) = check("interrupt", unsafe { (v.api.interrupt)(v.p, &i, size_of_val(&i) as u32) }) {
+            if let Err(e) = check("interrupt", v.count(Count::Interrupt, || unsafe { (v.api.interrupt)(v.p, &i, size_of_val(&i) as u32) })) {
                 if !std::mem::replace(&mut told, true) { eprintln!("sphyrna: {e} ({c:x?})") }
             }
         }))
@@ -74,7 +98,7 @@ impl Vm {
         let (v, ram) = (self.partition, m.ram.clone());
         for (at, len) in ram.pieces() {
             // SAFETY: the memory stays until the partition is gone: see below.
-            check("the memory", unsafe { (v.api.map)(v.p, ram.host(at, len).unwrap() as _, at, len, WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute) })?
+            check("the memory", v.count(Count::Map, || unsafe { (v.api.map)(v.p, ram.host(at, len).unwrap() as _, at, len, WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute) }))?
         }
         let kick = m.kick.clone();
         let all = Arc::new(Shared { machine: Mutex::new(m), ram: ram.clone(), broken: OnceLock::new(), over: AtomicBool::new(false) });
@@ -107,6 +131,7 @@ impl Vm {
         // A processor that does not run now will see this as soon as it is to run.
         all.over.store(true, SeqCst);
         for n in 0..self.processors { unsafe { (v.api.cancel)(v.p, n as u32, 0) }; }
+        if let (Some(s), false) = (&v.stats, cfg!(test)) { eprintln!("sphyrna: {s}") }
         let begin = Instant::now();
         while !threads.iter().all(|t| t.is_finished()) && begin.elapsed() < Duration::from_secs(2) { std::thread::sleep(Duration::from_millis(1)) }
         if threads.iter().all(|t| t.is_finished()) {
@@ -173,6 +198,9 @@ struct Processor {
 // SAFETY: the decoder may be used from any thread, and only the owner does.
 unsafe impl Send for Processor {}
 
+/// Whether this address is where a virtio device is told that there is something in a queue.
+fn call(at: u64) -> bool { at & 0xfff == 0x50 && at >> 28 == 0xd }
+
 /// Values have to be at addresses that can be divided by 16.
 #[repr(C, align(16))]
 struct Aligned<T>(T);
@@ -183,13 +211,13 @@ impl Processor {
     fn set<const N: usize>(&self, all: &[(WHV_REGISTER_NAME, WHV_REGISTER_VALUE); N]) -> Result<()> {
         let (names, v) = (all.map(|r| r.0), Aligned(all.map(|r| r.1)));
         // SAFETY: as many names as values.
-        check("registers", unsafe { (self.v.api.set_registers)(self.v.p, self.n, names.as_ptr(), N as u32, v.0.as_ptr()) })
+        check("registers", self.v.count(Count::Registers, || unsafe { (self.v.api.set_registers)(self.v.p, self.n, names.as_ptr(), N as u32, v.0.as_ptr()) }))
     }
     /// One of the registers for numbers.
     fn get(&self, n: u8) -> Result<u64> {
         let mut v = Aligned(number(0));
         // SAFETY: one name and one value, which is a number.
-        unsafe { check("registers", (self.v.api.registers)(self.v.p, self.n, &(n as WHV_REGISTER_NAME), 1, &mut v.0))?; Ok(v.0.Reg64) }
+        unsafe { check("registers", self.v.count(Count::Registers, || (self.v.api.registers)(self.v.p, self.n, &(n as WHV_REGISTER_NAME), 1, &mut v.0)))?; Ok(v.0.Reg64) }
     }
     /// Begin as the boot protocol wants it.
     fn start(&self, s: &Start) -> Result<()> {
@@ -213,24 +241,31 @@ impl Processor {
     fn run(&mut self) -> Result<Option<End>> {
         // SAFETY: zeros are valid.
         let mut e: Aligned<WHV_RUN_VP_EXIT_CONTEXT> = unsafe { std::mem::zeroed() };
-        let e = &mut e.0;
+        let (e, v) = (&mut e.0, self.v.clone());
         loop {
             // SAFETY: room for the answer, and its size.
-            check("run", unsafe { (self.v.api.run)(self.v.p, self.n, e as *mut _ as _, size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32) })?;
+            check("run", v.count(Count::Run, || unsafe { (v.api.run)(v.p, self.n, e as *mut _ as _, size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32) }))?;
             #[allow(non_upper_case_globals)]
             match e.ExitReason {
                 WHvRunVpExitReasonX64IoPortAccess => {
                     // SAFETY: the reason says which of them it is.
-                    self.port(&e.VpContext, unsafe { &e.Anonymous.IoPortAccess })?;
+                    let a = unsafe { &e.Anonymous.IoPortAccess };
+                    // SAFETY: both forms are the same number.
+                    let out = unsafe { a.AccessInfo.AsUINT32 } & 1 != 0;
+                    v.count(if out { Count::PortOut } else { Count::PortIn }, || self.port(&e.VpContext, a))?;
                     let m = self.all.machine.lock().unwrap();
                     if let Some(end) = m.over() { return Ok(Some(end)) }
                     // Text without the end of a line is written soon, but not letter by letter.
                     if m.has_output() { m.kick.now() }
                 }
                 // SAFETY: as above.
-                WHvRunVpExitReasonMemoryAccess => self.memory(&e.VpContext, unsafe { &e.Anonymous.MemoryAccess })?,
+                WHvRunVpExitReasonMemoryAccess => {
+                    // SAFETY: the reason says so, and both forms are the same number.
+                    let (a, how) = unsafe { (&e.Anonymous.MemoryAccess, e.Anonymous.MemoryAccess.AccessInfo.AsUINT32) };
+                    v.count(if how & 3 != 1 { Count::Read } else if call(a.Gpa) { Count::Call } else { Count::Write }, || self.memory(&e.VpContext, a))?
+                }
                 // SAFETY: as above.
-                WHvRunVpExitReasonX64Cpuid => self.cpuid(&e.VpContext, unsafe { &e.Anonymous.CpuidAccess })?,
+                WHvRunVpExitReasonX64Cpuid => v.count(Count::Cpuid, || self.cpuid(&e.VpContext, unsafe { &e.Anonymous.CpuidAccess }))?,
                 WHvRunVpExitReasonCanceled => if self.all.over.load(SeqCst) { return Ok(None) },
                 // An exception while handling one while handling one: a real computer starts again.
                 WHvRunVpExitReasonUnrecoverableException => return Ok(Some(End::Reset)),
@@ -284,7 +319,7 @@ impl Processor {
                 return self.set(&[next, (to.number as WHV_REGISTER_NAME, number(put(old, to, width, v)))])
             }
             // A call for a virtio device. It says which queue, and the device looks at all of them: no need to ask for the register.
-            What::Write(_) if a.Gpa & 0xfff == 0x50 && a.Gpa >> 28 == 0xd => 0,
+            What::Write(_) if call(a.Gpa) => 0,
             What::Write(r) => self.get(r.number)? >> if r.high { 8 } else { 0 } & part,
             What::WriteNumber(v) => v,
         };
@@ -408,6 +443,13 @@ mod tests {
         0xf4, 0xeb, 0xfd,             // hlt, again and again
     ];
 
+    #[test]
+    fn counts() {
+        let s = Stats::default();
+        for (what, n, ns) in [(Count::Run, 2, 3000), (Count::Cpuid, 1, 250)] { s.0[what as usize].0.store(n, Relaxed); s.0[what as usize].1.store(ns, Relaxed) }
+        assert_eq!(s.to_string(), "run 2 of 1.5 us, cpuid 1 of 0.2 us");
+    }
+
     /// A guest of a few instructions asks for its number in two ways, reads the calendar and a device, and switches off.
     #[test]
     fn a_small_guest() {
@@ -436,8 +478,10 @@ mod tests {
         ][..], &OFF].concat();
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let Some((vm, m, start)) = machine(&code) else { return };
-        let ram = m.ram.clone();
+        let (ram, v) = (m.ram.clone(), vm.partition.clone());
         assert_eq!(vm.run(m, start).unwrap(), End::Off);
+        let count = |what: Count| v.stats.as_ref().unwrap().0[what as usize].0.load(Relaxed);
+        assert_eq!([Count::PortIn, Count::PortOut, Count::Read, Count::Call, Count::Write, Count::Cpuid].map(count), [1, 2, 1, 0, 0, 2]);
         let said = |k: u64| ram.read::<u32>(0x2_0000 + 4 * k);
         assert_eq!((said(0) >> 16, said(1) >> 31), (2, 1));
         assert_eq!((said(2), said(3), said(4)), (0, 0x20, u32::from_le_bytes(*b"virt")));
