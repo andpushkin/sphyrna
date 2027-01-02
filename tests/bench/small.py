@@ -101,6 +101,9 @@ def once(folder, program, options):
     wrong = [w for w, bad in (("it did not do all", not done), (f"exit code {code}", code != 0), (f"{processors} processors", processors != wanted),
                              ("it complains", any(l.startswith("BENCH complains") for l in said))) if bad]
     if wrong: print("The last that the machine said:", *said[-60:], "WRONG: " + ", ".join(wrong), sep="\n  "); sys.exit(1)
+    # What the engine has counted, with SPHYRNA_STATS.
+    for l in said:
+        if l.startswith("sphyrna: run "): print(l)
     w = WORK
     return {"boot s": took["boot"], "loop us": took["loop"] / w["LOOP"] * 1e6, "program ms": took["programs"] / w["PROGRAMS"] * 1e3, "small us": took["small"] / w["SMALL"] * 1e6,
             "read MB/s": w["READ"] / took["read"], "write MB/s": w["WRITE"] / took["write"], "network MB/s": w["SEND"] / took["network"]}, clock

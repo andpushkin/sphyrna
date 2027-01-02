@@ -1,6 +1,6 @@
 //! What the Windows Hypervisor Platform can do, asked before sphyrna for Windows was built on it.
 //!
-//!     probe long | start [plain] | interrupt [busy] | clock [hv] | cpuid [list|exit]
+//!     probe long | start [plain] | interrupt [busy] | clock [hv] | cpuid [list|exit] | exits | memory [touched]
 //!
 //! One question for each run. Every step is printed before it is done, so that a hang shows its place, and after 10 s the program ends by itself.
 //! If it cannot be ended, do not start it again before Windows was restarted.
@@ -19,7 +19,9 @@ mod windows {
     use windows_sys::Win32::System::Hypervisor::*;
     use windows_sys::Win32::System::Memory::{VirtualAlloc, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE};
 
-    const RAM: usize = 4 << 20;
+    const RAM: usize = 64 << 20;
+    /// Where memory begins that nobody has used.
+    const FRESH: usize = 4 << 20;
     const CODE: u64 = 0x1_0000;
     /// Where the second processor begins: page 9, in real mode.
     const SECOND: usize = 0x9000;
@@ -33,7 +35,7 @@ mod windows {
     // Programs of the guest. They are copied, so they use no addresses of their own. Ports: 0x99 is the end, 0x98 an interrupt that has come, 0x97 a stop on the way.
     global_asm!(r#"
 .pushsection .rdata, "dr"
-.globl g_long, g_start, g_second, g_halt, g_busy, g_handler, g_clock, g_cpuid, g_loop, g_end
+.globl g_long, g_start, g_second, g_halt, g_busy, g_handler, g_clock, g_cpuid, g_loop, g_ports, g_memory, g_end
 g_long:
     mov al, 1
     out 0x99, al
@@ -139,11 +141,31 @@ g_loop:
     dec esi
     jnz 4b
     out 0x99, al
+g_ports:
+    mov esi, 20000
+5:  out 0x97, al
+    dec esi
+    jnz 5b
+    out 0x99, al
+// One write to every page, two times.
+g_memory:
+    mov edi, 0x400000
+6:  mov [rdi], eax
+    add edi, 4096
+    cmp edi, 0x4000000
+    jne 6b
+    out 0x97, al
+    mov edi, 0x400000
+7:  mov [rdi], eax
+    add edi, 4096
+    cmp edi, 0x4000000
+    jne 7b
+    out 0x99, al
 g_end:
     hlt
 .popsection
 "#);
-    extern "C" { static g_long: u8; static g_start: u8; static g_second: u8; static g_halt: u8; static g_busy: u8; static g_handler: u8; static g_clock: u8; static g_cpuid: u8; static g_loop: u8; static g_end: u8; }
+    extern "C" { static g_long: u8; static g_start: u8; static g_second: u8; static g_halt: u8; static g_busy: u8; static g_handler: u8; static g_clock: u8; static g_cpuid: u8; static g_loop: u8; static g_ports: u8; static g_memory: u8; static g_end: u8; }
 
     fn step(s: &str) { println!("  {s}"); let _ = std::io::stdout().flush(); }
     fn check(what: &str, r: i32) { if r < 0 { println!("FAILED  {what}: {:#010x}", r as u32); std::process::exit(1) } }
@@ -249,7 +271,9 @@ g_end:
             "interrupt" => interrupt(more == "busy"),
             "clock" => clock(more == "hv"),
             "cpuid" => cpuid(more),
-            _ => println!("probe long | start [plain] | interrupt [busy] | clock [hv] | cpuid [list|exit]"),
+            "exits" => exits(),
+            "memory" => memory(more == "touched"),
+            _ => println!("probe long | start [plain] | interrupt [busy] | clock [hv] | cpuid [list|exit] | exits | memory [touched]"),
         }
     }
 
@@ -353,6 +377,50 @@ g_end:
         m.end()
     }
 
+    /// What it costs to leave the machine, and what the calls cost that an engine makes then.
+    fn exits() {
+        let m = Machine::new(1, |_| {});
+        m.start(0, &raw const g_ports, &raw const g_memory);
+        let (mut run, mut set, mut n) = (Duration::ZERO, Duration::ZERO, 0);
+        loop {
+            let t = Instant::now();
+            let e = m.run(0);
+            run += t.elapsed();
+            if e.why != WHvRunVpExitReasonX64IoPortAccess { say(&e); println!("WRONG"); break }
+            if e.port == 0x99 { break }
+            let t = Instant::now();
+            m.next(0, &e);
+            set += t.elapsed();
+            n += 1
+        }
+        let (t, mut v) = (Instant::now(), number(0));
+        for _ in 0..n { check("registers", unsafe { WHvGetVirtualProcessorRegisters(m.p, 0, &WHvX64RegisterRax, 1, &mut v) }) }
+        let each = |t: Duration| t.as_nanos() as u64 / n.max(1);
+        println!("ok: {n} exits, run {} ns, one register written {} ns, one read {} ns", each(run), each(set), each(t.elapsed()));
+        m.end()
+    }
+
+    /// What the first use of a page costs the guest.
+    fn memory(touched: bool) {
+        let m = Machine::new(1, |_| {});
+        let pages = (RAM - FRESH) / 4096;
+        let each = |t: Duration| t.as_nanos() as u64 / pages as u64;
+        if touched {
+            let t = Instant::now();
+            for k in 0..pages { m.put(FRESH + 4096 * k, 1) }
+            println!("this program uses them first: {} ns for a page", each(t.elapsed()))
+        }
+        m.start(0, &raw const g_memory, &raw const g_end);
+        for what in ["first", "second"] {
+            let t = Instant::now();
+            let e = m.run(0);
+            println!("{what} use by the guest: {} ns for a page", each(t.elapsed()));
+            if e.why != WHvRunVpExitReasonX64IoPortAccess { say(&e); println!("WRONG"); break }
+            m.next(0, &e)
+        }
+        m.end()
+    }
+
     fn cpuid(how: &str) {
         const LEAVES: [(u32, u32); 11] = [(1, 0), (4, 0), (4, 3), (0xb, 0), (0xb, 1), (0x15, 0), (0x8000_0008, 0), (0x8000_001d, 0), (0x8000_001d, 3), (0x8000_001e, 0), (0x4000_0000, 0)];
         let m = Machine::new(2, |p| match how {
@@ -376,15 +444,14 @@ g_end:
         });
         for (k, l) in LEAVES.iter().chain(&[(u32::MAX, 0)]).enumerate() { m.put(DATA + 0x1000 + 8 * k, l.0 as u64 | (l.1 as u64) << 32) }
         if how != "exit" {
-            for n in 0..2 {
-                // The second one waits for a signal otherwise.
-                if n > 0 { m.set(n, &[(WHvRegisterInternalActivityState, number(0))]) }
+            // The second one cannot be asked this way: it waits for a signal, whatever its registers say.
+            for n in 0..1 {
                 m.start(n, &raw const g_cpuid, &raw const g_loop);
                 say(&m.finish(n));
                 for (k, l) in LEAVES.iter().enumerate() { println!("processor {n}, cpuid {:#x}.{}: {:08x} {:08x} {:08x} {:08x}", l.0, l.1, m.word(DATA + 16 * k), m.word(DATA + 16 * k + 4), m.word(DATA + 16 * k + 8), m.word(DATA + 16 * k + 12)) }
             }
         }
-        m.start(0, &raw const g_loop, &raw const g_end);
+        m.start(0, &raw const g_loop, &raw const g_ports);
         let (t, mut exits) = (Instant::now(), 0u64);
         let e = loop {
             let e = m.run(0);
