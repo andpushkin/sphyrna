@@ -28,6 +28,11 @@ contents:
     dst: /usr/lib/sphyrna/
     expand: true
     file_info: { mode: 0755 }
+  # It runs as root, as only that may connect machines to networks. It refuses everybody until /etc/sphyrna/bridge.conf allows them.
+  - src: ${FOLDER}/sphyrna-bridge
+    dst: /usr/lib/sphyrna/sphyrna-bridge
+    expand: true
+    file_info: { mode: 04755, owner: root, group: root }
   - dst: /usr/share/doc/sphyrna
     type: dir
     file_info: { mode: 0755 }
