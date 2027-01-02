@@ -85,7 +85,7 @@ fn trouble(dll: bool, present: bool) -> Option<String> {
     if !dll {
         return Some("Windows Hypervisor Platform is switched off. Switch it on as an administrator, and restart Windows:\n    dism /online /enable-feature /featurename:HypervisorPlatform /all".into())
     }
-    (!present).then(|| "the hypervisor of Windows does not run. Virtualization may be switched off in the computer's firmware, or this is a machine in a machine that does not allow it".into())
+    (!present).then(|| "the hypervisor of Windows does not run. Virtualization may be switched off in the computer's firmware, or this is a machine in a machine that does not allow it. The Windows Hypervisor Platform may be off, too. To switch it on, run this as an administrator, and restart Windows:\n    dism /online /enable-feature /featurename:HypervisorPlatform /all".into())
 }
 
 #[cfg(test)]
@@ -96,6 +96,6 @@ mod tests {
     fn messages() {
         assert_eq!(trouble(true, true), None);
         assert!(trouble(false, false).unwrap().starts_with("Windows Hypervisor Platform is switched off. Switch it on as an administrator, and restart Windows:\n    dism /online /enable-feature /featurename:HypervisorPlatform /all"));
-        assert_eq!(trouble(true, false).unwrap(), "the hypervisor of Windows does not run. Virtualization may be switched off in the computer's firmware, or this is a machine in a machine that does not allow it");
+        assert_eq!(trouble(true, false).unwrap(), "the hypervisor of Windows does not run. Virtualization may be switched off in the computer's firmware, or this is a machine in a machine that does not allow it. The Windows Hypervisor Platform may be off, too. To switch it on, run this as an administrator, and restart Windows:\n    dism /online /enable-feature /featurename:HypervisorPlatform /all");
     }
 }

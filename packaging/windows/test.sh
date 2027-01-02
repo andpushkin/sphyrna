@@ -45,4 +45,23 @@ none|
 L
 # Without the task the PATH stays.
 before="$(kind)|$(path)"; install /TASKS=; [ "$(kind)|$(path)" = "$before" ] || bad "the PATH changed without being asked"; uninstall
+# The installer has to know whether the hypervisor is switched on. Wine has nothing like it.
+if [ -z "${WINEPREFIX:-}" ]; then
+    log='C:\sphyrna-setup.log'; install "/LOG=$log"; uninstall
+    said=$(tr -d '\r' <"$(cygpath -u "$log")" | sed -n 's/.*Windows Hypervisor Platform: state //p')
+    is=$(powershell -NoProfile -Command "(Get-CimInstance Win32_OptionalFeature -Filter \"Name='HypervisorPlatform'\").InstallState" | tr -d '\r')
+    [ -n "$is" ] && [ "$said" = "$is" ] || bad "the platform has the state '$is', and the installer says '$said'"
+    echo "good: the Windows Hypervisor Platform has the state $is"
+    # The uninstaller switches it off if the installer had switched it on, and only then. This one is an administrator, so nobody is asked. It counts after a restart,
+    # which does not come here.
+    now() { dism /online /get-featureinfo /featurename:HypervisorPlatform | tr -d '\r' | sed -n 's/^State : //p'; }
+    before=$(now); own='HKCU\Software\sphyrna'
+    if [ "$before" = Enabled ]; then
+        install; run reg add "$own" /v SwitchedOnPlatform /t REG_DWORD /d 1 /f >/dev/null; uninstall
+        case "$(now)" in Disable*) ;; *) bad "the platform is '$(now)' after the uninstaller" ;; esac
+        ! run reg query "$own" >/dev/null 2>&1 || bad "$own is still there"
+        dism /online /enable-feature /featurename:HypervisorPlatform /all /norestart >/dev/null || [ $? = 194 ] || bad "it does not switch on again"
+        echo "good: the uninstaller switches off what the installer switched on; now '$(now)'"
+    else echo "not tested: the platform is '$before' here"; fi
+fi
 echo "installs and uninstalls"
