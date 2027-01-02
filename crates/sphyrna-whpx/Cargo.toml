@@ -10,3 +10,7 @@ repository.workspace = true
 [dependencies]
 sphyrna-machine.workspace = true
 iced-x86.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+sphyrna-mem.workspace = true
+windows-sys.workspace = true
