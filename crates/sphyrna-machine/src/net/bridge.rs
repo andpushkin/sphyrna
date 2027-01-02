@@ -33,13 +33,13 @@ impl Bridge {
         k
     }
     /// What the kernel does not take is lost, as on any network.
-    pub fn from_guest(&mut self, ram: &Ram, v: Vec<Piece>) { let _ = ram.transfer(&self.to, None, &self.known(v), true); }
+    pub fn from_guest(&mut self, ram: &Ram, v: Vec<Piece>) { let _ = ram.stream(&self.to, None, &self.known(v), true); }
     pub fn to_guest(&mut self, ram: &Ram, q: &mut Queue) {
         self.more |= self.poll.take().is_some();
         let mut again = true;
         while self.more {
             let Some(r) = q.pop(ram) else { return };
-            match ram.transfer(&self.to, None, &self.known(r.output), false) {
+            match ram.stream(&self.to, None, &self.known(r.output), false) {
                 Ok(n) if n as u32 > self.head => q.push(ram, r.head, n as u32 + HEAD - self.head),
                 r => {
                     q.unpop();

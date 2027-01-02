@@ -1,8 +1,7 @@
 //! The EFI system partition of a disk image: where it is, and the files in it (FAT, only to read).
 use std::collections::HashSet;
-use std::fs::File;
+use sphyrna_host::disk::Image;
 use std::io::{Error, Result};
-use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 
 pub const SECTOR: u64 = 512;
@@ -20,14 +19,14 @@ const SYSTEM: [u8; 16] = [0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 
 
 /// Where a disk with this many sectors can have a boot loader: in its EFI system partitions. Some CDs do not call theirs so, then it is
 /// any partition, as for other firmware. Without partitions it is what a CD's own catalog says.
-pub fn parts(f: &File, sectors: u64) -> Vec<Part> {
+pub fn parts(f: &Image, sectors: u64) -> Vec<Part> {
     let all = partitions(f, sectors);
     let system: Vec<Part> = all.iter().filter(|p| p.1).map(|p| p.0.clone()).collect();
     if !system.is_empty() { system } else if !all.is_empty() { all.into_iter().map(|p| p.0).collect() } else { catalog(f, sectors) }
 }
 
 /// The boot images for UEFI of a CD (El Torito).
-fn catalog(f: &File, sectors: u64) -> Vec<Part> {
+fn catalog(f: &Image, sectors: u64) -> Vec<Part> {
     const BLOCK: u64 = 2048;
     let mut b = [0u8; BLOCK as usize];
     let found = (16..32).any(|k| f.read_exact_at(&mut b, k * BLOCK).is_ok() && b[0] == 0 && &b[1..6] == b"CD001" && b[7..].starts_with(b"EL TORITO SPECIFICATION"));
@@ -48,7 +47,7 @@ fn catalog(f: &File, sectors: u64) -> Vec<Part> {
 }
 
 /// All partitions, and whether they are EFI system partitions.
-fn partitions(f: &File, sectors: u64) -> Vec<(Part, bool)> {
+fn partitions(f: &Image, sectors: u64) -> Vec<(Part, bool)> {
     let inside = |p: &Part| p.start > 0 && p.sectors > 0 && p.start.checked_add(p.sectors).is_some_and(|e| e <= sectors);
     let mut b = [0u8; 1024];
     if f.read_exact_at(&mut b, 0).is_err() { return vec![] }
@@ -74,7 +73,7 @@ fn partitions(f: &File, sectors: u64) -> Vec<(Part, bool)> {
 pub struct Entry { pub name: String, pub directory: bool, pub size: u64, cluster: u32 }
 
 pub struct Fat {
-    file: Arc<File>,
+    file: Arc<Image>,
     /// Bytes of a cluster, and where the table, the first cluster and the root are in the file.
     cluster: u64,
     data: u64,
@@ -84,7 +83,7 @@ pub struct Fat {
     bits: u32,
 }
 impl Fat {
-    pub fn open(file: Arc<File>, p: &Part) -> Result<Fat> {
+    pub fn open(file: Arc<Image>, p: &Part) -> Result<Fat> {
         let start = p.start * SECTOR;
         let mut b = [0u8; 512];
         file.read_exact_at(&mut b, start)?;
@@ -173,7 +172,7 @@ impl Fat {
             (take > 0).then_some((o + skip, take))
         }).collect()
     }
-    pub fn file(&self) -> &File { &self.file }
+    pub fn file(&self) -> &Image { &self.file }
     /// The whole name of each boot loader for this kind of processor that an operating system has installed.
     pub fn installed(&self, kind: &str) -> Vec<String> {
         let list = |p: &str| self.find(&[], p).and_then(|e| self.list(e.last()?).ok()).unwrap_or_default();

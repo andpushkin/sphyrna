@@ -175,7 +175,7 @@ impl Share {
             16 => {
                 let len = u32_at(b, 16);
                 let data = part(&r.input, 40 + 40, len);
-                let n = ram.transfer(self.file(u64_at(b, 0))?, Some(u64_at(b, 8)), &data, true).map_err(|e| Errno::from_io_error(&e).unwrap_or(Errno::IO))?;
+                let n = ram.stream(self.file(u64_at(b, 0))?, Some(u64_at(b, 8)), &data, true).map_err(|e| Errno::from_io_error(&e).unwrap_or(Errno::IO))?;
                 Ok(put(&[n as u64]))
             }
             17 => {
@@ -237,7 +237,7 @@ impl Share {
         if total(&r.output) < 16 { return 0 }
         let (error, len) = if kind == 15 {
             let to = part(&r.output, 16, u32_at(body, 16));
-            match self.file(u64_at(body, 0)).and_then(|f| ram.transfer(f, Some(u64_at(body, 8)), &to, false).map_err(|e| Errno::from_io_error(&e).unwrap_or(Errno::IO))) {
+            match self.file(u64_at(body, 0)).and_then(|f| ram.stream(f, Some(u64_at(body, 8)), &to, false).map_err(|e| Errno::from_io_error(&e).unwrap_or(Errno::IO))) {
                 Ok(n) => (0, n as u32), Err(e) => (e.raw_os_error(), 0),
             }
         } else {

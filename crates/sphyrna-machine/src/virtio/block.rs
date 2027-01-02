@@ -1,20 +1,12 @@
 //! A disk in a file. Data goes between the file and the guest's memory without a stop.
 use super::{Device, Piece, Queue};
 use crate::kick::Kick;
+pub use sphyrna_host::disk::Access;
+use sphyrna_host::disk::Image;
 use sphyrna_mem::Ram;
-use std::fs::File;
 use std::io::Result;
-use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::sync::{mpsc, Arc, Mutex};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Access {
-    Write,
-    Read,
-    /// The guest can write, and all of it is forgotten in the end.
-    Temporary,
-}
 
 struct Job { head: u16, kind: u32, sector: u64, data: Vec<Piece>, status: u64 }
 struct Done { head: u16, len: u32, status: u64, result: u8 }
@@ -24,7 +16,7 @@ pub struct Block {
     read_only: bool,
     jobs: mpsc::Sender<Job>,
     done: Arc<Mutex<Vec<Done>>>,
-    file: Arc<File>,
+    file: Arc<Image>,
     /// Writes have to be on the disk when the guest says so. Not for a disk that is forgotten.
     keep: bool,
 }
@@ -36,25 +28,10 @@ const NAME: u32 = 8;
 const DISCARD: u32 = 11;
 const ZERO: u32 = 13;
 
-/// A copy that shares its data with the original until one of them changes, and has no name.
-fn temporary(f: &File, path: &Path) -> Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let t = File::options().read(true).write(true).custom_flags(libc::O_TMPFILE).open(dir)?;
-    const FICLONE: u64 = 0x4004_9409;
-    // SAFETY: both are open files.
-    if unsafe { libc::ioctl(t.as_raw_fd(), FICLONE as _, f.as_raw_fd()) } != 0 {
-        // The file system cannot share. The kernel copies, and leaves holes out.
-        std::io::copy(&mut &*f, &mut &t)?;
-    }
-    Ok(t)
-}
-
 impl Block {
     pub fn new(path: &Path, access: Access, ram: Arc<Ram>, kick: Arc<Kick>) -> Result<Block> {
-        let f = File::options().read(true).write(access == Access::Write).open(path)?;
-        let f = Arc::new(if access == Access::Temporary { temporary(&f, path)? } else { f });
-        let sectors = f.metadata()?.len() / 512;
+        let f = Arc::new(Image::open(path, access)?);
+        let sectors = f.len()? / 512;
         let (jobs, work) = mpsc::channel::<Job>();
         let done = Arc::new(Mutex::new(Vec::new()));
         let (file, out, keep) = (f.clone(), done.clone(), access == Access::Write);
@@ -67,7 +44,7 @@ impl Block {
     }
 }
 
-fn run(ram: &Ram, f: &File, sectors: u64, keep: bool, mut j: Job) -> Done {
+fn run(ram: &Ram, f: &Image, sectors: u64, keep: bool, mut j: Job) -> Done {
     let total: u64 = j.data.iter().map(|d| d.1 as u64).sum();
     let inside = j.sector.checked_add(total.div_ceil(512)).is_some_and(|e| e <= sectors);
     let ok = match j.kind {
@@ -75,7 +52,7 @@ fn run(ram: &Ram, f: &File, sectors: u64, keep: bool, mut j: Job) -> Done {
             let mut at = j.sector * 512;
             loop {
                 if j.data.is_empty() { break true }
-                match ram.transfer(f, Some(at), &j.data[..j.data.len().min(1024)], j.kind == WRITE) {
+                match ram.transfer(f, at, &j.data[..j.data.len().min(1024)], j.kind == WRITE) {
                     Ok(0) | Err(_) => break false,
                     Ok(n) => {
                         at += n as u64;
@@ -86,14 +63,10 @@ fn run(ram: &Ram, f: &File, sectors: u64, keep: bool, mut j: Job) -> Done {
                 }
             }
         }
-        FLUSH => !keep || f.sync_data().is_ok(),
+        FLUSH => !keep || f.flush().is_ok(),
         DISCARD | ZERO => j.data.iter().all(|&(at, len)| (0..len as u64 / 16).all(|k| {
             let (from, n) = (ram.read_long(at + 16 * k), ram.read::<u32>(at + 16 * k + 8) as u64);
-            from.checked_add(n).is_some_and(|e| e <= sectors) && {
-                // SAFETY: a plain system call. It leaves a hole, which reads as zeros.
-                let r = unsafe { libc::fallocate(f.as_raw_fd(), libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, from as i64 * 512, n as i64 * 512) };
-                r == 0 || j.kind == DISCARD
-            }
+            from.checked_add(n).is_some_and(|e| e <= sectors) && (f.zero(from * 512, n * 512).is_ok() || j.kind == DISCARD)
         })),
         _ => false,
     };
@@ -141,7 +114,7 @@ impl Device for Block {
         }
     }
 }
-impl Drop for Block { fn drop(&mut self) { if self.keep { let _ = self.file.sync_data(); } } }
+impl Drop for Block { fn drop(&mut self) { if self.keep { let _ = self.file.flush(); } } }
 
 #[cfg(test)]
 mod tests {
