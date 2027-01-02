@@ -395,7 +395,7 @@ the slowest, in seconds:
 | `/bin/true` 1000 times | 1.69 (1.68–1.86) | 13.24 (13.19–13.75) | 7.8× |
 | read 512 MB of the disk | 2.62 (0.54–4.15) | 0.80 (0.76–2.94) | not clear |
 
-- The runs that read the disk overlap. Both were slow at times, perhaps when the image was not in the computer's cache. That was not looked into.
+- The first runs came soon after the computer had started, and the disk was slow in both then. In three more runs of sphyrna alone it took 0.66 s (0.60–1.27), and the rest was as in the table.
 - Before these runs QEMU stopped once in its firmware and did nothing for more than three minutes. That run is not in the table.
 - Up to 0.7.0 the boot loader was interpreted, and it took 19 s until Linux started. `gzip` took 5.0 s, as `uqsub` was interpreted.
 
@@ -549,6 +549,26 @@ processors, and in WSL 2, whose KVM runs inside of Hyper-V. They took turns. The
 - On Windows it is faster where the machine has to do with its devices and page tables, as there is one hypervisor and not two. Programs that only compute are as fast everywhere.
 - The image was on a disk of Windows for `sphyrna.exe` and on WSL's own for the others, and was in the computer's cache.
 
+#### Small jobs, on Windows and in WSL
+
+A machine with a small program instead of a distribution, which times single things. sphyrna on Windows and sphyrna with WSL's KVM took turns, the middle one of five rounds:
+
+- **Measured with:** the same PC and sphyrna as above
+- **Again:** `tests/bench/small.py`
+
+| | Windows, 1 processor | WSL, 1 processor | Windows, 4 processors | WSL, 4 processors |
+|---|---|---|---|---|
+| until the first program runs | 0.34 s | 0.37 s | 0.32 s | 0.47 s |
+| one round of a loop | 0.84 µs | 0.81 µs | 0.85 µs | 0.80 µs |
+| start a program | 0.30 ms | 0.41 ms | 0.40 ms | 0.58 ms |
+| read 4 KiB of the disk | 32 µs | 97 µs | 44 µs | 104 µs |
+| read the disk | 3645 MB/s | 2736 MB/s | 3228 MB/s | 1865 MB/s |
+| write to it | 2153 MB/s | 1818 MB/s | 2088 MB/s | 1738 MB/s |
+| network | 507 MB/s | 428 MB/s | 504 MB/s | 626 MB/s |
+
+- The loop is 4 % slower on Windows. With a high priority for the program it was the same. The reason is not known.
+- A machine that does nothing uses 0.10 % of one processor on Windows, and 168 MB.
+
 ### Network and containers
 
 200 MB between a program in the guest and one on the same phone; QEMU with its user-mode network (TCG):
@@ -655,12 +675,18 @@ computers and the packages in four distributions.
 whole CD that this gets and starts, and Alpine's CDs for both up to a page from the network. Alpine's CD for 32-bit x86 (Linux 7.3) does the same,
 with its kernel started by `--kernel`. By hand, without KVM: Linux 6.1 of Debian 12 for i686, with PAE and without.
 
+On Windows CI boots the small machine of `tests/bench/small.py` with one, four and all processors, on Windows Server with Hyper-V's hypervisor. `run.py` and `image.py` passed by hand on
+Windows 11, with one and with four processors.
+
 ## Packages
 
 `packaging/build.sh` needs nothing but Docker: compilers and tools are in `packaging/Dockerfile`. It builds all five for the computer's own architecture: `.deb`, `.rpm` and Arch Linux with a program for glibc 2.28 and later,
 Alpine and `.tar.gz` with a static one. `packaging/test.sh` installs them in containers of Debian 11 and stable, Ubuntu 22.04 and newest,
 AlmaLinux 8 and 10, Fedora, openSUSE, Arch Linux, Alpine and BusyBox, and uses each: for an x86-64 program on arm64, for a small arm64 machine on
 x86-64. CI does both for each commit. Arch Linux has no official image for arm64, so that package is built but not tested.
+
+`packaging/windows/build.sh` makes the installer and the `.zip` for Windows, on Linux, and tries the installer with Wine. `packaging/windows/test.sh` installs it on a real Windows in CI, uses it and
+uninstalls it, and looks whether the feature of Windows is switched on and off again.
 
 The [website](https://andpushkin.github.io/sphyrna/) is `site/index.html`. The workflow *Page* publishes it, together with an apt and an
 rpm repository of the newest release's packages (`packaging/deb/repo.sh`, `packaging/rpm/repo.sh`), after it has installed from both
@@ -679,20 +705,23 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 
 ## Unit tests
 
-`cargo test --workspace` runs 205 tests on arm64 and x86-64 together. No computer runs all of them:
+There are 251 tests for arm64, x86-64 and Windows together. No computer runs all of them with `cargo test --workspace`:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
 | `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
-| `sphyrna-machine` | 70 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere |
-| `sphyrna-kvm` | 15 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
+| `sphyrna-machine` | 75 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere |
+| `sphyrna-kvm` | 16 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
 | `sphyrna-x86` | 41 | the manual, FIPS 197, small programs | everywhere |
 | `sphyrna-jit` | 12 | a real x86-64 processor, the interpreter for arm64, kernels of a few instructions | arm64 |
 | `sphyrna-thunk`, `sphyrna-linux` | 6, 8 | the tables and structures of x86-64 | arm64 |
 | `sphyrna-a64` | 3 | an assembler, the definition of logical immediates | everywhere; the assembler on arm64 only |
-| `sphyrna-mem`, `sphyrna` | 9, 6 | | everywhere; one of `sphyrna` on arm64 |
+| `sphyrna-mem`, `sphyrna` | 9, 9 | | everywhere; one of `sphyrna` on arm64 |
+| `sphyrna-host`, `sphyrna-bridge` | 27, 3 | | everywhere; `sphyrna-bridge` on Linux only |
+| `sphyrna-whpx` | 7 | small x86-64 guests | Windows, with its hypervisor |
 
 CI runs them on Ubuntu 26.04 for both architectures: `tests/docker.sh` is a container of it, and the computer that runs the container has it too, so its kernel is that of 26.04.
+For Windows they are built on Linux and run on Windows, by `dev/windows-test.sh`: 157 of them, in CI on Windows Server.
 
 QEMU's user mode runs the tests for arm64 on x86-64, but not those of `sphyrna-jit`: they need `process_vm_readv`, which it does
 not have. Ubuntu for arm64 under `sphyrna boot` runs those as well.
@@ -820,6 +849,12 @@ In `full` mode, and for x86-64 machines with KVM:
   the machine and this computer do not reach each other.
 - Shared directories have no extended attributes, and giving a file to another user does nothing but says it did.
   A slow disk of the host makes the guest wait.
+
+On Windows:
+
+- Only `sphyrna boot`, and only x86-64 machines on x86-64. No arm64 machines, `sphyrna docker`, single programs, window, `--share`, `--bridge` or `--interp`, and `--forward` has ports only.
+- Tried on Windows 11 with AMD, and in CI on Windows Server with AMD. Not tried: Intel, Windows 10, and what a machine does when the computer sleeps.
+- The programs are not signed.
 
 Arm64 machines:
 
