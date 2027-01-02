@@ -175,8 +175,15 @@ end;
 procedure SwitchOffPlatform;
 var
   Ours: Cardinal;
+  Why: String;
 begin
   if not RegQueryDWordValue(PathRoot, OwnKey, 'SwitchedOnPlatform', Ours) or (Ours <> 1) then exit;
+  { Before Windows asks for an administrator, which says nothing about the reason. }
+  if not UninstallSilent then begin
+    Why := 'When sphyrna was installed, it switched on the Windows Hypervisor Platform. This is now switched off again, and Windows has to restart for that.';
+    if not IsAdmin then Why := Why + #13#10#13#10 + 'Windows asks for an administrator next. If another program needs the platform too, answer No there: then it stays on.';
+    MsgBox(Why, mbInformation, MB_OK);
+  end;
   if UninstallSilent and not IsAdmin then Log('The Windows Hypervisor Platform stays on: nobody can agree to switch it off')
   else if not Dism('/Disable-Feature') and not UninstallSilent then
     MsgBox('The Windows Hypervisor Platform stays on. To switch it off, run this as an administrator, and restart Windows:' + #13#10#13#10 +
