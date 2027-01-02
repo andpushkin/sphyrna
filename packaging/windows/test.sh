@@ -15,9 +15,9 @@ bad() { echo "WRONG: $*"; exit 1; }
 path() { { run reg query "$key" /v Path 2>/dev/null || true; } | tr -d '\r' | sed -n 's/^ *Path  *\(REG_[A-Z_]*\) \{0,4\}//;T;p' ; }
 kind() { { run reg query "$key" /v Path 2>/dev/null || true; } | tr -d '\r' | sed -n 's/^ *Path  *\(REG_[A-Z_]*\).*/\1/p'; }
 install() { run "$setup" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER "/DIR=$folder" "$@"; }
-# The uninstaller goes on after it has started a copy of itself.
-uninstall() { run "$folder\\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART; for _ in $(seq 60); do there || return 0; sleep 0.5; done; bad "the program is still there"; }
-there() { run cmd /c "if exist \"$folder\\sphyrna.exe\" (exit 0) else (exit 1)"; }
+# The uninstaller goes on after it has started a copy of itself, and removes itself and the folder last. Until then nothing may be installed there.
+uninstall() { run "$folder\\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART; for _ in $(seq 60); do there || return 0; sleep 0.5; done; bad "the folder is still there"; }
+there() { run cmd /c "if exist \"$folder\" (exit 0) else (exit 1)"; }
 count() { path | grep -oiF "$folder" | wc -l; }
 
 while IFS='|' read -r k v; do
