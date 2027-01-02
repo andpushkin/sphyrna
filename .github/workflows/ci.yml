@@ -235,7 +235,7 @@ jobs:
         run: |
           gui/in-container.sh cargo build --locked --features driver
           gui/in-container.sh tests/look.py
-          dpkg-deb -x dist/*.deb target/installed
+          mkdir -p target && dpkg-deb -x dist/*.deb target/installed
           cd="$(tests/machine/image.py --fetch alpine)"
           options="-e SPHYRNA=$PWD/target/installed/usr/bin/sphyrna"
           if [ ${{ matrix.arch }} = amd64 ]; then sudo chmod 666 /dev/kvm; options="$options --device /dev/kvm"; fi
