@@ -17,6 +17,7 @@ The computers that GitHub gives differ from one run to the next, by more than mo
 commit and the one before it are both built, and run by turns on the same computer**, five times each. The best time of each counts.
 
 A test became slower if it takes 7 % more time **and** each of its five rounds was slower than all five of the commit before. One disturbance is not enough for that.
+If something looks slower, its group is measured five times more, and then all ten rounds have to be slower. Both are built in the same folder, so that the same code gives the same program.
 A group of tests became slower if their geometric mean takes 4 % more time. So a small loss in many places is seen too.
 
 Small losses in many commits, each below the limit, are not reported. The graphs do show them. The column "of native" does so only roughly, because of the different computers.

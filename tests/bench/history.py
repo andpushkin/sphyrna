@@ -11,7 +11,8 @@
         Adds the results to DIRECTORY/YEAR-MONTH.csv, and writes an overview into DIRECTORY/README.md.
 
 Times are the best of all rounds, in nanoseconds. Something became slower only if its time grew by more than LIMIT, and if in addition
-every round of the new build was slower than every round of the old one: so a single disturbance counts for nothing."""
+every round of the new build was slower than every round of the old one: so a single disturbance counts for nothing. What looks slower then is
+measured as often again, and all of these rounds count."""
 import argparse, collections, csv, glob, math, os, platform, re, subprocess, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -61,6 +62,14 @@ def run(command, cpu):
     p.wait()
     return found
 
+def judge(o, n):
+    """What became of a test, from the times of all rounds before and after."""
+    if not n: return "fails"
+    if not o: return "new"
+    if min(n) > min(o) * (1 + LIMIT) and min(n) > max(o): return "slower"
+    if min(o) > min(n) * (1 + LIMIT) and min(o) > max(n): return "faster"
+    return "same"
+
 def measure(a):
     arm = platform.machine() == "aarch64"
     one, four, rows = a.cpu or fastest(1), fastest(4), []
@@ -98,18 +107,20 @@ def measure(a):
             if a.only and a.only not in group: continue
             native = run(own, cpu)
             old, new = got = collections.defaultdict(list), collections.defaultdict(list)
-            # Who begins changes, in case the computer gets slower or faster.
-            for r in range(a.rounds):
-                for which in (1, 0) if r % 2 else (0, 1):
-                    for test, t in run([(a.old, a.new)[which], *arguments], cpu).items(): got[which][test].append(t)
-                print(f"{group}: {r + 1} of {a.rounds}", file=sys.stderr, flush=True)
-            for test in {**old, **new}:
+            def rounds(all_):
+                # Who begins changes, in case the computer gets slower or faster.
+                for r in all_:
+                    for which in (1, 0) if r % 2 else (0, 1):
+                        for test, t in run([(a.old, a.new)[which], *arguments], cpu).items(): got[which][test].append(t)
+                    print(f"{group}: {r + 1} of {all_.stop}", file=sys.stderr, flush=True)
+            tests = lambda: dict.fromkeys([*old, *new])
+            rounds(range(a.rounds))
+            if any(judge(old[t], new[t]) in ("slower", "fails") for t in tests()) or (mean([min(new[t]) / min(old[t]) for t in tests() if old[t] and new[t]]) or 0) > 1 + GROUP_LIMIT:
+                print(f"{group}: something looks slower, so again", file=sys.stderr, flush=True)
+                rounds(range(a.rounds, 2 * a.rounds))
+            for test in tests():
                 o, n = old[test], new[test]
-                if not n: verdict = "fails"
-                elif not o: verdict = "new"
-                elif min(n) > min(o) * (1 + LIMIT) and min(n) > max(o): verdict = "slower"
-                elif min(o) > min(n) * (1 + LIMIT) and min(o) > max(n): verdict = "faster"
-                else: verdict = "same"
+                verdict = judge(o, n)
                 number = lambda v: f"{v:.2f}" if v < 1000 else f"{v:.0f}"
                 rows.append(dict(zip(FIELDS, [a.date, a.commit, a.parent, "arm64" if arm else "x86-64", processor(), group, test, number(min(n)) if n else "", number(min(o)) if o else "", number(native[test]) if test in native else "", verdict])))
     if not rows: sys.exit("nothing was measured")
@@ -125,10 +136,10 @@ def read(files):
         with open(name, newline="") as f: rows += csv.DictReader(f)
     return rows
 
+def mean(x): return math.exp(sum(map(math.log, x)) / len(x)) if x else None
 def middle(rows, over, under):
     """How many times more time `over` is than `under`, in the geometric mean of all tests that have both."""
-    x = [math.log(float(r[over]) / float(r[under])) for r in rows if r[over] and r[under]]
-    return math.exp(sum(x) / len(x)) if x else None
+    return mean([float(r[over]) / float(r[under]) for r in rows if r[over] and r[under]])
 def grouped(rows, *by):
     g = collections.defaultdict(list)
     for r in rows: g[tuple(r[k] for k in by)].append(r)
