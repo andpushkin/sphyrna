@@ -334,7 +334,7 @@ jobs:
   release:
     name: Release
     if: github.ref_type == 'tag'
-    needs: [test, x86-64, proofs, packages, machine, docker, gui]
+    needs: [test, x86-64, proofs, packages, machine, docker, gui, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -348,7 +348,9 @@ jobs:
         with: { pattern: packages-*, merge-multiple: true, path: dist }
       - uses: actions/download-artifact@v8
         with: { pattern: gui-*, merge-multiple: true, path: dist }
-      - run: test "$(find dist -type f | wc -l)" = 16 # eight for each architecture
+      - uses: actions/download-artifact@v8
+        with: { name: windows-amd64, path: dist }
+      - run: test "$(find dist -type f | wc -l)" = 18 # eight for each architecture, and two for Windows
       - run: cd dist && sha256sum -- * >SHA256SUMS && cat SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag
         env:
