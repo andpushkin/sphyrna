@@ -34,6 +34,14 @@ has N modules, and a job loads one.
 
 The translator and the interpreter of a guest stay together. A translator needs the interpreter for rare instructions, and both have the same processor state.
 
+## Linux and Windows as hosts
+
+What the two do in different ways is in the crate `sphyrna-host`: memory, random numbers, the terminal, files of disks, and waiting for sockets. The devices and
+boards in `sphyrna-machine` use it, and do not ask which system they are on. On Linux it is a thin layer over the calls that were there before.
+
+`sphyrna-whpx` is for the native engine on Windows, with the hypervisor of Windows instead of KVM. **It is not ready**: there is only its decoder of instructions that
+access devices, and `sphyrna boot` on Windows says that it comes later. [The design](superpowers/specs/2027-01-02-windows-host-design.md) has the rest.
+
 ## Why programs and not libraries
 
 | | programs | libraries that are loaded (`dlopen`) |

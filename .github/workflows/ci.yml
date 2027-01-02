@@ -258,6 +258,58 @@ jobs:
       - name: Install and start it
         run: packaging/test-gui.sh
 
+  windows-build:
+    name: Build for Windows
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v7
+      # An installer and a .zip. It tries the installer with Wine.
+      - run: packaging/windows/build.sh x86_64
+      - run: dev/windows-test.sh --build tests-windows -p sphyrna-host -p sphyrna-mem -p sphyrna-machine -p sphyrna -p sphyrna-x86 -p sphyrna-whpx --lib
+      - name: Questions to the hypervisor of Windows
+        run: |
+          mkdir -p target/dev/questions
+          dev/run.sh sh -euc 'cd experiments/whpx && cargo build --release --locked --target x86_64-pc-windows-gnu --target-dir ../../target/dev/questions'
+          mkdir questions && cp target/dev/questions/x86_64-pc-windows-gnu/release/probe.exe questions/
+      - uses: actions/upload-artifact@v7
+        with: { name: windows-amd64, path: dist/*, if-no-files-found: error }
+      - uses: actions/upload-artifact@v7
+        with: { name: tests-windows, path: tests-windows, if-no-files-found: error, retention-days: 3 }
+      - uses: actions/upload-artifact@v7
+        with: { name: questions-windows, path: questions, if-no-files-found: error, retention-days: 3 }
+
+  windows:
+    name: Windows
+    needs: windows-build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: windows-amd64, path: dist }
+      - uses: actions/download-artifact@v8
+        with: { name: tests-windows, path: tests-windows }
+      - uses: actions/download-artifact@v8
+        with: { name: questions-windows, path: questions }
+      - run: dev/windows-test.sh --run tests-windows
+      - name: Install it, use it, uninstall it
+        run: packaging/windows/test.sh dist/*-setup.exe
+      # Whether there is a hypervisor here is not known. Each question has a limit, and one without an answer ends this step.
+      - name: Ask the hypervisor
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          for q in long start interrupt "interrupt busy" clock "clock hv" cpuid "cpuid list" "cpuid exit"; do
+            echo "== $q"; timeout 20 questions/probe.exe $q || { echo "exit code $?"; break; }
+          done
+
   release:
     name: Release
     if: github.ref_type == 'tag'
