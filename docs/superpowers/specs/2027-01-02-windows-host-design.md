@@ -188,8 +188,11 @@ virtio on PCI would save these two stops as well. It is much more work, so it is
 ## Building and packages
 
 - Target `x86_64-pc-windows-gnu`, so that Linux, WSL and CI can all build it with `gcc-mingw-w64-x86-64`. Nobody needs Visual Studio.
-- A release gets `sphyrna-VERSION-windows-x86_64.zip` with `sphyrna.exe`, which needs no other files. An installer and winget can come later.
-- It is not signed, so Windows may warn about it after a download. The README says that.
+- A release gets two files: an installer, `sphyrna-VERSION-windows-x86_64-setup.exe`, and `sphyrna-VERSION-windows-x86_64.zip` with `sphyrna.exe`, which needs no other files. winget can come later.
+- The installer is made with **Inno Setup 7** (decided by Andrei on 2027-01-02), its 64-bit edition. It needs no administrator: it installs for this user, or for all if that is chosen.
+  It puts `sphyrna` into the `PATH`, and the uninstaller takes out exactly that again. If the Windows Hypervisor Platform is missing, it offers to switch that on,
+  which asks for an administrator and needs a restart. Images and disks of the user are never touched.
+- Neither is signed, so Windows may warn about them after a download. The README says that.
 
 ## Tests
 
@@ -229,7 +232,7 @@ Each ends with something that works and is checked before the next one begins.
 5. **Disks, firmware and terminal.** Alpine's CD boots to a login, and a cloud image of Ubuntu too.
 6. **Network.** `run.py` passes.
 7. **Speed.** The table above is measured, and what is too slow is improved.
-8. **Package and documents**: the zip, README, STATUS.md, MODULES.md.
+8. **Package and documents**: the installer, the zip, README, STATUS.md, MODULES.md.
 
 ## Risks
 
