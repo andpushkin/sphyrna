@@ -101,6 +101,8 @@ jobs:
           name: speed-${{ matrix.commit.new }}-${{ matrix.host }}
           path: "*.csv"
           if-no-files-found: error
+          # When this job is started again. Of two results with the same name the report may get the old one: it takes the larger number, which need not be the newer.
+          overwrite: true
 
   report:
     # `main` requires this check by its name. GitHub takes a job that was skipped for a good one, so this one runs even if those before it failed.
