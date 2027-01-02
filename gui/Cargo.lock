@@ -6846,6 +6846,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sphyrna-host"
+version = "0.7.0"
+dependencies = [
+ "libc",
+ "polling",
+ "rustix",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "sphyrna-machine"
 version = "0.7.0"
 dependencies = [
@@ -6853,6 +6863,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "rustix",
  "ruzstd",
+ "sphyrna-host",
  "sphyrna-mem",
 ]
 
@@ -6861,6 +6872,7 @@ name = "sphyrna-mem"
 version = "0.7.0"
 dependencies = [
  "libc",
+ "sphyrna-host",
 ]
 
 [[package]]
