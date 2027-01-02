@@ -20,13 +20,16 @@ contents:
     dst: /usr/bin/sphyrna
     expand: true
     file_info: { mode: 0755 }
-  # Named, so that rpm removes the directory too.
+  # Directories are named, so that rpm removes them too.
   - dst: /usr/lib/sphyrna
     type: dir
     file_info: { mode: 0755 }
   - src: ${FOLDER}/modules/*
     dst: /usr/lib/sphyrna/
     expand: true
+    file_info: { mode: 0755 }
+  - dst: /usr/share/doc/sphyrna
+    type: dir
     file_info: { mode: 0755 }
   - src: README.md
     dst: /usr/share/doc/sphyrna/README.md
