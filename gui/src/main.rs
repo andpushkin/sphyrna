@@ -11,6 +11,7 @@ mod new;
 mod process;
 mod settings;
 mod terminal;
+mod title;
 
 use gpui_kit::component::Theme;
 use gpui_kit::*;

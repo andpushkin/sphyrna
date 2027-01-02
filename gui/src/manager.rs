@@ -14,7 +14,7 @@ use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMen
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::base::InteractiveElementExt as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -87,7 +87,7 @@ impl Manager {
     pub fn open(store: Store, cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Manager>)>> {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1000.), px(680.)), cx))), window_min_size: Some(size(px(720.), px(460.))),
-            app_id: Some(crate::APP.into()), ..TitleBar::window_options()
+            ..crate::title::options()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
             window.set_window_title("sphyrna");
@@ -397,7 +397,7 @@ impl Manager {
     }
 }
 impl Render for Manager {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match &self.chosen { Chosen::Home => None, Chosen::Machine(_) => self.entry().cloned().map(|e| self.details(&e, cx)) };
         let log = self.log;
         let right = match content {
@@ -409,7 +409,7 @@ impl Render for Manager {
                     .child(if log { div().font_family(crate::terminal::font_name(cx)).text_xs().children(self.log_text.lines().map(|l| div().min_h(px(16.)).child(l.to_string())).collect::<Vec<_>>()) } else { content })),
         };
         v_flex().size_full().bg(cx.theme().background).text_color(cx.theme().foreground)
-            .child(TitleBar::new().child(div().text_sm().child("sphyrna")))
+            .child(crate::title::bar(window, div().text_sm().child("sphyrna"), |window, _| window.remove_window()))
             .child(self.tools(cx))
             .child(h_flex().flex_1().min_h_0().w_full().items_start().child(self.list(cx)).child(div().flex_1().min_w_0().h_full().child(right)))
     }

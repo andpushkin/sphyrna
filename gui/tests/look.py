@@ -59,9 +59,25 @@ def until(f, what, seconds=30):
         time.sleep(0.2)
     raise SystemExit(f"waited {seconds} s for {what}")
 
+def buttons(d):
+    """Those of the window: larger, as before, hidden."""
+    def size(): w = d("windows")["windows"][0]; return w["width"], w["height"]
+    before = size()
+    d("click id:window-large"); until(lambda: size()[0] > before[0], "a larger window", 10)
+    d("click id:window-large"); until(lambda: size() == before, "the size from before", 10)
+    def hidden(): return not subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^sphyrna$"], env=env, capture_output=True, text=True).stdout.strip()
+    assert not hidden()
+    d("click id:window-hide"); until(hidden, "the window to hide", 10)
+    subprocess.run(["sh", "-c", "xdotool search --name '^sphyrna$' | tail -1 | xargs xdotool windowmap"], env=env, check=True)
+    until(lambda: not hidden(), "the window to come back", 10)
+
 def main():
     run("Xvfb", ":77", "-screen", "0", "1280x900x24", "-noreset", stderr=subprocess.DEVNULL)
     until(lambda: os.path.exists("/tmp/.X11-unix/X77"), "the display")
+    # As on a desktop: somebody who manages windows and puts them together. To one that cannot do both the windows leave
+    # their title bars.
+    run("dbus-run-session", "xfwm4", "--compositor=on", env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    until(lambda: "_GTK_FRAME_EXTENTS" in subprocess.run(["xprop", "-root", "_NET_SUPPORTED"], env=env, capture_output=True, text=True).stdout, "xfwm4")
     app = run(str(here / "target/debug/sphyrna-gui"), env=env)
     d = Driver(f"{home}/driver")
     count, title = [0], ["^sphyrna$"]
@@ -77,6 +93,7 @@ def main():
 
     until(lambda: d.ask("find label:New").get("ok"), "the window")
     picture("empty")
+    buttons(d)
     # A new machine
     d("click label:New"); d("wait 400")
     d('click id:"Start from"'); d(f"type {image}"); d("wait 300")
@@ -111,6 +128,12 @@ def main():
         picture("settings-" + page.split()[0].lower())
     d("click id:save")
     until(lambda: json.loads(made.read_text())["forwards"] == [{"address": "", "host": 2222, "guest": 22}], "the new port in the settings")
+    # The full screen and back, and closing, which asks first
+    at(machine)
+    width = lambda: next(w["width"] for w in d("windows")["windows"] if w["id"] == machine)
+    before = width(); d("click id:full"); until(lambda: width() == 1280, "the full screen", 10); picture("full")
+    d("click id:full"); until(lambda: width() == before, "the window again", 10)
+    d("click id:window-close"); d("wait 500"); d("find id:go-on"); picture("close"); d("click id:cancel")
     # Off, by the button of the window
     d("wait 500"); at(machine); d("click id:power-off"); d("wait 400"); picture("power-off"); d("click id:yes")
     until(lambda: not socket_file.exists(), "the end of the machine")
