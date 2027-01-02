@@ -221,7 +221,9 @@ mod tests {
     #[test]
     fn ports() {
         assert_eq!(address("0=80"), ("127.0.0.1".into(), 80));
-        assert_eq!(address("0.0.0.0:0=65535"), ("0.0.0.0".into(), 65535));
+        // For a program that listens to others, the firewall of Windows asks the person at the computer.
+        let all = if cfg!(windows) { "127.0.0.2" } else { "0.0.0.0" };
+        assert_eq!(address(&format!("{all}:0=65535")), (all.into(), 65535));
     }
 
     /// A socket that nobody listens on any more makes room for a new one.
