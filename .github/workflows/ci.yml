@@ -271,6 +271,16 @@ jobs:
         with: { name: questions-windows, path: questions }
       - uses: actions/download-artifact@v8
         with: { name: small-machine, path: small }
+      # Files cannot have holes on exFAT: one of the tests is about that.
+      - name: A disk with exFAT
+        shell: powershell
+        run: |
+          $disk = "$env:RUNNER_TEMP\exfat.vhdx"
+          "create vdisk file=""$disk"" maximum=64 type=expandable", "select vdisk file=""$disk""", "attach vdisk", "create partition primary", "format fs=exfat quick", "assign letter=X" |
+            Set-Content -Encoding ascii "$env:RUNNER_TEMP\exfat.txt"
+          diskpart /s "$env:RUNNER_TEMP\exfat.txt"
+          if ($LASTEXITCODE -ne 0 -or (Get-Volume X).FileSystem -ne 'exFAT') { throw 'there is no such disk' }
+          "SPHYRNA_NO_HOLES=X:\" | Add-Content -Encoding ascii $env:GITHUB_ENV
       - run: dev/windows-test.sh --run tests-windows
       - name: Boot a small machine, and how fast it is
         if: always()
