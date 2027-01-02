@@ -214,6 +214,7 @@ dependencies = [
  "sphyrna-machine",
  "sphyrna-mem",
  "sphyrna-thunk",
+ "sphyrna-whpx",
  "sphyrna-x86",
 ]
 
@@ -321,6 +322,8 @@ version = "0.7.0"
 dependencies = [
  "iced-x86",
  "sphyrna-machine",
+ "sphyrna-mem",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
