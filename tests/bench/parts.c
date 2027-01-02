@@ -1,6 +1,9 @@
 // Times single kinds of work, to see where an engine loses time. The same program runs as an ordinary one, and as the first and
 // only one of a machine (see parts.py). Each line: a name, and nanoseconds for one piece of work, the best of a few runs.
+// With the word `together` it is about several processors: what four programs or threads do at the same time, and to each other.
 #define _GNU_SOURCE
+#include <pthread.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -82,6 +85,42 @@ static void new_code(long n) {
     munmap(p, n * 64);
 }
 
+// Four at once, as processes or as threads of one process. All begin together. One piece of work is what each of them does once.
+enum { ALL = 4 };
+static struct { int ready, go; long x; } *shared;
+static void (*volatile job)(long);
+static volatile long pieces;
+static void *one_of_all(void *_) {
+    __atomic_fetch_add(&shared->ready, 1, __ATOMIC_SEQ_CST);
+    while (!__atomic_load_n(&shared->go, __ATOMIC_ACQUIRE)) sched_yield();
+    job(pieces);
+    return _;
+}
+static double four(void (*f)(long), long n, int threads) {
+    pthread_t t[ALL]; pid_t p[ALL];
+    shared->ready = shared->go = 0; job = f; pieces = n;
+    for (int k = 0; k < ALL; k++)
+        if (threads) { if (pthread_create(&t[k], 0, one_of_all, 0)) exit(1); }
+        else if ((p[k] = fork()) < 0) exit(1);
+        else if (!p[k]) { one_of_all(0); _exit(0); }
+    while (__atomic_load_n(&shared->ready, __ATOMIC_ACQUIRE) != ALL) sched_yield();
+    double begin = now();
+    __atomic_store_n(&shared->go, 1, __ATOMIC_RELEASE);
+    for (int k = 0; k < ALL; k++) if (threads) pthread_join(t[k], 0); else waitpid(p[k], 0, 0);
+    return now() - begin;
+}
+static void same_number(long n) { while (n--) __atomic_fetch_add(&shared->x, 1, __ATOMIC_SEQ_CST); }
+// Each time a page goes away, the processors of the other threads have to forget it.
+static void lost_pages(long n) {
+    char *p = mmap(0, 4096, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    while (n--) { *(volatile char *)p = 1; madvise(p, 4096, MADV_DONTNEED); }
+    munmap(p, 4096);
+}
+static const struct { const char *name; void (*f)(long); long n; int threads; } together[] = {
+    { "four_numbers", numbers, 8000000 }, { "four_memory", memory, 8000000 }, { "same_number", same_number, 500000 }, { "four_switches", switches, 5000 },
+    { "four_processes", processes, 200 }, { "four_faults", faults, 5000 }, { "four_new_code", new_code, 20000 }, { "lost_pages", lost_pages, 2000, 1 },
+};
+
 static const struct { const char *name; void (*f)(long); long n; } parts[] = {
     { "numbers", numbers, 4000000 }, { "branches", branches, 4000000 }, { "memory", memory, 4000000 }, { "pages", pages, 1000000 },
     { "calls", calls, 4000000 }, { "pointers", pointers, 2000000 }, { "doubles", doubles, 2000000 }, { "floats", floats, 1000000 }, { "vectors", vectors, 2000000 },
@@ -89,12 +128,23 @@ static const struct { const char *name; void (*f)(long); long n; } parts[] = {
     { "processes", processes, 200 }, { "faults", faults, 5000 }, { "new_code", new_code, 20000 },
 };
 int main(int argc, char **argv) {
+    // history.py takes the time until here.
+    if (getpid() == 1) { puts("BEGIN"); fflush(stdout); }
     wide = mmap(0, 4096 * 1024, 3, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
     madvise(wide, 4096 * 1024, MADV_NOHUGEPAGE);
+    if (argc > 1 && !strcmp(argv[1], "together")) {
+        shared = mmap(0, 4096, 3, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        for (unsigned k = 0; k < sizeof together / sizeof *together; k++) {
+            double best = 1e30;
+            for (int r = 0; r < 6; r++) { double t = four(together[k].f, together[k].n, together[k].threads) / together[k].n; if (t < best) best = t; }
+            printf("PART %s %.2f\n", together[k].name, best); fflush(stdout);
+        }
+        argc = 0;
+    }
     // One part only, for a number of runs. (Linux may give its first program other words.)
     int only = 0, runs = argc > 2 ? atoi(argv[2]) : 4;
     for (unsigned k = 0; argc > 1 && k < sizeof parts / sizeof *parts; k++) only |= !strcmp(argv[1], parts[k].name);
-    for (unsigned k = 0; k < sizeof parts / sizeof *parts; k++) {
+    for (unsigned k = 0; argc && k < sizeof parts / sizeof *parts; k++) {
         if (only && strcmp(argv[1], parts[k].name)) continue;
         double best = 1e30;
         for (int r = 0; r < (only ? runs : 4); r++) { double t = now(); parts[k].f(parts[k].n); t = (now() - t) / parts[k].n; if (t < best) best = t; }

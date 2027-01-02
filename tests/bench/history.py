@@ -40,22 +40,22 @@ def processor():
     if m := re.search(r"^model name\s*: (.*)", s, re.M): return m[1]
     return " + ".join(sorted({f"arm64 {a}:{b}" for a, b in re.findall(r"CPU implementer\s*: (\S+).*?CPU part\s*: (\S+)", s, re.S)}))
 
-def fastest():
+def fastest(n):
+    """That many processors of this computer, as `taskset` wants them, or nothing if it has less."""
     def clock(c):
         try:
             with open(f"/sys/devices/system/cpu/cpu{c}/cpufreq/cpuinfo_max_freq") as f: return int(f.read())
         except OSError: return 0
-    return str(max(os.sched_getaffinity(0), key=clock))
+    all_ = sorted(os.sched_getaffinity(0), key=clock, reverse=True)
+    return ",".join(map(str, all_[:n])) if len(all_) >= n else None
 
 def run(command, cpu):
     """What `bench` or `parts` say, as nanoseconds. And for a machine, how long it took until the program in it began."""
     begin, found = time.monotonic(), {}
     p = subprocess.Popen(["taskset", "-c", cpu, "timeout", "-k", "5", "150", *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
     for l in p.stdout:
-        if m := re.search(r"PART (\w+) ([\d.]+)", l):
-            # It was done four times before it was written, four million pieces each.
-            if not found and "boot" in command: found["boot"] = (time.monotonic() - begin) * 1e9 - 16e6 * float(m[2])
-            found[m[1]] = float(m[2])
+        if m := re.search(r"PART (\w+) ([\d.]+)", l): found[m[1]] = float(m[2])
+        elif l.startswith("BEGIN"): found["boot"] = (time.monotonic() - begin) * 1e9
         # Without a result in its time it says that the speed is 0.
         elif (m := re.fullmatch(r"([\w-]+) [0-9a-f]+ ([\d.]+)\s*", l)) and float(m[2]): found[m[1]] = 1e9 / float(m[2])
     p.wait()
@@ -63,10 +63,10 @@ def run(command, cpu):
 
 def measure(a):
     arm = platform.machine() == "aarch64"
-    cpu, rows = a.cpu or fastest(), []
+    one, four, rows = a.cpu or fastest(1), fastest(4), []
     with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", os.path.join(ROOT, "target"))) as d:
         at = lambda *n: os.path.join(d, *n)
-        # Each group: what runs here without sphyrna, and the arguments for sphyrna.
+        # Each group: what runs here without sphyrna, the arguments for sphyrna, and the processors for both.
         groups = {}
         if arm:
             plain = ["-O3", "-ffp-contract=off"]
@@ -80,17 +80,21 @@ def measure(a):
                 ("32-bit SSE", "root32", ["i686-linux-gnu-gcc", "-O2", "-msse2", "-mfpmath=sse"]), ("32-bit x87", "root32", ["i686-linux-gnu-gcc", "-O2"])]:
                 file = at(name.replace(" ", "-"))
                 build("bench.c", file, *compiler)
-                groups["program " + name] = ([at("bench")], ["--sysroot", at(root), file])
+                groups["program " + name] = ([at("bench")], ["--sysroot", at(root), file], one)
         build("parts.c", at("parts"), "gcc", "-O2", "-static")
         sys.path.insert(0, os.path.join(ROOT, "tests/machine"))
         from download import ubuntu_kernel
         for guest, kind, compiler in [("x86-64", "amd64", "x86_64-linux-gnu-gcc" if arm else "gcc"), ("arm64", "arm64", "gcc" if arm else "aarch64-linux-gnu-gcc")]:
-            if a.only and a.only not in "machine " + guest: continue
+            if a.only and a.only not in f"machine {guest} with 4 processors": continue
             build("parts.c", at("init-" + kind), compiler, "-O2", "-static")
             with open(at("init-" + kind), "rb") as f, open(at("first-" + kind), "wb") as to:
                 to.write(archive([("dev", 0o40755, b""), ("dev/console", 0o20600, b""), ("init", 0o100755, f.read())]))
-            groups["machine " + guest] = ([at("parts")], ["boot", "--memory", "512", "--kernel", ubuntu_kernel(kind), "--initrd", at("first-" + kind), "--append", "console=ttyS0 quiet mitigations=off panic=-1"])
-        for group, (own, arguments) in groups.items():
+            line = "console=ttyS0 quiet mitigations=off panic=-1"
+            command = ["boot", "--memory", "512", "--kernel", ubuntu_kernel(kind), "--initrd", at("first-" + kind), "--append"]
+            groups["machine " + guest] = ([at("parts")], [*command, line], one)
+            # On x86-64 the host's Linux has the processors of x86-64 machines, and arm64 machines have only one.
+            if arm and four: groups[f"machine {guest} with 4 processors"] = ([at("parts"), "together"], [*command, line + " -- together", "--cpus", "4"], four)
+        for group, (own, arguments, cpu) in groups.items():
             if a.only and a.only not in group: continue
             native = run(own, cpu)
             old, new = got = collections.defaultdict(list), collections.defaultdict(list)

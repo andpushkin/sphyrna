@@ -7,8 +7,9 @@ Nothing is ever written to `main`.
 **As graphs:** <https://andpushkin.github.io/sphyrna/speed.html>. The page (`site/speed.html`) reads those files whenever somebody opens it, those of the last twelve months, so nothing has to be published for it.
 It multiplies the changes of all commits, each measured on one computer, so it also shows many small losses that are below the limit one by one.
 
-In a pull request the same is a comment: what became slower, what faster, and a table of all tests. The check "Slower than before?" fails if something became slower.
-That does not decide anything: people do, as a new feature may be worth it.
+In a pull request the same is a comment: what became slower, what faster, and a table of all tests. The check "Slower than before?" fails if something became slower,
+and `main` requires it: such a pull request does not merge by itself. A new feature may be worth it, and then the owner merges it by hand, with `gh pr merge --admin --rebase`.
+A pull request that cannot change the speed passes without a measurement.
 
 ## How it is measured
 
@@ -25,9 +26,13 @@ Small losses in many commits, each below the limit, are not reported. The graphs
 | `program x86-64-v1`, `-v3`, `32-bit SSE`, `32-bit x87` | arm64 | eight loops (`tests/bench/bench.c`) as a single program |
 | `machine x86-64` | arm64: translated; x86-64: KVM | sixteen kinds of work (`tests/bench/parts.c`) as the only program of a machine with Linux 7.0, and how long that takes to boot |
 | `machine arm64` | translated on both, as GitHub's arm64 computers have no KVM | the same |
+| `machine … with 4 processors` | arm64 only | what four programs do at the same time, and threads to each other: whole numbers and memory, one number that all of them change, pipes, new processes, first uses of pages, code that is new, pages that are taken away. And the boot |
 
 "Native" is the same source, built for that computer and run without sphyrna.
 A machine with KVM can have more than 100 %: its Linux has no protection against attacks on the processor (`mitigations=off`), so its system calls are faster than those of the computer.
+
+With four processors there is one piece of work for all of them together, so native speed there is that of four processors too. Arm64 machines on x86-64 have only one, and x86-64 machines
+there use those of the host's KVM, so neither is measured.
 
 ## The files
 
