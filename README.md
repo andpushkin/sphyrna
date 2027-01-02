@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml/badge.svg)](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml)
 
-A fast emulator and virtualizer in Rust. It runs on arm64 and on x86-64 Linux, and emulates both, with KVM and without it.
+A fast emulator and virtualizer in Rust. It runs on arm64 and on x86-64 Linux, and emulates both, with KVM and without it. [On Windows](#on-windows) it runs x86-64 machines.
 It never needs root. [Website](https://andpushkin.github.io/sphyrna/) · [speed of every commit](https://andpushkin.github.io/sphyrna/speed.html)
 
 | | on an arm64 computer | on an x86-64 computer |
@@ -60,7 +60,9 @@ From then on it is updated with the rest of the system. For others, each
 | Alpine | `sudo apk add --allow-untrusted ./sphyrna_*.apk` |
 | Any other | programs without libraries in the `.tar.gz`; keep them together |
 
-The last two cannot take the graphics and C libraries of an arm64 computer for x86-64 programs: use `--sysroot` there.
+For Windows on x86-64 there is an installer: see [On Windows](#on-windows).
+
+Alpine's package and the `.tar.gz` cannot take the graphics and C libraries of an arm64 computer for x86-64 programs: use `--sysroot` there.
 On x86-64, sphyrna is fast only if you may open `/dev/kvm`.
 
 On a desktop, `sudo apt install sphyrna-gui` (or `dnf`) adds a [window program](docs/GUI.md) for machines, in the way of
@@ -255,7 +257,7 @@ also need a processor with AVX2, BMI2, FMA, F16C and AES.
 ### On Windows
 
 `sphyrna boot` also runs on Windows itself, without WSL: x86-64 machines with Linux, on x86-64 Windows 10 (20H2) and later. It was tried on Windows 11 and Windows Server 2025, not on Windows 10. Hyper-V's hypervisor runs the processors. Take
-`sphyrna-VERSION-windows-x86_64-setup.exe` or the `.zip` from the [release](https://github.com/andpushkin/sphyrna/releases/latest); the first one that has them is the one after 0.7.0.
+`sphyrna-VERSION-windows-x86_64-setup.exe` or the `.zip` from the [release](https://github.com/andpushkin/sphyrna/releases/latest). Releases have them since 0.8.0.
 
 ```bat
 sphyrna boot alpine-virt-3.25.1-x86_64.iso --net
