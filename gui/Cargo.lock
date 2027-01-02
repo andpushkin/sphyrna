@@ -6825,7 +6825,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-bridge"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "libc",
  "rustix",
@@ -6833,7 +6833,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-gui"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
@@ -6847,7 +6847,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-machine"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "libc",
  "miniz_oxide 0.8.9",
@@ -6858,7 +6858,7 @@ dependencies = [
 
 [[package]]
 name = "sphyrna-mem"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "libc",
 ]
