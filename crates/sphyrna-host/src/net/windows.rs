@@ -1,6 +1,6 @@
 //! With `polling`, which reports once and is then asked again. Windows cannot look at what a connection has received without taking it, so a `Stream`
 //! keeps that itself.
-use super::Event;
+use super::{kept::Kept, Event};
 use crate::Slice;
 use polling::{Event as Wish, Events, Poller};
 use std::collections::HashMap;
@@ -82,13 +82,7 @@ impl<S: Source> Drop for Watched<S> {
 }
 
 /// A connection. What it has received can be read as often as necessary, until it is discarded.
-pub struct Stream {
-    socket: Watched<TcpStream>,
-    /// What was received. Before `first` all is discarded, and `next` is where to peek.
-    got: Vec<u8>,
-    first: usize,
-    next: usize,
-}
+pub struct Stream { socket: Watched<TcpStream>, kept: Kept }
 impl Stream {
     /// Begins to connect. The end of that is an output event.
     pub fn connect(to: SocketAddrV4, w: &Arc<Waiter>, id: u64) -> Result<Stream> {
@@ -111,7 +105,7 @@ impl Stream {
     pub fn from_tcp(s: TcpStream, w: &Arc<Waiter>, id: u64) -> Result<Stream> {
         s.set_nonblocking(true)?;
         let _ = s.set_nodelay(true);
-        Ok(Stream { socket: w.watch(s, id)?, got: vec![], first: 0, next: 0 })
+        Ok(Stream { socket: w.watch(s, id)?, kept: Kept::default() })
     }
     /// Whether it is, after the output event.
     pub fn connected(&self) -> Result<()> {
@@ -140,44 +134,27 @@ impl Stream {
     /// # Safety
     /// As `send`.
     pub unsafe fn peek(&mut self, to: &[Slice]) -> Result<usize> {
-        if self.next == self.got.len() { self.receive(to.iter().map(|p| p.len).sum())? }
-        let mut from = &self.got[self.next..];
-        for p in to {
-            let n = p.len.min(from.len());
-            std::ptr::copy_nonoverlapping(from.as_ptr(), p.at, n);
-            from = &from[n..]
-        }
-        let n = self.got.len() - self.next - from.len();
-        self.next += n;
-        Ok(n)
+        if self.kept.is_seen() { self.receive(to.iter().map(|p| p.len).sum())? }
+        Ok(self.kept.look(to))
     }
     /// Takes up to `most` bytes from the socket, and nothing at the end.
     fn receive(&mut self, most: usize) -> Result<()> {
-        // What was discarded makes room. That is never more to move than was received since the last time.
-        if self.first >= self.got.len() - self.first {
-            self.got.drain(..self.first);
-            (self.next, self.first) = (self.next - self.first, 0)
-        }
-        self.got.reserve(most);
-        let room = self.got.spare_capacity_mut();
+        let room = self.kept.room(most.min(1 << 30));
         // SAFETY: the system writes to `room` only, and says how much.
-        let n = unsafe { ws::recv(self.socket.as_raw_socket() as _, room.as_mut_ptr() as _, most.min(room.len()) as i32, 0) };
+        let n = unsafe { ws::recv(self.socket.as_raw_socket() as _, room.as_mut_ptr() as _, room.len() as i32, 0) };
         if n < 0 {
             let e = last();
             if e.kind() == ErrorKind::WouldBlock { self.socket.again(true, false) }
             return Err(e)
         }
         // SAFETY: so many bytes were written.
-        unsafe { self.got.set_len(self.got.len() + n as usize) }
+        unsafe { self.kept.came(n as usize) }
         Ok(())
     }
     /// From where to peek next, in what was not discarded.
-    pub fn seek(&mut self, at: u32) { self.next = (self.first + at as usize).min(self.got.len()) }
+    pub fn seek(&mut self, at: u32) { self.kept.seek(at) }
     /// Takes away the first `n` bytes. `seek` has to come after this.
-    pub fn discard(&mut self, n: usize) {
-        self.first = (self.first + n).min(self.got.len());
-        self.next = self.next.max(self.first)
-    }
+    pub fn discard(&mut self, n: usize) { self.kept.discard(n) }
     /// There is nothing more to send.
     pub fn shutdown(&self) { let _ = self.socket.shutdown(Shutdown::Write); }
 }

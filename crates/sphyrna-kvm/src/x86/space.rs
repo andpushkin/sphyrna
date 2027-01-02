@@ -54,7 +54,7 @@ pub fn tag(n: &mut u64, number: u64) -> u64 {
 }
 
 impl Space {
-    pub fn cr3(&self) -> u64 { self.root | self.pcid | vm::NOFLUSH }
+    pub fn cr3(&self) -> u64 { vm::cr3(self.root, self.pcid) }
 
     /// Give back all page tables but the first.
     pub fn clear(&mut self) {

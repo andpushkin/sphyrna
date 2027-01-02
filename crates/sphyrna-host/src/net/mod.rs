@@ -1,4 +1,5 @@
 //! Sockets that do not block: one place to wait for all of them, and connections whose data stays until it is discarded.
+mod kept;
 #[cfg(unix)]
 #[path = "linux.rs"]
 mod system;
@@ -34,14 +35,19 @@ mod tests {
         let SocketAddr::V4(a) = l.local_addr().unwrap() else { unreachable!() };
         (l, a)
     }
-    /// Both ends of a connection, unless this Linux is older than 6.9.
-    fn pair(w: &Arc<Waiter>) -> Option<(Stream, TcpStream)> {
+    /// Both ends of a connection.
+    fn pair(w: &Arc<Waiter>) -> (Stream, TcpStream) {
         let (l, a) = listener();
         let other = TcpStream::connect(a).unwrap();
-        match Stream::from_tcp(l.accept().unwrap().0, w, 7) {
-            Err(e) if e.kind() == ErrorKind::Unsupported => { eprintln!("not tested: this kernel has no SO_PEEK_OFF for TCP"); None }
-            s => Some((s.unwrap(), other)),
-        }
+        (Stream::from_tcp(l.accept().unwrap().0, w, 7).unwrap(), other)
+    }
+    /// The same in all ways that there are here: Linux may keep the data, or be too old for that.
+    fn pairs(w: &Arc<Waiter>) -> Vec<(Stream, TcpStream)> {
+        #[allow(unused_mut)]
+        let mut all = vec![pair(w)];
+        #[cfg(unix)]
+        { let mut p = pair(w); p.0.keep(); all.push(p) }
+        all
     }
     /// The next event for which this is so.
     fn event(w: &Waiter, want: impl Fn(&Event) -> bool) {
@@ -66,48 +72,50 @@ mod tests {
     #[test]
     fn data_stays_until_it_is_discarded() {
         let w = Waiter::new().unwrap();
-        let Some((mut s, mut other)) = pair(&w) else { return };
-        other.write_all(b"abcdef").unwrap();
-        event(&w, |e| e.input);
-        assert_eq!((peek(&mut s, 4), peek(&mut s, 4)), (b"abcd".to_vec(), b"ef".to_vec()));
-        is_empty(&mut s);
-        s.seek(0);
-        assert_eq!(peek(&mut s, 2), b"ab");
-        s.discard(3);
-        s.seek(0);
-        assert_eq!(peek(&mut s, 9), b"def");
-        is_empty(&mut s);
-        drop(other);
-        event(&w, |e| e.input);
-        assert_eq!(peek(&mut s, 9), b"");
-        // The end does not take away what was not discarded.
-        s.seek(0);
-        assert_eq!(peek(&mut s, 9), b"def");
-        s.seek(1);
-        assert_eq!(peek(&mut s, 9), b"ef");
+        for (mut s, mut other) in pairs(&w) {
+            other.write_all(b"abcdef").unwrap();
+            event(&w, |e| e.input);
+            assert_eq!((peek(&mut s, 4), peek(&mut s, 4)), (b"abcd".to_vec(), b"ef".to_vec()));
+            is_empty(&mut s);
+            s.seek(0);
+            assert_eq!(peek(&mut s, 2), b"ab");
+            s.discard(3);
+            s.seek(0);
+            assert_eq!(peek(&mut s, 9), b"def");
+            is_empty(&mut s);
+            drop(other);
+            event(&w, |e| e.input);
+            assert_eq!(peek(&mut s, 9), b"");
+            // The end does not take away what was not discarded.
+            s.seek(0);
+            assert_eq!(peek(&mut s, 9), b"def");
+            s.seek(1);
+            assert_eq!(peek(&mut s, 9), b"ef");
+        }
     }
 
     #[test]
     fn each_change_is_reported() {
         let w = Waiter::new().unwrap();
-        let Some((mut s, mut other)) = pair(&w) else { return };
-        for k in 0..10 {
-            other.write_all(&[k]).unwrap();
-            event(&w, |e| e.input);
-            assert_eq!(peek(&mut s, 9), [k]);
-            s.discard(1);
-            s.seek(0);
-            is_empty(&mut s);
-            let mut v = vec![];
-            w.wait(Duration::from_millis(50), &mut v).unwrap();
-            assert!(!v.iter().any(|e| e.input), "{k}: {v:?}");
+        for (mut s, mut other) in pairs(&w) {
+            for k in 0..10 {
+                other.write_all(&[k]).unwrap();
+                event(&w, |e| e.input);
+                assert_eq!(peek(&mut s, 9), [k]);
+                s.discard(1);
+                s.seek(0);
+                is_empty(&mut s);
+                let mut v = vec![];
+                w.wait(Duration::from_millis(50), &mut v).unwrap();
+                assert!(!v.iter().any(|e| e.input), "{k}: {v:?}");
+            }
         }
     }
 
     #[test]
     fn a_full_socket_tells_when_there_is_room() {
         let w = Waiter::new().unwrap();
-        let Some((s, mut other)) = pair(&w) else { return };
+        let (s, mut other) = pair(&w);
         let (b, mut n) = (vec![5; 1 << 16], 0);
         loop { match s.write(&b) { Ok(k) => n += k, Err(e) => { assert_eq!(e.kind(), ErrorKind::WouldBlock); break } } }
         // What was reported until now does not count.
@@ -123,8 +131,6 @@ mod tests {
     #[test]
     fn connections() {
         let w = Waiter::new().unwrap();
-        if pair(&w).is_none() { return }
-        let w = Waiter::new().unwrap();
         let (l, a) = listener();
         let s = Stream::connect(a, &w, 7).unwrap();
         event(&w, |e| e.output);
@@ -136,8 +142,6 @@ mod tests {
     }
     #[test]
     fn nobody_listens() {
-        let w = Waiter::new().unwrap();
-        if pair(&w).is_none() { return }
         let w = Waiter::new().unwrap();
         let a = listener().1;
         // Some systems say so at once.
@@ -159,7 +163,7 @@ mod tests {
     #[test]
     fn a_part_that_was_sent() {
         let w = Waiter::new().unwrap();
-        let Some((s, mut other)) = pair(&w) else { return };
+        let (s, mut other) = pair(&w);
         let b = vec![6; 64 << 20];
         let mut n = 0;
         loop {

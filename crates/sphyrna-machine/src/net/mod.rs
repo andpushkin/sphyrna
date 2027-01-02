@@ -429,14 +429,6 @@ mod tests {
             })
         }
     }
-    /// Whether the host lets one look into a TCP socket from a place on: Linux since 6.9, but not QEMU for single programs.
-    fn can_peek() -> bool {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let SocketAddr::V4(a) = l.local_addr().unwrap() else { unreachable!() };
-        let yes = Stream::connect(a, &sphyrna_host::net::Waiter::new().unwrap(), 1).is_ok();
-        if !yes { eprintln!("not tested: this kernel has no SO_PEEK_OFF for TCP") }
-        yes
-    }
     /// A packet by IP that is right in itself.
     fn check(p: &[u8], protocol: u8) {
         assert_eq!((&p[6..12], &p[12..15], p[23]), (&MAC[..], &[8, 0, 0x45][..], protocol));
@@ -446,7 +438,6 @@ mod tests {
     /// A guest that only listens, and has said nothing yet, takes what comes from outside only if it is for its card.
     #[test]
     fn a_quiet_guest_is_called_by_its_address() {
-        if !can_peek() { return }
         let door = TcpListener::bind("127.0.0.1:0").unwrap();
         let to = door.local_addr().unwrap();
         let mut g = Guest::new(vec![(Door::Tcp(door), 80)]);
@@ -549,7 +540,6 @@ mod tests {
 
     #[test]
     fn a_connection_from_the_guest() {
-        if !can_peek() { return }
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut g = Guest::new(vec![]);
         let SocketAddr::V4(at) = server.local_addr().unwrap() else { unreachable!() };
@@ -585,7 +575,6 @@ mod tests {
     /// A guest that was slow says that it has everything, after it was sent once more.
     #[test]
     fn a_late_answer() {
-        if !can_peek() { return }
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut g = Guest::new(vec![]);
         let SocketAddr::V4(at) = server.local_addr().unwrap() else { unreachable!() };
@@ -613,7 +602,6 @@ mod tests {
 
     #[test]
     fn a_connection_to_the_guest() {
-        if !can_peek() { return }
         let door = TcpListener::bind("127.0.0.1:0").unwrap();
         let at = door.local_addr().unwrap();
         let mut g = Guest::new(vec![(Door::Tcp(door), 80)]);
