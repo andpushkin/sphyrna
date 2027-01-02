@@ -1,38 +1,17 @@
 //! The terminal of the person at the machine: every key goes to the guest at once.
 use std::collections::VecDeque;
-use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
-/// How the terminal was before.
-static BEFORE: OnceLock<libc::termios> = OnceLock::new();
+pub use sphyrna_host::terminal::{lines, raw};
 
-/// Key by key and without echo, if standard input is a terminal.
-pub fn raw() -> bool {
-    let mut t = MaybeUninit::uninit();
-    // SAFETY: plain calls; `t` is only used if the first one filled it in.
-    unsafe {
-        if libc::tcgetattr(0, t.as_mut_ptr()) != 0 { return false }
-        let mut t = t.assume_init();
-        let _ = BEFORE.set(t);
-        libc::cfmakeraw(&mut t);
-        libc::tcsetattr(0, libc::TCSANOW, &t) == 0
-    }
-}
 /// Call this before the program ends.
 pub fn restore() {
-    // SAFETY: a valid setting from `raw`.
-    if let Some(t) = BEFORE.get() { unsafe { libc::tcsetattr(0, libc::TCSANOW, t); } }
+    sphyrna_host::terminal::restore();
     // Go on below the screen.
-    if DRAWN.load(Relaxed) { print!("\x1b[0m\x1b[?25h\x1b[999;1H\r\n"); let _ = std::io::Write::flush(&mut std::io::stdout()); }
+    if DRAWN.load(Relaxed) { let _ = sphyrna_host::terminal::write(b"\x1b[0m\x1b[?25h\x1b[999;1H\r\n"); }
 }
 static DRAWN: AtomicBool = AtomicBool::new(false);
-/// How many lines the terminal has, if it is one.
-pub fn lines() -> Option<usize> {
-    // SAFETY: the call fills in the size, for which all zeros are valid too.
-    let s: libc::winsize = unsafe { let mut s = std::mem::zeroed(); if libc::ioctl(1, libc::TIOCGWINSZ, &mut s) != 0 { return None } s };
-    (s.ws_row > 0).then_some(s.ws_row as usize)
-}
 
 /// A machine can have a screen beside its serial port, and the terminal is for one of them at a time.
 #[derive(Default)]

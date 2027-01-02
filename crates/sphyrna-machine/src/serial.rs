@@ -2,7 +2,6 @@
 use crate::kick::Kick;
 use crate::terminal;
 use std::collections::VecDeque;
-use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
 pub struct Serial {
@@ -30,7 +29,7 @@ impl Serial {
         std::thread::Builder::new().name("terminal".into()).spawn(move || {
             let mut b = [0; 256];
             let mut keys = terminal::raw().then(terminal::Keys::default);
-            while let Ok(n) = std::io::stdin().read(&mut b) {
+            while let Ok(n) = sphyrna_host::terminal::read(&mut b) {
                 if n == 0 { break }
                 let give = |b: &[u8]| if front.on_screen() { front.typed.lock().unwrap().extend(b) } else { to.lock().unwrap().extend(b) };
                 match &mut keys {
@@ -74,8 +73,7 @@ impl Serial {
             self.out = [b"\x1b[0m\x1b[2J\x1b[H", &std::mem::take(&mut self.hidden)[..], &new].concat();
         }
         if self.out.is_empty() { return }
-        let mut o = std::io::stdout().lock();
-        let _ = o.write_all(&self.out).and_then(|_| o.flush());
+        let _ = sphyrna_host::terminal::write(&self.out);
         self.out.clear();
     }
 

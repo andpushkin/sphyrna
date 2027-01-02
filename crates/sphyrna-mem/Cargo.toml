@@ -8,4 +8,5 @@ description.workspace = true
 repository.workspace = true
 
 [dependencies]
+sphyrna-host.workspace = true
 libc.workspace = true

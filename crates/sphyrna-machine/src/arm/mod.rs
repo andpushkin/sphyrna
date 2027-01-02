@@ -99,7 +99,7 @@ impl Machine {
     pub fn describe(&self, command: &str, initrd: Option<(u64, u64)>) -> Vec<u8> {
         let mut seed = [0u8; 64];
         // Without random numbers the first program that needs some waits, perhaps for ever.
-        let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut seed));
+        let _ = sphyrna_host::random::fill(&mut seed);
         let mut t = tree::Tree::default();
         let pair = |v: u64| [(v >> 32) as u32, v as u32];
         let place = |at: u64, len: u64| [pair(at), pair(len)].concat();

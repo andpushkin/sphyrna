@@ -3,7 +3,6 @@
 use crate::terminal::Front;
 use sphyrna_mem::Ram;
 use std::fmt::Write as _;
-use std::io::Write;
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,7 +42,7 @@ impl Screen {
                 std::thread::sleep(Duration::from_millis(30));
                 if !f.on_screen() { p.shown.clear(); continue }
                 let s = p.draw(&ram, &r);
-                if !s.is_empty() { let mut o = std::io::stdout().lock(); let _ = o.write_all(s.as_bytes()).and_then(|_| o.flush()); }
+                if !s.is_empty() { let _ = sphyrna_host::terminal::write(s.as_bytes()); }
             }
         })?;
         Ok(Screen { shared, front, select: [0; 4], graphics: [0; 16], attributes: [0; 32], second: false, other: 0x67, beam: 0 })

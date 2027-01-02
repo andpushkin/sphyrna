@@ -8,6 +8,7 @@ description.workspace = true
 repository.workspace = true
 
 [dependencies]
+sphyrna-host.workspace = true
 sphyrna-mem.workspace = true
 libc.workspace = true
 rustix.workspace = true

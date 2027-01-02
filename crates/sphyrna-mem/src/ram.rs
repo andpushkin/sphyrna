@@ -1,5 +1,6 @@
 use crate::bounds::fits;
 use crate::Crew;
+use sphyrna_host::memory::reserve;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::*};
 use std::sync::Mutex;
@@ -59,24 +60,14 @@ impl Ram {
         let size = (size as usize).next_multiple_of(HUGE);
         // The gap has addresses here too, which nothing uses: so a place in the guest's memory is always as far from the beginning as its address says.
         let size = if size as u64 > GAP.start { size + (GAP.end - GAP.start) as usize } else { size };
-        // SAFETY: a new mapping. What is cut off at both ends is not used by anyone.
-        let base = unsafe {
-            let p = libc::mmap(std::ptr::null_mut(), size + HUGE, libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0);
-            if p == libc::MAP_FAILED { return Err(std::io::Error::last_os_error()) }
-            let base = (p as usize).next_multiple_of(HUGE);
-            libc::madvise(base as _, size, libc::MADV_HUGEPAGE);
-            base as *mut u8
-        };
-        // Linux gives memory for notes only where there is one.
-        // SAFETY: a new mapping that stays as long as the program. All zeros is a good note.
-        let notes = unsafe {
-            let n = size >> 12;
-            let p = libc::mmap(std::ptr::null_mut(), n * size_of::<Note>(), libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0);
-            if p == libc::MAP_FAILED { return Err(std::io::Error::last_os_error()) }
-            std::slice::from_raw_parts(p as *const Note, n)
-        };
-        Ok(Ram { base, size: size as u64, notes, changed: Mutex::new(vec![]), any: AtomicU64::new(0), settling: Mutex::new(()), crew: Crew::default() })
+        let all = Ram { base: std::ptr::null_mut(), size: size as u64, notes: &[], changed: Mutex::new(vec![]), any: AtomicU64::new(0), settling: Mutex::new(()), crew: Crew::default() };
+        let base = reserve(size, &all.pieces().iter().map(|(at, len)| *at as usize..(at + len) as usize).collect::<Vec<_>>(), true)?;
+        // There are notes for the gap too, as somebody may ask for them.
+        let n = size >> 12;
+        let notes = reserve(n * size_of::<Note>(), std::slice::from_ref(&(0..n * size_of::<Note>())), false)?;
+        // SAFETY: it stays as long as the program. All zeros is a good note.
+        let notes = unsafe { std::slice::from_raw_parts(notes as *const Note, n) };
+        Ok(Ram { base, notes, ..all })
     }
     /// Where the last piece ends.
     pub fn size(&self) -> u64 { self.size }

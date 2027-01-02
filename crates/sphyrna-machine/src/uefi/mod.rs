@@ -11,7 +11,7 @@ use crate::terminal::Front;
 use sphyrna_mem::{End, Ram};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{Error, Read, Result as Io};
+use std::io::{Error, Result as Io};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use volume::{Entry, Fat, SECTOR};
@@ -690,7 +690,7 @@ impl Firmware {
             }
             113 => {
                 let mut b = vec![0; a[2].min(1 << 20) as usize];
-                File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).map_err(|_| DEVICE_ERROR)?;
+                sphyrna_host::random::fill(&mut b).map_err(|_| DEVICE_ERROR)?;
                 self.put(a[3], &b);
                 Ok(())
             }

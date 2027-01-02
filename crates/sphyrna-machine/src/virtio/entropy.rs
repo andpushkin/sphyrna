@@ -1,15 +1,23 @@
 //! Random numbers from the host.
 use super::{Device, Queue};
 use sphyrna_mem::Ram;
-use std::fs::File;
 
-pub struct Entropy(File);
-impl Entropy { pub fn new() -> std::io::Result<Entropy> { Ok(Entropy(File::open("/dev/urandom")?)) } }
+pub struct Entropy;
+impl Entropy { pub fn new() -> std::io::Result<Entropy> { sphyrna_host::random::fill(&mut [0]).map(|_| Entropy) } }
 impl Device for Entropy {
     fn kind(&self) -> u32 { 4 }
     fn work(&mut self, q: &mut [Queue], ram: &Ram) {
         while let Some(r) = q[0].pop(ram) {
-            let n = ram.transfer(&self.0, None, &r.output, false).unwrap_or(0);
+            // A guest that wants more asks again.
+            let (mut b, mut n) = ([0; 4096], 0);
+            if sphyrna_host::random::fill(&mut b).is_ok() {
+                for (at, len) in &r.output {
+                    let len = (*len as usize).min(b.len() - n);
+                    if ram.host(*at, len as u64).is_none() { break }
+                    ram.write_bytes(*at, &b[n..n + len]);
+                    n += len;
+                }
+            }
             q[0].push(ram, r.head, n as u32);
         }
     }
