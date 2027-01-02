@@ -409,7 +409,7 @@ impl Render for Manager {
                     .child(if log { div().font_family(crate::terminal::font_name(cx)).text_xs().children(self.log_text.lines().map(|l| div().min_h(px(16.)).child(l.to_string())).collect::<Vec<_>>()) } else { content })),
         };
         v_flex().size_full().bg(cx.theme().background).text_color(cx.theme().foreground)
-            .child(crate::title::bar(window, div().text_sm().child("sphyrna"), |window, _| window.remove_window()))
+            .child(crate::title::bar(window, div().text_sm().child("sphyrna"), |window, _| window.remove_window(), cx))
             .child(self.tools(cx))
             .child(h_flex().flex_1().min_h_0().w_full().items_start().child(self.list(cx)).child(div().flex_1().min_w_0().h_full().child(right)))
     }

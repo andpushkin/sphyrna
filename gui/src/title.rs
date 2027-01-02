@@ -1,7 +1,7 @@
 //! The title bar of a window, with the buttons that windows have: hide, maximize, close. The kit has them too, but leaves out
 //! what the desktop's settings leave out, which in GNOME is all but the last.
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, IconName, Sizable as _, TitleBar, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, h_flex};
 use gpui_kit::*;
 
 /// What both windows are opened with: they draw their title bars themselves wherever the desktop lets them.
@@ -10,8 +10,9 @@ pub fn options() -> WindowOptions {
 }
 
 /// `close` is told when somebody wants to close the window, and decides.
-pub fn bar(window: &Window, content: impl IntoElement, close: impl Fn(&mut Window, &mut App) + 'static) -> TitleBar {
-    let bar = TitleBar::new().window_controls(false).child(h_flex().flex_1().min_w_0().overflow_hidden().child(content));
+pub fn bar(window: &Window, content: impl IntoElement, close: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> TitleBar {
+    let logo = svg().path(crate::LOGO).size(px(18.)).flex_none().text_color(cx.theme().blue);
+    let bar = TitleBar::new().window_controls(false).child(h_flex().flex_1().min_w_0().gap_2().overflow_hidden().child(logo).child(content));
     // Where the desktop draws a title bar around the window, that has the buttons, and a second set would only confuse.
     if let Decorations::Server = window.window_decorations() { return bar }
     let button = |id: &'static str, icon: IconName, name: &'static str| {
