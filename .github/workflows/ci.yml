@@ -195,10 +195,71 @@ jobs:
       - if: failure()
         run: tail -n 100 ~/.local/share/sphyrna/docker/*.log
 
+  gui:
+    name: Window program (${{ matrix.arch }})
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: ubuntu-24.04-arm, nfpm: arm64 }
+          - { arch: amd64, runner: ubuntu-24.04, nfpm: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Install nfpm
+        run: |
+          file=nfpm_${NFPM}_Linux_${{ matrix.nfpm }}.tar.gz
+          base=https://github.com/goreleaser/nfpm/releases/download/v$NFPM
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 -O "$base/$file" -O "$base/checksums.txt"
+          sha256sum --ignore-missing --strict -c checksums.txt
+          mkdir -p nfpm && tar xzf "$file" -C nfpm nfpm
+          echo "$PWD/nfpm" >>"$GITHUB_PATH"
+      # What it is made of changes seldom, and takes most of the time.
+      - uses: actions/cache@v5
+        with:
+          path: |
+            gui/target
+            target/packages/gui
+            ~/.cargo/registry
+          key: gui-${{ matrix.arch }}-${{ hashFiles('gui/Cargo.lock', 'gui/Dockerfile', 'packaging/build-gui.sh') }}
+      - run: gui/in-container.sh cargo test --locked --features driver
+        env:
+          RUSTFLAGS: -D warnings
+      - uses: actions/download-artifact@v8
+        with: { name: "packages-${{ matrix.arch }}", path: dist }
+      - name: Click through the windows, with a real machine
+        run: |
+          gui/in-container.sh cargo build --locked --features driver
+          gui/in-container.sh tests/look.py
+          dpkg-deb -x dist/*.deb target/installed
+          cd="$(tests/machine/image.py --fetch alpine)"
+          options="-e SPHYRNA=$PWD/target/installed/usr/bin/sphyrna"
+          if [ ${{ matrix.arch }} = amd64 ]; then sudo chmod 666 /dev/kvm; options="$options --device /dev/kvm"; fi
+          GUI_OPTIONS="$options" gui/in-container.sh tests/look.py "$cd" "localhost login:"
+        env:
+          RUSTFLAGS: -D warnings
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-${{ matrix.arch }}
+          path: gui/target/look
+      - run: packaging/build-gui.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gui-${{ matrix.arch }}
+          path: dist-gui/*
+          if-no-files-found: error
+      - name: Install and start it
+        run: packaging/test-gui.sh
+
   release:
     name: Release
     if: github.ref_type == 'tag'
-    needs: [test, x86-64, proofs, packages, machine, docker]
+    needs: [test, x86-64, proofs, packages, machine, docker, gui]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -210,7 +271,9 @@ jobs:
         run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
       - uses: actions/download-artifact@v8
         with: { pattern: packages-*, merge-multiple: true, path: dist }
-      - run: test "$(find dist -type f | wc -l)" = 10 # five for each architecture
+      - uses: actions/download-artifact@v8
+        with: { pattern: gui-*, merge-multiple: true, path: dist }
+      - run: test "$(find dist -type f | wc -l)" = 16 # eight for each architecture
       - run: cd dist && sha256sum -- * >SHA256SUMS && cat SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag
         env:

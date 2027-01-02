@@ -5,6 +5,7 @@
    image.py alpine  Alpine's CD for x86-64: a login, and the network
    image.py arm64   the same for arm64
    image.py i386    the same for 32-bit x86. Its boot loader needs a BIOS or a 32-bit UEFI, so its kernel is started without it
+   image.py --fetch alpine   only gets the image, and says where it is
 
    SPHYRNA    the program to test, by default target/release/sphyrna
    OPTIONS    more options for it
@@ -75,6 +76,7 @@ def plain(t):
     return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()].|\x1b[=>78cM]", "", t)
 
 def main():
+    if sys.argv[1:2] == ["--fetch"]: return print(fetch(*GUESTS[sys.argv[2]][:3]))
     guest = sys.argv[1] if sys.argv[1:] else "x86-64"
     *source, options, steps, ends = GUESTS[guest]
     image = fetch(*source)
