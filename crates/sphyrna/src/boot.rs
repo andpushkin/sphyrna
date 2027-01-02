@@ -83,7 +83,7 @@ pub fn main(args: impl Iterator<Item = OsString>, engine: Engine) -> ! {
             let access = access.unwrap_or_else(|| if is_cd(path) { Access::Read } else { Access::Write });
             all.push(Box::new(Block::new(path.as_ref(), access, ram.clone(), kick.clone()).unwrap_or_else(|e| fail(&format!("{path}: {e}")))));
         }
-        all.push(Box::new(Entropy::new().unwrap_or_else(|e| fail(&format!("/dev/urandom: {e}")))));
+        all.push(Box::new(Entropy::new().unwrap_or_else(|e| fail(&format!("no random numbers: {e}")))));
         if net || !doors.is_empty() {
             let n = Nat::new(kick.clone(), doors).unwrap_or_else(|e| fail(&format!("no network: {e}")));
             if let Some(p) = publish { crate::docker::publish(p.into(), n.doors()) }

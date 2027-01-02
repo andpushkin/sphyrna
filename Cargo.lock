@@ -197,6 +197,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sphyrna-host"
+version = "0.7.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "sphyrna-jit"
 version = "0.7.0"
 dependencies = [
@@ -237,6 +244,7 @@ dependencies = [
  "miniz_oxide",
  "rustix",
  "ruzstd",
+ "sphyrna-host",
  "sphyrna-mem",
 ]
 
@@ -245,6 +253,7 @@ name = "sphyrna-mem"
 version = "0.7.0"
 dependencies = [
  "libc",
+ "sphyrna-host",
 ]
 
 [[package]]

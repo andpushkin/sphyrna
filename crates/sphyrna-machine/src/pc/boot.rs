@@ -41,7 +41,7 @@ pub fn linux(ram: &Ram, kernel: &File, initrd: Option<&File>, command: &str) -> 
     ram.write(PARAMS + 0x70, ACPI);
     // Random numbers for a start. Without them the first program that needs some waits, perhaps for ever.
     let mut seed = [0u8; 32];
-    File::open("/dev/urandom")?.read_exact(&mut seed)?;
+    sphyrna_host::random::fill(&mut seed)?;
     ram.write(SEED, 0u64);
     ram.write(SEED + 8, 9u32);
     ram.write(SEED + 12, seed.len() as u32);

@@ -13,6 +13,7 @@ repository = "https://github.com/andpushkin/sphyrna"
 
 [workspace.dependencies]
 sphyrna-bridge = { path = "crates/sphyrna-bridge" }
+sphyrna-host = { path = "crates/sphyrna-host" }
 sphyrna-mem = { path = "crates/sphyrna-mem" }
 sphyrna-machine = { path = "crates/sphyrna-machine" }
 sphyrna-arm = { path = "crates/sphyrna-arm" }
