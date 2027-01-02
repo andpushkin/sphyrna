@@ -248,6 +248,28 @@ fn program(a: &mut Asm) {
     a.ret(30);
 }
 
+/// Additions and subtractions that stop at the largest and the smallest number, and say so in FPSR. `gzip` lives on them.
+fn saturating(a: &mut Asm) {
+    a.imm(3, 0x9e37_79b9_7f4a_7c15);
+    a.imm(20, 0);
+    a.vzero(24);
+    for u in 0..2u32 { for op in [0x0c00, 0x2c00] { for size in 0..3 { for q in 0..2 { for (d, n, m) in [(5, 2, 0), (20, 2, 21), (6, 22, 0), (23, 20, 21), (2, 2, 2)] { for small in [true, false] {
+        // Of signed words the interpreter takes care.
+        if size == 2 && u == 0 { continue }
+        for (r, v) in [(4, n), (5, m)] {
+            if small { a.imm(r, 0x0807_0605_0403_0201 * (1 + (r == 4 && op == 0x2c00) as u64)) } else { a.madd(true, r, 3, 3, r); a.eor(true, 3, 3, r, Sh::Lsr, 23) }
+            a.dup_r(3, v, r);
+            if !small { a.v3(0, 3, 0x10, v, v, 24) }
+        }
+        for _ in 0..4 { a.w(0x0e20_0000 | q << 30 | u << 29 | size << 22 | (m as u32) << 16 | op | (n as u32) << 5 | d as u32) }
+        a.w(0xd53b_4429); // mrs x9, fpsr
+        a.w(0xd51b_443f); // msr fpsr, xzr
+        a.madd(true, 20, 3, 20, 9);
+        a.v3(0, 1, 0x10, 24, 24, d);
+    } } } } } }
+    a.w(0xd400_0002) // hvc #0
+}
+
 /// Atomic instructions of all kinds and sizes, with registers that are in those of the host and others, and the flags in use around them.
 fn atomics(a: &mut Asm) {
     a.imm(19, 0x20_0000);
@@ -387,6 +409,7 @@ fn as_the_interpreter() {
     let slow = both(program, 1, false);
     assert_eq!(slow.x[10], 50);
     assert!(slow.x[7] != 0 && slow.v[1] != 0 && slow.sys.ram.read::<u64>(0x20ff8) != 0);
+    assert!(both(saturating, 1, false).x[20] != 0);
     for processors in [1, 2] { assert!(both(atomics, processors, false).x[20] != 0) }
 }
 

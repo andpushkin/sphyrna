@@ -26,6 +26,10 @@ const PMAXS: Codes = [(2, 0x3c), (1, 0xee), (2, 0x3d), NONE];
 const PMINS: Codes = [(2, 0x38), (1, 0xea), (2, 0x39), NONE];
 const PMAXU: Codes = [(1, 0xde), (2, 0x3e), (2, 0x3f), NONE];
 const PMINU: Codes = [(1, 0xda), (2, 0x3a), (2, 0x3b), NONE];
+const PADDS: Codes = [(1, 0xec), (1, 0xed), NONE, NONE];
+const PSUBS: Codes = [(1, 0xe8), (1, 0xe9), NONE, NONE];
+const PADDUS: Codes = [(1, 0xdc), (1, 0xdd), NONE, NONE];
+const PSUBUS: Codes = [(1, 0xd8), (1, 0xd9), NONE, NONE];
 const PAND: (u8, u8) = (1, 0xdb);
 const PANDN: (u8, u8) = (1, 0xdf);
 const POR: (u8, u8) = (1, 0xeb);
@@ -655,6 +659,26 @@ impl Block<'_> {
             self.i(one, t, a, Self::place_v(m));
             let clean = self.clean >> n & self.clean >> m & 1 != 0;
             if q || clean && op == 3 { self.set_v(d, t); if !q { self.clean |= 1 << d } } else { self.put_v(d, t, false) }
+            return true
+        }
+        if matches!(op, 1 | 5) && (s < 2 || s == 2 && u) {
+            let (a, b) = (self.part_v(n, 1, q), self.part_v(m, 2, q));
+            let plain = if op == 1 { PADD[k] } else { PSUB[k] };
+            match (op, u) {
+                (1, true) if s == 2 => { self.ones_v(0); self.i(PXOR, 0, 0, b); self.i(PMINU[k], 0, 0, a); self.i(PADD[k], 0, 0, b) }
+                (_, true) if s == 2 => { self.i(PMAXU[k], 0, a, b); self.i(PSUB[k], 0, 0, b) }
+                _ => self.i(match (op, u) { (1, false) => PADDS[k], (1, true) => PADDUS[k], (_, false) => PSUBS[k], _ => PSUBUS[k] }, 0, a, b),
+            }
+            // Where that is not what comes without a limit, the guest wants to know: QC.
+            self.i(plain, 1, a, b);
+            self.i(PCMPEQ[k], 1, 1, 0);
+            self.a.vex(X66, 1, false, false, 0xd7, RAX, 0, 1);
+            self.a.alu_imm(ADD, false, RAX, 1);
+            self.a.unary(2, false, RAX);
+            self.a.alu_imm(AND, false, RAX, 1 << 16);
+            self.a.shift(SHL, false, RAX, 27 - 16);
+            self.a.alu_to(OR, 4, state(offset_of!(Cpu, fpsr) as i32), RAX);
+            self.put_v(d, 0, q);
             return true
         }
         let (a, b) = (self.get_v(n, 1), self.get_v(m, 2));
