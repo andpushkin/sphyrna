@@ -7,8 +7,8 @@ on:
   push:
     branches: [main]
     paths: [crates/**, Cargo.toml, Cargo.lock, tests/bench/bench.c, tests/bench/parts.c, tests/bench/history.py, .github/workflows/speed.yml]
+  # Always, as `main` takes nothing without the check "Slower than before?". The first job sees whether there is something to measure.
   pull_request:
-    paths: [crates/**, Cargo.toml, Cargo.lock, tests/bench/bench.c, tests/bench/parts.c, tests/bench/history.py, .github/workflows/speed.yml]
   workflow_dispatch:
     inputs:
       commits:
@@ -40,9 +40,12 @@ jobs:
           RANGE: ${{ inputs.commits }}
         run: |
           # Only what can change the speed. For a pull request, all of it at once: this checkout is what main would be with it.
-          code=(crates Cargo.toml Cargo.lock)
+          code=(crates Cargo.toml Cargo.lock) pairs=
           case $EVENT in
-            pull_request) pairs="$GITHUB_SHA $(git rev-parse "$GITHUB_SHA~1")" ;;
+            pull_request)
+              # What measures is tried too, if it changed.
+              git diff --quiet "$GITHUB_SHA~1" "$GITHUB_SHA" -- "${code[@]}" tests/bench/{bench.c,parts.c,history.py} .github/workflows/speed.yml ||
+                pairs="$GITHUB_SHA $(git rev-parse "$GITHUB_SHA~1")" ;;
             push)
               git cat-file -e "$BEFORE^{commit}" || BEFORE=$GITHUB_SHA~1
               all=$(git rev-list --first-parent "$BEFORE..$GITHUB_SHA" -- "${code[@]}") ;;
@@ -96,19 +99,33 @@ jobs:
           if-no-files-found: error
 
   report:
+    # `main` requires this check by its name. GitHub takes a job that was skipped for a good one, so this one runs even if those before it failed.
     name: Slower than before?
-    needs: measure
-    if: github.event_name == 'pull_request'
+    needs: [commits, measure]
+    if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: write
     steps:
+      - name: Was all of it measured?
+        id: all
+        env:
+          RESULTS: ${{ needs.commits.result }} ${{ needs.measure.result }} ${{ needs.commits.outputs.list }}
+        run: |
+          case $RESULTS in
+            "success success "*) echo measured=yes >>"$GITHUB_OUTPUT" ;;
+            "success skipped []") echo "Nothing here can change the speed." | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "::error::It could not be measured: $RESULTS"; exit 1 ;;
+          esac
       - uses: actions/checkout@v7
+        if: steps.all.outputs.measured
       - uses: actions/download-artifact@v8
+        if: steps.all.outputs.measured
         with: { path: results, merge-multiple: true }
       - name: Report
+        if: steps.all.outputs.measured
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.pull_request.number }}
