@@ -19,7 +19,10 @@ fi
 helper=/usr/lib/sphyrna/sphyrna-bridge
 if [ "$1" = tar.gz ]; then helper=/usr/bin/sphyrna-bridge; chown 0 $helper; chmod 4755 $helper; fi
 [ -u $helper ]
-nobody() { if command -v su >/dev/null; then su -s /bin/sh nobody -c "$1"; else chroot --userspec="$(id -u nobody):$(id -g nobody)" / sh -c "$1"; fi; }
+as="--userspec=$(id -u nobody):$(id -g nobody)"
+# Arch lets nobody log in as this user, and busybox has no such option.
+if ! chroot "$as" / true 2>/dev/null; then as=; fi
+nobody() { if [ -n "$as" ]; then chroot "$as" / sh -c "$1"; else su -s /bin/sh nobody -c "$1"; fi; }
 try="$helper eth0 52:54:00:12:34:56 2>&1 | cat"
 nobody "$try" | grep "has allowed you"
 sphyrna bridge eth0 nobody
