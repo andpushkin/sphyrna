@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds a signed apt repository from .deb files. The workflow "Page" publishes it with the website.
 #
-#   packaging/apt-repo.sh FOLDER FILE.deb...
+#   packaging/deb/repo.sh FOLDER FILE.deb...
 #
 # FOLDER is replaced. Needs apt-ftparchive (apt-utils), and gpg with one secret key without a
 # passphrase, or its fingerprint in GPG_KEY_ID.
@@ -14,7 +14,7 @@
 #   index.html                       how to use it
 set -euo pipefail
 
-out=${1:?usage: apt-repo.sh FOLDER FILE.deb...}
+out=${1:?usage: packaging/deb/repo.sh FOLDER FILE.deb...}
 shift
 [ $# -gt 0 ] || { echo "no .deb files"; exit 1; }
 url=${APT_REPO_URL:-https://andpushkin.github.io/sphyrna/apt}

@@ -598,7 +598,7 @@ AlmaLinux 8 and 10, Fedora, openSUSE, Arch Linux, Alpine and BusyBox, and uses e
 x86-64. CI does both for each commit. Arch Linux has no official image for arm64, so that package is built but not tested.
 
 The [website](https://andpushkin.github.io/sphyrna/) is `site/index.html`. The workflow *Page* publishes it, together with an apt and an
-rpm repository of the newest release's packages (`packaging/apt-repo.sh`, `packaging/rpm-repo.sh`), after it has installed from both
+rpm repository of the newest release's packages (`packaging/deb/repo.sh`, `packaging/rpm/repo.sh`), after it has installed from both
 (`packaging/test-repos.sh`). They are signed with the key in the secret `REPO_SIGNING_KEY`. Three things are needed once:
 
 1. *Settings, Pages, Source*: "GitHub Actions".
