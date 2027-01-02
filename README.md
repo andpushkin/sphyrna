@@ -265,6 +265,7 @@ sphyrna boot C:\machines\ubuntu.raw,temporary --net --forward 2222=22
 - The Windows feature *Windows Hypervisor Platform* must be switched on. It is in the Home edition too. The installer offers that, asks for an administrator for it, and Windows has to
   restart once. The uninstaller switches it off again if the installer had switched it on. By hand, as an administrator:
   `dism /online /enable-feature /featurename:HypervisorPlatform /all`
+- `FILE,temporary` keeps the changes in a file beside the disk until the machine ends, and in `%TEMP%` if the disk is on a file system without sparse files, such as exFAT.
 - The programs are not signed, so Windows warns before it starts the installer.
 - Not there yet: arm64 machines, `sphyrna docker`, single programs, the window, `--share`, `--bridge`, `--interp`. `--forward` has ports only
 

@@ -181,17 +181,22 @@ mod system {
             own = Slice { at: own.at.add(n), len: own.len - n };
         }
     }
-    pub fn scratch(dir: &Path) -> Result<File> {
+    pub fn scratch(dir: &Path) -> Result<File> { Ok(unnamed(dir)?.0) }
+    /// Also whether it can have holes. On exFAT, for example, no file can.
+    fn unnamed(dir: &Path) -> Result<(File, bool)> {
         let mut name = [0; 8];
         crate::random::fill(&mut name)?;
         let f = File::options().read(true).write(true).create_new(true).attributes(FILE_ATTRIBUTE_TEMPORARY).custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
             .open(dir.join(format!("sphyrna-{:016x}.tmp", u64::from_le_bytes(name))))?;
-        let _ = control::<()>(&f, FSCTL_SET_SPARSE, None);
-        Ok(f)
+        let holes = control::<()>(&f, FSCTL_SET_SPARSE, None).is_ok();
+        Ok((f, holes))
     }
-    /// The changes are in a file of their own, which needs only as much room as they do.
+    /// The changes are in a file of their own, which needs only as much room as they do if it can have holes. So rather one elsewhere than one without.
     pub fn temporary(f: File, path: &Path) -> Result<Box<dyn Place>> {
-        let changes = scratch(folder(path)).or_else(|_| scratch(&std::env::temp_dir()))?;
+        let changes = match unnamed(folder(path)) {
+            Ok((f, true)) => f,
+            beside => match unnamed(&std::env::temp_dir()) { Ok((f, true)) => f, other => beside.or(other)?.0 },
+        };
         Ok(Box::new(Overlay::new(f, changes)?))
     }
 }
@@ -296,5 +301,21 @@ mod tests {
         drop(i);
         assert!(f.read() == content(8192));
         assert_eq!(std::fs::read_dir(&f.0).unwrap().count(), 1);
+    }
+    /// On exFAT a file cannot have holes, and would need the room of the whole disk for the first change. `SPHYRNA_NO_HOLES` is a folder on such a disk.
+    #[cfg(windows)]
+    #[test]
+    fn changes_go_where_holes_can_be() {
+        let Some(d) = std::env::var_os("SPHYRNA_NO_HOLES") else { eprintln!("not tested: there is no SPHYRNA_NO_HOLES"); return };
+        let d = std::path::Path::new(&d).join(format!("sphyrna {}", std::process::id()));
+        std::fs::create_dir(&d).unwrap();
+        let f = Folder(d);
+        std::fs::write(f.0.join("disk"), content(8192)).unwrap();
+        let i = f.open(Access::Temporary);
+        i.write_all_at(&[9; 512], 512).unwrap();
+        let mut b = [0; 1024];
+        i.read_exact_at(&mut b, 0).unwrap();
+        assert!(b[..512] == content(512) && b[512..] == [9; 512]);
+        assert_eq!(std::fs::read_dir(&f.0).unwrap().count(), 1, "the changes are beside the disk");
     }
 }
