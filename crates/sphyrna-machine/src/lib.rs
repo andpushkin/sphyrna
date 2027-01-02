@@ -14,7 +14,7 @@ pub mod terminal;
 pub mod uefi;
 pub mod virtio;
 
-pub use kick::{Kick, LOOK};
+pub use kick::{attend, Kick};
 pub use seats::Seats;
 
 /// With the gap for the devices, all is below 64 GiB then.

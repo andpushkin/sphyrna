@@ -3,7 +3,7 @@
 use crate::api::{self, check, Api};
 use crate::mmio::{control, put, take_apart, What};
 use sphyrna_machine::pc::{boot::Start, cpuid::{describe, Leaf}, Machine, Message};
-use sphyrna_machine::LOOK;
+use sphyrna_machine::attend;
 use sphyrna_mem::{End, Ram};
 use std::arch::x86_64::__cpuid_count;
 use std::collections::HashSet;
@@ -129,11 +129,11 @@ impl Vm {
         let end = loop {
             kick.sleep(Duration::from_secs(10));
             // Where there was work, there is more soon. The guest needs to tell nothing of it as long as somebody looks.
-            let mut last = Instant::now();
-            while last.elapsed() < LOOK && !all.over.load(SeqCst) {
-                if all.machine.lock().unwrap().look() { last = Instant::now() }
-                for _ in 0..20 { std::hint::spin_loop() }
-            }
+            attend(|| all.machine.lock().unwrap().look(), || {
+                let mut m = all.machine.lock().unwrap();
+                m.listen();
+                all.broken.get().is_none() && m.over().is_none()
+            });
             let mut m = all.machine.lock().unwrap();
             m.poll();
             if let Some(e) = all.broken.get() { break Err(Error::new(e.kind(), e.to_string())) }

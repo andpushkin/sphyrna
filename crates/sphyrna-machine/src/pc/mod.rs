@@ -137,7 +137,7 @@ impl Machine {
             }
         }
     }
-    /// From now on somebody waits for `kick`, then calls `look` until there was nothing for `LOOK`, and then `poll`. After all devices are there.
+    /// From now on somebody waits for `kick`, then calls `look` and `listen` as `attend` does it, and then `poll`. After all devices are there.
     pub fn watch(&mut self) { self.kick.watch(); for w in &mut self.windows { w.watched = true } }
     /// Do what waits for the devices, without asking the guest to tell of more. Whether there was something.
     pub fn look(&mut self) -> bool {
@@ -151,12 +151,16 @@ impl Machine {
     }
     /// Take in what happened on other threads.
     pub fn poll(&mut self) {
+        self.listen();
+        for k in 0..self.windows.len() { if self.windows[k].work(&self.ram) { self.raise(PINS + k) } }
+    }
+    /// The part of it that is not about queues: what was typed, and text that waits to be shown.
+    pub fn listen(&mut self) {
         if self.serial.poll() { self.raise(4) }
         if let Some((_, k)) = &mut self.screen {
             let typed: Vec<u8> = std::mem::take(&mut *self.serial.front().typed.lock().unwrap()).into();
             if !typed.is_empty() && k.typed(&typed) { self.raise(1) }
         }
-        for k in 0..self.windows.len() { if self.windows[k].work(&self.ram) { self.raise(PINS + k) } }
     }
 
     pub fn port_in(&mut self, port: u16) -> u32 {
