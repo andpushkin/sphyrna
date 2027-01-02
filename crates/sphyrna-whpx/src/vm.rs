@@ -3,6 +3,7 @@
 use crate::api::{self, check, Api};
 use crate::mmio::{control, put, take_apart, What};
 use sphyrna_machine::pc::{boot::Start, cpuid::{describe, Leaf}, Machine, Message};
+use sphyrna_machine::LOOK;
 use sphyrna_mem::{End, Ram};
 use std::arch::x86_64::__cpuid_count;
 use std::ffi::c_void;
@@ -48,6 +49,12 @@ impl std::fmt::Display for Stats {
     }
 }
 
+/// TEMPORARY, to compare in CI: SPHYRNA_TRY=watch,pages,hv=HEX,populate=MIB
+fn attempt(name: &str) -> Option<u64> {
+    let v = std::env::var("SPHYRNA_TRY").ok()?;
+    v.split(',').find_map(|p| { let (k, v) = p.split_once('=').unwrap_or((p, "1")); (k == name).then(|| u64::from_str_radix(v, 16).unwrap()) })
+}
+
 impl Vm {
     pub fn new(processors: usize) -> Result<Vm> {
         let api = api::get()?;
@@ -66,7 +73,7 @@ impl Vm {
         // A hypervisor, of this kind; its counter, hypercalls, numbers of processors, the page for the counter, and frequencies.
         const WANTED: u64 = 1 | 1 << 1 | 1 << 3 | 1 << 7 | 1 << 8 | 1 << 9 | 1 << 11;
         // SAFETY: both forms are the same numbers.
-        b.Anonymous.AsUINT64 = [unsafe { b.Anonymous.AsUINT64[0] } & WANTED];
+        b.Anonymous.AsUINT64 = [unsafe { b.Anonymous.AsUINT64[0] } & attempt("hv").unwrap_or(WANTED)];
         b.BanksCount = 1;
         v.property("features for guests of Hyper-V", WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks, &b)?;
 
@@ -94,12 +101,31 @@ impl Vm {
         }))
     }
     /// Run until the guest switches off.
-    pub fn run(self, m: Machine, start: Start) -> Result<End> {
+    pub fn run(self, mut m: Machine, start: Start) -> Result<End> {
         let (v, ram) = (self.partition, m.ram.clone());
         for (at, len) in ram.pieces() {
             // SAFETY: the memory stays until the partition is gone: see below.
             check("the memory", v.count(Count::Map, || unsafe { (v.api.map)(v.p, ram.host(at, len).unwrap() as _, at, len, WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute) }))?
         }
+        if attempt("pages").is_some() {
+            for (at, p) in m.pages()? {
+                // SAFETY: these pages stay as long as the program.
+                check("pages of devices", unsafe { (v.api.map)(v.p, p as _, at, 4096, WHvMapGpaRangeFlagRead) })?
+            }
+        }
+        if let Some(most) = attempt("populate") {
+            let t = Instant::now();
+            let mut left = most << 20;
+            for (at, len) in ram.pieces() {
+                let n = len.min(left);
+                left -= n;
+                let (r, a) = (WHV_MEMORY_RANGE_ENTRY { GuestAddress: at, SizeInBytes: n }, WHV_ADVISE_GPA_RANGE_POPULATE { AccessType: WHvMemoryAccessWrite, ..Default::default() });
+                if n > 0 { check("populate", unsafe { (v.api.advise)(v.p, &r, 1, WHvAdviseGpaRangeCodePopulate, &a as *const _ as _, size_of_val(&a) as u32) })? }
+            }
+            if v.stats.is_some() { eprintln!("sphyrna: populate took {:?}", t.elapsed()) }
+        }
+        let watch = attempt("watch").is_some();
+        if watch { m.watch() }
         let kick = m.kick.clone();
         let all = Arc::new(Shared { machine: Mutex::new(m), ram: ram.clone(), broken: OnceLock::new(), over: AtomicBool::new(false) });
         let own = |n| answers(n, self.processors as u32).into_iter().filter(|a| OWN.contains(&a.Function)).collect();
@@ -123,6 +149,13 @@ impl Vm {
         // What other threads have done for the devices is seen here.
         let end = loop {
             kick.sleep(Duration::from_secs(10));
+            if watch {
+                let mut last = Instant::now();
+                while last.elapsed() < LOOK && !all.over.load(SeqCst) {
+                    if all.machine.lock().unwrap().look() { last = Instant::now() }
+                    for _ in 0..20 { std::hint::spin_loop() }
+                }
+            }
             let mut m = all.machine.lock().unwrap();
             m.poll();
             if let Some(e) = all.broken.get() { break Err(Error::new(e.kind(), e.to_string())) }

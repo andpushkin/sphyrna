@@ -1,5 +1,5 @@
 //! How other threads get the attention of the processor, and a clock that does so at a set time.
-use std::sync::atomic::{AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,11 @@ pub struct Kick {
     wake: Condvar,
     /// Where calls come in quick succession, from other processors: what all of them may still watch in vain, and since when this one works.
     watch: OnceLock<(Arc<Budget>, Mutex<Instant>)>,
+    /// Devices are looked at again and again after each work, for so long.
+    look: AtomicBool,
 }
+/// To wake a thread costs more than that, above all where the system is a guest itself.
+pub const LOOK: Duration = Duration::from_micros(50);
 #[derive(Default)]
 struct State { called: bool, asleep: bool }
 /// To wake a thread takes the host 50 µs and more, and a core that sleeps often becomes slow, above all on phones. So a wait begins with a look at the
@@ -32,6 +36,8 @@ impl Budget {
     }
 }
 impl Kick {
+    pub fn watch(&self) { self.look.store(true, Relaxed) }
+    pub fn watches(&self) -> bool { self.look.load(Relaxed) }
     pub fn attach(&self, flag: &'static AtomicU64) { let _ = self.flag.set(flag); }
     pub fn now(&self) {
         if let Some(f) = self.flag.get() { f.store(1, Release) }

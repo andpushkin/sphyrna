@@ -7,6 +7,7 @@
    tests/bench/small.py run DIR SPHYRNA [OPTION]...    boots that with a program for this system, and makes `disk.raw`. OPTIONs are for `sphyrna boot`, such as --cpus 4
 
    ROUNDS  how often, by default 3; the median counts      LIMIT  seconds for one round, by default 120
+   DISK    what follows the name of the disk, such as ,temporary. Without it the disk is changed
    SLOW=1  less work, for an engine that interprets         MODULE=1  SPHYRNA is a module, such as sphyrna-machine-x86_64
 
    boot      from the start of the program until the first program of the machine runs
@@ -78,7 +79,7 @@ def once(folder, program, options):
     with socket.socket() as s: s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
     file = lambda n: os.path.join(folder, n)
     words = "console=ttyS0 quiet panic=-1 " + " ".join(f"{k}={v}" for k, v in WORK.items())
-    command = [program, *([] if os.environ.get("MODULE") == "1" else ["boot"]), "--kernel", file("kernel"), "--initrd", file("initrd"), "--disk", file("disk.raw") + ",temporary",
+    command = [program, *([] if os.environ.get("MODULE") == "1" else ["boot"]), "--kernel", file("kernel"), "--initrd", file("initrd"), "--disk", file("disk.raw") + os.environ.get("DISK", ""),
                "--net", "--forward", f"{port}=80", "--memory", "1024", "--append", words, *options]
     said, took, processors, clock, done, begin = [], {}, None, None, False, time.monotonic()
     p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -103,7 +104,7 @@ def once(folder, program, options):
     if wrong: print("The last that the machine said:", *said[-60:], "WRONG: " + ", ".join(wrong), sep="\n  "); sys.exit(1)
     # What the engine has counted, with SPHYRNA_STATS.
     for l in said:
-        if l.startswith("sphyrna: run "): print(l)
+        if l.startswith("sphyrna: ") and os.environ.get("SPHYRNA_STATS"): print(l)
     w = WORK
     return {"boot s": took["boot"], "loop us": took["loop"] / w["LOOP"] * 1e6, "program ms": took["programs"] / w["PROGRAMS"] * 1e3, "small us": took["small"] / w["SMALL"] * 1e6,
             "read MB/s": w["READ"] / took["read"], "write MB/s": w["WRITE"] / took["write"], "network MB/s": w["SEND"] / took["network"]}, clock
