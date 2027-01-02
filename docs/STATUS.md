@@ -729,7 +729,7 @@ not have. Ubuntu for arm64 under `sphyrna boot` runs those as well.
 ## Proofs
 
 `proofs/verify.sh` checks proofs with [Anneal](https://github.com/google/anneal) 0.2.0-alpha.19, which reads what the compiler made of
-a Rust function and lets Lean check a proof about it. For each of these 41 functions it is proven that it returns, does nothing
+a Rust function and lets Lean check a proof about it. For each of these 43 functions it is proven that it returns, does nothing
 undefined, and gives the result that `Spec.lean` describes in the arithmetic of natural numbers. That holds for all arguments
 that `Spec.lean` allows, which are all that the function is called with; that nobody calls it with others is not proven.
 
@@ -738,12 +738,16 @@ that `Spec.lean` allows, which are all that the function is called with; that no
 | `bounds` | `fits` | whether an access is inside of the RAM of a machine |
 | `arm` | `bits`, `bit`, `signed`, `flags`, `nzcv`, `cond_holds`, `logic_flags`, `shift`, `extend`, `el`, `word`, `key` | fields of instructions, flags and conditions, shifted and extended operands |
 | `a64` | `fits12`, `fits_mem` | which constants fit in an instruction |
-| `kvm` | `register`, `control`, `index`, `slot`, `page_slot`, `each`, `halves`, `words`, `quads`, `is_branch`, `is_direct`, `ends`, `reads_flags` | page tables, places in caches, constants for vectors, kinds of instructions |
+| `kvm` | `register`, `control`, `index`, `slot`, `page_slot`, `each`, `halves`, `words`, `quads`, `is_branch`, `is_direct`, `ends`, `reads_flags`, `is_high`, `bias` | page tables, places in caches, constants for vectors, kinds of instructions, where the guest's addresses go |
 | `linux` | `up`, `bit`, `open_flags` | pages, sets of signals, the flags of `open` on both architectures |
 | `machine` | `number` | the numbers of processors, as their registers have them |
 | `x86` | `mask`, `sext`, `element`, `times2`, `tlb_slot`, `lut_slot`, `canonical`, `base_of`, `limit_of` | operands, a step of AES, addresses and segments |
 
-They are in `src/bounds.rs` of `sphyrna-mem` and in `src/numbers.rs` of the other crates. `Ram::host` asks `fits` before it makes a
+For arm64 machines on x86-64, `kvm` proves more about the numbers that are added to the guest's addresses (`places` in its `Spec.lean`): with the one for its
+end, each address but the first 2 MiB of the kernel's gets a place that x86-64 has; two addresses never get the same one; no number does for both ends; and a
+kernel at low addresses stops at each use of a high one. So what moves itself from low to high addresses is interpreted.
+
+The functions are in `src/bounds.rs` of `sphyrna-mem` and in `src/numbers.rs` of the other crates. `Ram::host` asks `fits` before it makes a
 pointer to RAM of a machine. That it asks, and that the mapping is as big as it says, is not proven.
 
 Nothing else in sphyrna is proven. This version of Anneal, which calls itself experimental, takes functions of whole numbers,

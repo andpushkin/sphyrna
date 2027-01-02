@@ -28,6 +28,28 @@ def flags (i : Nat) : Bool :=
   [0x54, 0xd4, 0xd5].contains (i / 2 ^ 24) || i / 2 ^ 24 % 32 == 26 && [0, 2, 4].contains (i / 2 ^ 21 % 8) ||
     i / 2 ^ 24 == 0x1e && i / 2 ^ 21 % 2 == 1 && i / 2 ^ 10 % 2 == 1
 
+/-- An address of the guest that page tables can have: of 48 bits, at the lower end or at the upper one. -/
+def address (va : Nat) : Prop := va < 2 ^ 48 ∨ 2 ^ 64 - 2 ^ 48 ≤ va ∧ va < 2 ^ 64
+def high (va : Nat) : Bool := decide (va / 2 ^ 55 % 2 = 1)
+def bias (high : Bool) : Nat := if high then 2 ^ 47 - 2 ^ 21 else 2 ^ 64 - 2 ^ 47
+/-- Where translated code looks for an address, if `base` is in the base of `gs`. -/
+def moved (base va : Nat) : Nat := (va + base) % 2 ^ 64
+/-- An address of x86-64. An access to any other one is an exception, whatever the page tables say. -/
+def canonical (at' : Nat) : Prop := at' < 2 ^ 47 ∨ 2 ^ 64 - 2 ^ 47 ≤ at'
+
+/-- What the two numbers are good for. -/
+def places : Prop :=
+  -- `high` says at which end an address is.
+  (∀ va, address va → (high va = true ↔ 2 ^ 64 - 2 ^ 48 ≤ va)) ∧
+  -- Each address has a place with the number for its end, but the first 2 MiB of the upper end.
+  (∀ va, address va → ¬(2 ^ 64 - 2 ^ 48 ≤ va ∧ va < 2 ^ 64 - 2 ^ 48 + 2 ^ 21) → canonical (moved (bias (high va)) va)) ∧
+  -- A kernel at low addresses that uses a high one stops, each time.
+  (∀ va, address va → high va = true → ¬canonical (moved (bias false) va)) ∧
+  -- And no other number would do for both ends.
+  (∀ base, base < 2 ^ 64 → ∃ va, address va ∧ ¬canonical (moved base va)) ∧
+  -- Two addresses never have the same place.
+  (∀ base va vb, va < 2 ^ 64 → vb < 2 ^ 64 → moved base va = moved base vb → va = vb)
+
 def specs : Specs :=
   { safety := fun _ _ => True
     property := fun p =>
@@ -43,7 +65,10 @@ def specs : Specs :=
       (∀ i, i < 2 ^ 32 → Gives p 9 [u32 i] (bool (decide (i / 2 ^ 26 % 8 = 5)))) ∧
       (∀ i, i < 2 ^ 32 → Gives p 10 [u32 i] (bool (direct i))) ∧
       (∀ i, i < 2 ^ 32 → Gives p 11 [u32 i] (bool (last i))) ∧
-      (∀ i, i < 2 ^ 32 → Gives p 12 [u32 i] (bool (flags i))) }
+      (∀ i, i < 2 ^ 32 → Gives p 12 [u32 i] (bool (flags i))) ∧
+      (∀ va, va < 2 ^ 64 → Gives p 13 [u64 va] (bool (high va))) ∧
+      (∀ h, Gives p 14 [bool h] (u64 (bias h))) ∧
+      places }
 
 end Spec
 
