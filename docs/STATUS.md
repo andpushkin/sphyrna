@@ -705,12 +705,12 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 
 ## Unit tests
 
-There are 251 tests for arm64, x86-64 and Windows together. No computer runs all of them with `cargo test --workspace`:
+There are 253 tests for arm64, x86-64 and Windows together. No computer runs all of them with `cargo test --workspace`:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
 | `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
-| `sphyrna-machine` | 75 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere |
+| `sphyrna-machine` | 77 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere |
 | `sphyrna-kvm` | 16 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
 | `sphyrna-x86` | 41 | the manual, FIPS 197, small programs | everywhere |
 | `sphyrna-jit` | 12 | a real x86-64 processor, the interpreter for arm64, kernels of a few instructions | arm64 |
@@ -721,7 +721,7 @@ There are 251 tests for arm64, x86-64 and Windows together. No computer runs all
 | `sphyrna-whpx` | 7 | small x86-64 guests | Windows, with its hypervisor |
 
 CI runs them on Ubuntu 26.04 for both architectures: `tests/docker.sh` is a container of it, and the computer that runs the container has it too, so its kernel is that of 26.04.
-For Windows they are built on Linux and run on Windows, by `dev/windows-test.sh`: 157 of them, in CI on Windows Server.
+For Windows they are built on Linux and run on Windows, by `dev/windows-test.sh`: 159 of them, in CI on Windows Server.
 
 QEMU's user mode runs the tests for arm64 on x86-64, but not those of `sphyrna-jit`: they need `process_vm_readv`, which it does
 not have. Ubuntu for arm64 under `sphyrna boot` runs those as well.
