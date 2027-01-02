@@ -40,7 +40,8 @@ mkdir /tmp/www; truncate -s ${SEND}M /tmp/www/data; httpd -p 80 -h /tmp/www
 echo "BENCH serves"
 read -r go </dev/ttyS0
 [ $(nproc) = 1 ] || for p in /programs/*; do [ -x "$p" ] && job "${p##*/}" "$p" 0.5; done
-dmesg | grep -iE 'unstable|calibration failed|soft lockup|rcu.*stall|BUG:' | sed 's/^/BENCH complains /'
+# Linux says the first of these to every guest of Hyper-V that is not told more, and then takes the clock of Hyper-V.
+dmesg | grep -v 'unstable due to running on Hyper-V' | grep -iE 'unstable|calibration failed|soft lockup|rcu.*stall|BUG:' | sed 's/^/BENCH complains /'
 echo "BENCH done"; poweroff -f
 """
 

@@ -376,6 +376,9 @@ type Log = Vec<(u64, usize, Option<u64>)>;
 mod tests {
     use super::*;
 
+    /// Windows lets a program have one machine at a time: the next one gets no memory ("partition already exists").
+    static ONE: Mutex<()> = Mutex::new(());
+
     /// A machine with two processors and a virtio device, or None where there is no hypervisor. The program does not outlive 20 seconds.
     fn machine(code: &[u8]) -> Option<(Vm, Machine, Start)> {
         std::thread::spawn(|| { std::thread::sleep(Duration::from_secs(20)); eprintln!("the machine does not end"); std::process::exit(101) });
@@ -431,6 +434,7 @@ mod tests {
             0x89, 0x5f, 20,               // mov [rdi + 20], ebx
             0x89, 0x57, 24,               // mov [rdi + 24], edx
         ][..], &OFF].concat();
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let Some((vm, m, start)) = machine(&code) else { return };
         let ram = m.ram.clone();
         assert_eq!(vm.run(m, start).unwrap(), End::Off);
@@ -475,6 +479,7 @@ mod tests {
             0xfc, 0xf3, 0xa5,                   // cld; rep movsd
             0x48, 0x89, 0x4b, 56,               // mov [rbx + 56], rcx
         ][..], &OFF].concat();
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let seen = [false, true].map(|only_microsoft| {
             let (mut vm, m, start) = machine(&code)?;
             vm.test.only_microsoft = only_microsoft;
