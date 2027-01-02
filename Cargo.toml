@@ -12,6 +12,7 @@ description = "Runs programs, containers and whole machines for x86-64 and arm64
 repository = "https://github.com/andpushkin/sphyrna"
 
 [workspace.dependencies]
+sphyrna-bridge = { path = "crates/sphyrna-bridge" }
 sphyrna-mem = { path = "crates/sphyrna-mem" }
 sphyrna-machine = { path = "crates/sphyrna-machine" }
 sphyrna-arm = { path = "crates/sphyrna-arm" }

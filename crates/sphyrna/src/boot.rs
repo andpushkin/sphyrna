@@ -1,6 +1,6 @@
 //! `sphyrna boot`: a whole machine that runs a disk image, or a kernel.
-use crate::fail;
-use sphyrna_machine::net::{Door, Nat};
+use crate::{bridge, fail};
+use sphyrna_machine::net::{Bridge, Door, Nat};
 use sphyrna_machine::virtio::{Access, Block, Entropy, Net, Share};
 use sphyrna_machine::virtio::Device;
 use sphyrna_machine::{arm, Kick};
@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::IsTerminal;
 use std::sync::Arc;
 
-const USAGE: &str = "usage: sphyrna boot IMAGE[,ro|,temporary] [OPTION]...                      a disk or a CD with a boot loader for UEFI, x86-64 or arm64\n       sphyrna boot --kernel FILE [--initrd FILE] [OPTION]...\noptions: [--append TEXT] [--memory MIB] [--cpus N] [--cpu v1|v2|v3] [--x87 f80|f64] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]... [--publish DOCKERSOCKET]\n                 [--share NAME=DIRECTORY]...\nCtrl-A x stops the machine. Ctrl-A s changes between the screen and the serial port of an image.";
+const USAGE: &str = "usage: sphyrna boot IMAGE[,ro|,temporary] [OPTION]...                      a disk or a CD with a boot loader for UEFI, x86-64 or arm64\n       sphyrna boot --kernel FILE [--initrd FILE] [OPTION]...\noptions: [--append TEXT] [--memory MIB] [--cpus N] [--cpu v1|v2|v3] [--x87 f80|f64] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--bridge NETWORK[,MAC]] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]... [--publish DOCKERSOCKET]\n                 [--share NAME=DIRECTORY]...\nCtrl-A x stops the machine. Ctrl-A s changes between the screen and the serial port of an image.";
 
 /// What is around the processor, made once there is memory.
 pub type Devices = Box<dyn FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>>;
@@ -26,7 +26,7 @@ pub fn main(args: impl Iterator<Item = OsString>, engine: Engine) -> ! {
     let mut disks = vec![];
     let mut shares = vec![];
     let (mut net, mut doors) = (false, vec![]);
-    let (mut publish, mut lock) = (None, None);
+    let (mut publish, mut lock, mut bridged) = (None, None, None);
     while let Some(a) = args.next() {
         let a = a.to_string_lossy().into_owned();
         let mut value = || args.next().unwrap_or_else(|| fail(&format!("{a} needs a value\n{USAGE}")));
@@ -39,6 +39,7 @@ pub fn main(args: impl Iterator<Item = OsString>, engine: Engine) -> ! {
             "--disk" => disks.push(value().to_string_lossy().into_owned()),
             "--lock" => lock = Some(value()),
             "--net" => net = true,
+            "--bridge" => bridged = Some(value().to_string_lossy().into_owned()),
             "--forward" => doors.push(value().to_string_lossy().into_owned()),
             "--share" => shares.push(value().to_string_lossy().into_owned()),
             "--publish" => publish = Some(value()),
@@ -52,6 +53,7 @@ pub fn main(args: impl Iterator<Item = OsString>, engine: Engine) -> ! {
         }
     }
     if kernel.is_none() && (disks.is_empty() || o.initrd.is_some()) { fail(USAGE) }
+    if bridged.is_some() && (net || publish.is_some() || !doors.is_empty()) { fail("a machine has either --bridge, where it is on the network itself, or --net, with --forward for ports that lead to it") }
     // An image says by its boot loader what it is for. Without one, the machine for x86-64 says what is missing.
     let guest = match &kernel {
         Some(k) => if arm::boot::is_kernel(k) { "aarch64" } else { "x86_64" },
@@ -60,6 +62,12 @@ pub fn main(args: impl Iterator<Item = OsString>, engine: Engine) -> ! {
     if engine.native && (o.interpret || guest != engine.guest || !kvm()) { crate::launch::module("machine", guest, given) }
     if guest != engine.guest { fail(&format!("this is for {guest}, and not for {}", engine.guest)) }
     // Nothing was touched until here, as a module begins again.
+    let bridged = bridged.map(|b| {
+        // What makes this machine another one than the others here.
+        let what = lock.clone().or_else(|| given.iter().skip_while(|a| *a != "--kernel").nth(1).cloned().filter(|_| disks.is_empty())).unwrap_or_else(|| path_of(&disks[0]).0.into());
+        let (name, address) = bridge::wanted(&b, &std::path::absolute(&what).unwrap_or(what.into()).to_string_lossy());
+        (bridge::open(&name, address), address)
+    });
     if let Some(l) = lock {
         let f = File::options().write(true).create(true).truncate(false).open(l).unwrap_or_else(|e| fail(&format!("--lock: {e}")));
         if f.try_lock().is_err() { fail("this machine runs already") }
@@ -80,6 +88,9 @@ pub fn main(args: impl Iterator<Item = OsString>, engine: Engine) -> ! {
             let n = Nat::new(kick.clone(), doors).unwrap_or_else(|e| fail(&format!("no network: {e}")));
             if let Some(p) = publish { crate::docker::publish(p.into(), n.doors()) }
             all.push(Box::new(Net::new(n)));
+        }
+        if let Some(((to, head), address)) = bridged {
+            all.push(Box::new(Net::bridge(Bridge::new(kick.clone(), to, head).unwrap_or_else(|e| fail(&format!("no network: {e}"))), address)));
         }
         for s in shares {
             let (tag, dir) = s.split_once('=').unwrap_or_else(|| fail(&format!("--share {s}: say NAME=DIRECTORY")));

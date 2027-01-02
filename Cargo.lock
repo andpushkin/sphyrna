@@ -156,8 +156,10 @@ name = "sphyrna"
 version = "0.6.0"
 dependencies = [
  "libc",
+ "rustix",
  "serde_json",
  "sphyrna-arm",
+ "sphyrna-bridge",
  "sphyrna-jit",
  "sphyrna-kvm",
  "sphyrna-linux",
@@ -177,6 +179,14 @@ version = "0.6.0"
 dependencies = [
  "sphyrna-a64",
  "sphyrna-mem",
+]
+
+[[package]]
+name = "sphyrna-bridge"
+version = "0.6.0"
+dependencies = [
+ "libc",
+ "rustix",
 ]
 
 [[package]]

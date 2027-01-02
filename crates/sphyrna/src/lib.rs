@@ -1,5 +1,6 @@
 //! What `sphyrna` and its modules are made of. Each has only what it uses: see docs/MODULES.md.
 pub mod boot;
+pub mod bridge;
 pub mod docker;
 pub mod engine;
 pub mod launch;
