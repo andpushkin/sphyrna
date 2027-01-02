@@ -371,10 +371,10 @@ fn without(what: &str, test: &str) {
     assert!(r.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&r.stderr));
 }
 #[test]
-fn as_the_interpreter_without_gs() { without("SPHYRNA_GS", "x86::tests::as_the_interpreter") }
+fn as_the_interpreter_without_gs() { for t in ["as_the_interpreter", "as_a_boot_loader"] { without("SPHYRNA_GS", &format!("x86::tests::{t}")) } }
 /// Machines of Hyper-V, and so WSL, hide the numbers of address spaces on some processors.
 #[test]
-fn as_the_interpreter_without_pcid() { without("SPHYRNA_PCID", "x86::tests::as_the_interpreter") }
+fn as_the_interpreter_without_pcid() { for t in ["as_the_interpreter", "as_a_boot_loader"] { without("SPHYRNA_PCID", &format!("x86::tests::{t}")) } }
 
 fn kvm() -> bool {
     match std::fs::File::options().read(true).write(true).open("/dev/kvm") { Ok(_) => true, Err(e) => { eprintln!("not tested: /dev/kvm: {e}"); false } }
@@ -384,17 +384,101 @@ fn kvm() -> bool {
 #[test]
 fn as_the_interpreter() {
     if !kvm() { return }
-    let slow = both(program, 1);
+    let slow = both(program, 1, false);
     assert_eq!(slow.x[10], 50);
     assert!(slow.x[7] != 0 && slow.v[1] != 0 && slow.sys.ram.read::<u64>(0x20ff8) != 0);
-    for processors in [1, 2] { assert!(both(atomics, processors).x[20] != 0) }
+    for processors in [1, 2] { assert!(both(atomics, processors, false).x[20] != 0) }
+}
+
+/// Boot loaders, and what unpacks a kernel, have paging switched on and low addresses, with the rights of a kernel. This is translated too.
+#[test]
+fn as_a_boot_loader() {
+    if !kvm() { return }
+    assert_eq!(both(program, 1, true).x[10], 50);
+    for processors in [1, 2] { assert!(both(atomics, processors, true).x[20] != 0) }
+    let c = both(tables, 1, true);
+    // In each round what the page has then: 1, 2; then 3 by other tables; then the same from high addresses, and low ones again.
+    assert_eq!((c.x[11], c.x[16]), (0x12_1212_3333, 0x77));
+}
+
+/// Where the page tables are, and those that are used second. Both begin with a table for 1 GiB each.
+const TABLES: [u64; 2] = [0x30_0000, 0x30_4000];
+/// The first 4 MiB of memory at low addresses and at the end of them all, in pages of 4 KiB and one of 2 MiB. `MOVES` is somewhere else in the second tables.
+fn map(ram: &Ram) {
+    for (t, moves) in TABLES.into_iter().zip([0x14000, 0x16000]) {
+        ram.write(t, t + 0x1000 | 3);
+        ram.write(t + 0x1000, t + 0x2000 | 3);
+        ram.write(t + 0x1008, 0x20_0000 | PAGE & !2);
+        for k in 0..512 { ram.write(t + 0x2000 + 8 * k, k << 12 | PAGE) }
+        ram.write(t + 0x2000 + (MOVES >> 9), moves | PAGE)
+    }
+}
+/// A page for the kernel, of one address space.
+const PAGE: u64 = 1 << 11 | 1 << 10 | 3;
+const MOVES: u64 = 0x13000;
+const AT_HIGH: u64 = 0xffff_ff80_0000_0000;
+
+/// Calls a function in a page that is moved by a change of its entry, by other tables, and by a way through high addresses. Each function gives its number.
+fn tables(a: &mut Asm) {
+    for (page, n) in [(0x14000, 1), (0x15000, 2), (0x16000, 3)] {
+        a.imm(1, page);
+        a.imm(2, 0xd65f_03c0_5280_000a | n << 5); // mov w10, #n; ret
+        a.w(0xf900_0000 | 1 << 5 | 2);
+        a.w(0xd50b_7b21); // dc cvau, x1
+    }
+    for w in [0xd503_3b9f, 0xd508_711f, 0xd503_3b9f, 0xd503_3fdf] { a.w(w) } // dsb ish; ic ialluis; dsb ish; isb
+    a.imm(11, 0);
+    a.imm(12, MOVES);
+    a.imm(5, 4);
+    let call = |a: &mut Asm| { a.blr(12); a.w(0xaa0b_1140) }; // orr x0, x10, x11, lsl #4
+    let keep = |a: &mut Asm| a.add_i(true, 11, 0, 0);
+    for _ in 0..3 { for page in [0x14000, 0x15000] {
+        a.imm(1, TABLES[0] + 0x2000 + (MOVES >> 9));
+        a.imm(2, page | PAGE);
+        a.imm(3, MOVES >> 12);
+        a.w(0xf900_0000 | 1 << 5 | 2);
+        for w in [0xd503_3b9f, 0xd508_8363, 0xd503_3b9f, 0xd503_3fdf] { a.w(w) } // dsb ish; tlbi vaae1is, x3; dsb ish; isb
+        call(a);
+        keep(a);
+    } }
+    // Other tables, for another address space.
+    a.imm(1, TABLES[1] | 1 << 48);
+    a.w(0xd518_2001); // msr ttbr0_el1, x1
+    a.w(0xd503_3fdf);
+    for _ in 0..2 { call(a); keep(a) }
+    // On at high addresses, with memory at both, and back.
+    a.imm(9, AT_HIGH);
+    let on = a.adr(8);
+    a.add(true, 8, 8, 9, Sh::Lsl, 0);
+    a.w(0xd61f_0000 | 8 << 5); // br x8
+    a.fix(on);
+    call(a);
+    keep(a);
+    a.imm(1, 0x20008);
+    a.imm(2, 0x77);
+    a.w(0xf900_0000 | 1 << 5 | 2);
+    a.add(true, 1, 1, 9, Sh::Lsl, 0);
+    a.w(0xf940_0000 | 1 << 5 | 16);
+    let back = a.adr(8);
+    a.w(0xd340_9908); // ubfx x8, x8, #0, #39
+    a.w(0xd61f_0000 | 8 << 5);
+    a.fix(back);
+    call(a);
+    keep(a);
+    // And memory at high addresses from here.
+    a.w(0xf940_0000 | 1 << 5 | 16);
+    a.w(0xd400_0002); // hvc #0
 }
 
 /// Runs a program in both ways, each on a thread of its own, since a thread has one machine. Gives what the interpreter made of it.
-fn both(program: fn(&mut Asm), processors: usize) -> Cpu {
-    std::thread::scope(|s| s.spawn(|| compare(program, processors)).join().unwrap())
+fn both(program: fn(&mut Asm), processors: usize, paging: bool) -> Cpu {
+    std::thread::scope(|s| s.spawn(|| compare(program, processors, paging)).join().unwrap())
 }
-fn compare(program: fn(&mut Asm), processors: usize) -> Cpu {
+thread_local! {
+    /// How many instructions the engine has left to the interpreter.
+    pub static INTERPRETED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+fn compare(program: fn(&mut Asm), processors: usize, paging: bool) -> Cpu {
     let mut a = Asm::default();
     program(&mut a);
     let start = |ram: &Arc<Ram>| {
@@ -402,16 +486,25 @@ fn compare(program: fn(&mut Asm), processors: usize) -> Cpu {
         ram.crew.set(processors);
         let mut c = one_of(ram, (0, processors));
         c.pc = 0x10000;
+        if paging {
+            map(ram);
+            // Addresses of 39 bits in both halves, and pages of 4 KiB.
+            (c.sys.ttbr, c.sys.tcr) = ([TABLES[0]; 2], 25 | 25 << 16 | 2 << 30);
+            c.sys.sctlr |= 1
+        }
         c
     };
     let own = Arc::new(Ram::new(4 << 20).unwrap());
     let mut slow = start(&own);
-    let t = loop { if let Err(t) = step(&mut slow) { break t } };
+    let mut steps = 0;
+    let t = loop { steps += 1; if let Err(t) = step(&mut slow) { break t } };
     assert_eq!(t, Trap::Hvc(0));
 
     let ram = Arc::new(Ram::new(4 << 20).unwrap());
     let mut p = Processor::new(&ram, || start(&ram)).unwrap();
     assert_eq!(p.run().unwrap(), End::Off);
+    let left = INTERPRETED.get();
+    assert!(steps < 1000 || left < steps / 4, "{left} of {steps} instructions were interpreted");
     // SAFETY: the machine stands still.
     let fast = unsafe { &*p.cpu };
     assert_eq!((fast.x, fast.v, fast.nzcv(), fast.fpsr), (slow.x, slow.v, slow.nzcv(), slow.fpsr));

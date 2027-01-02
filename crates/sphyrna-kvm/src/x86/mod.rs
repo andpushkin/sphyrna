@@ -69,6 +69,9 @@ struct Engine {
     /// The registers that say how to read page tables.
     how: (u64, u64),
     flat: Space,
+    /// With paging, and the rights of a kernel at low addresses: boot loaders, what unpacks a kernel, and a kernel until it is where it wants to be.
+    /// That is over soon and for good, so this is simple: whatever changes, it starts again with nothing. `used` is 0 as long as nothing is in it.
+    low: Space,
     spaces: Vec<Space>,
     /// Which of them the guest uses now, and the time for finding the oldest.
     now: usize,
@@ -90,7 +93,7 @@ struct Engine {
 struct Place { root: u64, bias: u64, tag: u64, user: u64, mode: Mode }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Which { Kernel, Flat, User }
+enum Which { Kernel, Flat, Low, User }
 
 fn key(pa: u64, m: &Mode) -> (u64, u64) { (pa | m.bits(), m.fixed.unwrap_or(0)) }
 fn code(at: u32) -> u64 { WINDOW + CODE as u64 + at as u64 }
@@ -125,9 +128,9 @@ fn patch(at: u32, b: &[u8]) {
 }
 
 impl Engine {
-    fn space(&mut self, w: Which) -> &mut Space { match w { Which::Kernel => &mut self.kernels[self.kernel], Which::Flat => &mut self.flat, Which::User => &mut self.spaces[self.now] } }
+    fn space(&mut self, w: Which) -> &mut Space { match w { Which::Kernel => &mut self.kernels[self.kernel], Which::Flat => &mut self.flat, Which::Low => &mut self.low, Which::User => &mut self.spaces[self.now] } }
 
-    fn which(&self, c: &Cpu) -> Which { if !c.sys.paging() { Which::Flat } else if c.el == 0 { Which::User } else { Which::Kernel } }
+    fn which(&self, c: &Cpu) -> Which { if !c.sys.paging() { Which::Flat } else if c.el == 0 { Which::User } else if c.pc >> 55 & 1 != 0 { Which::Kernel } else { Which::Low } }
 
     fn new_space(&mut self, asid: Option<u16>, from: u64) -> Option<Space> {
         let (tag, user_tag) = (self.new_tag(), self.new_user_tag());
@@ -138,7 +141,7 @@ impl Engine {
         self.tagged += 1;
         if self.tagged.is_multiple_of(space::TAGS) {
             forget_pages();
-            for s in self.kernels.iter_mut().chain([&mut self.flat]).chain(&mut self.spaces) { s.tag = space::tag(&mut self.tags, self.tagged); self.tagged += 1 }
+            for s in self.kernels.iter_mut().chain([&mut self.flat, &mut self.low]).chain(&mut self.spaces) { s.tag = space::tag(&mut self.tags, self.tagged); self.tagged += 1 }
         }
         space::tag(&mut self.tags, self.tagged)
     }
@@ -163,7 +166,7 @@ impl Engine {
             Some(n) => { if self.spaces[n].from != from { self.reset(n, asid, from) } n }
             None if self.spaces.len() < MOST_SPACES => {
                 let mut s = loop { match self.new_space(asid, from) { Some(s) => break s, None => self.scarce() } };
-                s.pcid = 4 + self.spaces.len() as u64;
+                s.pcid = 5 + self.spaces.len() as u64;
                 self.spaces.push(s);
                 self.spaces.len() - 1
             }
@@ -185,7 +188,15 @@ impl Engine {
         (s.asid, s.from, s.tag, s.user_tag) = (asid, from, tag, user_tag)
     }
     /// There are no more page tables: start again with empty ones.
-    fn scarce(&mut self) { for s in &mut self.spaces { s.clear() } self.kernel_clear() }
+    fn scarce(&mut self) { for s in &mut self.spaces { s.clear() } self.low.clear(); self.kernel_clear() }
+    fn low_clear(&mut self) {
+        if self.low.used == 0 { return }
+        let tag = self.new_tag();
+        let s = &mut self.low;
+        s.clear();
+        s.code.clear();
+        (s.tag, s.used) = (tag, 0)
+    }
     fn kernel_clear(&mut self) { for k in &mut self.kernels { k.clear() } }
     /// See whether code of the kernel is still where it was, or only that at one page. What was made of code that has gone is not used any more.
     fn kernel_moved(&mut self, sys: &Sys, only: Option<u64>) {
@@ -240,6 +251,8 @@ impl Engine {
     /// Do what the guest's instructions for page tables and code ask for.
     fn notes(&mut self, sys: &mut Sys) {
         self.user = None;
+        // Changed code alone is known by its place in memory.
+        if sys.notes.iter().any(|n| !matches!(n, Note::Code(_) | Note::AllCode)) { self.low_clear() }
         for n in std::mem::take(&mut sys.notes) {
             if let Note::Page(va, _) = n {
                 forget(va)
@@ -310,7 +323,8 @@ impl Engine {
         let w = self.which(c);
         if w == Which::User { self.switch(&c.sys) }
         let el1 = c.el != 0;
-        let high = el1 && w == Which::Kernel && c.pc >> 55 & 1 != 0;
+        let high = w == Which::Kernel;
+        if w == Which::Low { self.low.used = 1 }
         let zero = el1 || c.sys.sctlr >> 14 & 1 != 0;
         let mode = Mode { el: c.el as u8, fp: c.sys.fp_allowed(c.el), slow: c.fpcr & !(3 << 22) != 0, counter: el1 || c.sys.counter_allowed(), zero, second: high && self.kernel == 1, many: c.sys.many(), fixed: high.then_some(c.pc & !4095) };
         // Linux may have two numbers for an address space, one for itself.
@@ -319,7 +333,7 @@ impl Engine {
         // Code with other rights must not be found.
         const OTHER: [u64; 4] = [0x6a09_e667_f3bc_c908, 0xbb67_ae85_84ca_a73c, 0x3c6e_f372_fe94_f82c, 0xa54f_f53a_5f1d_36f0];
         let other = [mode.fp, mode.slow, mode.counter, mode.zero].iter().zip(OTHER).enumerate().fold(0, |v, (k, (b, o))| if *b { v ^ (o & !space::DISTINCT | 4 << k) } else { v });
-        Place { root: s.cr3(), bias: if w == Which::Kernel { HIGH } else { LOW }, tag: if el1 && !high { 2 } else { s.tag ^ other }, user, mode }
+        Place { root: s.cr3(), bias: if high { HIGH } else { LOW }, tag: if w == Which::Flat && el1 { 2 } else { s.tag ^ other }, user, mode }
     }
 
     /// Translated code for the guest's place. None: it cannot run there.
@@ -441,7 +455,7 @@ fn run(c: &mut Cpu, pending: &AtomicU64) -> End {
     let mut e = Engine {
         blocks: vec![], known: Map::default(), pages: Map::default(), free: 0, free_rare: 0, generation: 0,
         kernels: [kernel(high(), 1, space::tag(&mut tags, 1)), kernel(high(), 2, space::tag(&mut tags, 2))], kernel: 0, how: (0, 0),
-        flat: kernel(flat(), 3, space::tag(&mut tags, 3)), tagged: 3,
+        flat: kernel(flat(), 3, space::tag(&mut tags, 3)), low: kernel(flat(), 4, space::tag(&mut tags, 4)), tagged: 4,
         spaces: vec![], now: 0, user: None, time: 0, tags, user_tags: 0, constants: first_constants(), fpcr: 0, gs: gs_is_enough(),
     };
     e.flush();
@@ -462,8 +476,6 @@ fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
         if c.sys.asked || pending.load(Relaxed) != 0 { if let Some(end) = attend(c, pending) { return end } }
         c.interrupt();
         if !c.sys.notes.is_empty() { e.notes(&mut c.sys) }
-        // A kernel runs at low addresses only while it switches paging on, and uses high ones there too. No base of `gs` does for both.
-        if c.el == 1 && c.sys.paging() && c.pc >> 55 & 1 == 0 { for _ in 0..1000 { if !one(e, c, 0) || !c.sys.notes.is_empty() || c.pc >> 55 & 1 != 0 { break } } continue }
         let p = e.place(c);
         let Some(n) = e.find(c, &p) else { one(e, c, 0); continue };
         c.jit[HERE] = c.pc & !4095;
@@ -582,8 +594,8 @@ fn leads(from: (u64, Mode), off: i64, to: (u64, Mode)) -> bool {
 
 /// Go on at another place with the same rights.
 fn same(e: &mut Engine, c: &mut Cpu, p: &Place) -> Option<u32> {
-    let high = c.pc >> 55 & 1 != 0;
-    if p.mode.fixed.is_some() != high && p.bias == HIGH { return None }
+    // The kernel has other page tables for each half.
+    if c.el != 0 && c.sys.paging() && (c.pc >> 55 & 1 != 0) != (p.bias == HIGH) { return None }
     let p = Place { mode: Mode { fixed: p.mode.fixed.map(|_| c.pc & !4095), ..p.mode }, ..*p };
     let n = e.find(c, &p)?;
     c.jit[HERE] = c.pc & !4095;
@@ -593,6 +605,8 @@ fn same(e: &mut Engine, c: &mut Cpu, p: &Place) -> Option<u32> {
 /// Interpret one instruction, `i`, or 0 if it is not known. False: it did not end in the usual way.
 fn one(e: &mut Engine, c: &mut Cpu, i: u32) -> bool {
     stats::interpreted(c, i);
+    #[cfg(test)]
+    tests::INTERPRETED.set(tests::INTERPRETED.get() + 1);
     fold(c);
     let user = if c.el == 1 { user_access(c, i) } else { None };
     let r = step(c);
