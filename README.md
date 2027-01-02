@@ -221,7 +221,7 @@ These were tested, as they come from their makers:
 |---|---|---|
 | [Ubuntu's small CD](https://cdimage.ubuntu.com/ubuntu-mini-iso/resolute/daily-live/current/) | x86-64 | its menu, the network, and the installer of the Ubuntu Server 22.04.5 that it gets |
 | [Ubuntu Server 26.04.1](https://releases.ubuntu.com/26.04/), live CD | x86-64 | up to its installer |
-| Ubuntu 26.04, minimal cloud image, made a raw one | x86-64 | a login, the network |
+| [Ubuntu 26.04, minimal cloud image](https://cloud-images.ubuntu.com/minimal/releases/resolute/release/), made a raw one | x86-64, arm64 | a login, the network |
 | [Alpine 3.25.1](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/), `virt` | x86-64, arm64 | a login, the network |
 
 No installation has been done to its end yet.
@@ -252,7 +252,23 @@ gzip or zstd, as Ubuntu does) one for arm64. An arm64 computer does without `/de
 arm64 machines. An x86-64 computer needs it, or `--interp`, which is slow. Arm64 machines with KVM on x86-64
 also need a processor with AVX2, BMI2, FMA, F16C and AES.
 
-In WSL 2 on Windows all of this works as on other x86-64 computers, if your user may open `/dev/kvm`: `sudo usermod -aG kvm $USER`, and start WSL again.
+### On Windows
+
+`sphyrna boot` also runs on Windows itself, without WSL: x86-64 machines with Linux, on x86-64 Windows 10 (20H2) and later. Hyper-V's hypervisor runs the processors. Take
+`sphyrna-VERSION-windows-x86_64-setup.exe` or the `.zip` from the [release](https://github.com/andpushkin/sphyrna/releases/latest); the first one that has them is the one after 0.7.0.
+
+```bat
+sphyrna boot alpine-virt-3.25.1-x86_64.iso --net
+sphyrna boot C:\machines\ubuntu.raw,temporary --net --forward 2222=22
+```
+
+- The Windows feature *Windows Hypervisor Platform* must be switched on. It is in the Home edition too. The installer offers that, asks for an administrator for it, and Windows has to
+  restart once. The uninstaller switches it off again if the installer had switched it on. By hand, as an administrator:
+  `dism /online /enable-feature /featurename:HypervisorPlatform /all`
+- The programs are not signed, so Windows warns before it starts the installer.
+- Not there yet: arm64 machines, `sphyrna docker`, single programs, the window, `--share`, `--bridge`, `--interp`. `--forward` has ports only
+
+In WSL 2 on Windows all that Linux has works as on other x86-64 computers, if your user may open `/dev/kvm`: `sudo usermod -aG kvm $USER`, and start WSL again.
 
 On x86-64 the options of `sphyrna PROGRAM` do not exist, since the program just runs.
 

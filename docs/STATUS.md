@@ -500,6 +500,30 @@ All three boot the same disk, Ubuntu 26.04's minimal image with its own boot loa
 - QEMU had OVMF as firmware, `-cpu host`, a disk and a network card of virtio, and the network that needs no root (`-nic user`). With a bridge, which needs root, its network can be faster. That was not measured.
 - VirtualBox had EFI as firmware, VT-x with nested paging, a disk and a network card of virtio, and NAT.
 
+#### Whole images, on Windows, in WSL and in QEMU
+
+Ubuntu 26.04's minimal image as it is downloaded, with its own boot loader and kernel, on the same computer: by `sphyrna.exe` on Windows, where Hyper-V's hypervisor runs the
+processors, and in WSL 2, whose KVM runs inside of Hyper-V. They took turns. The middle one of three runs, and in brackets the fastest and the slowest, in seconds:
+
+- **Measured with:** the PC, a Ryzen 9 7940HX with Windows 11, Linux 6.6.87.1-microsoft-standard-WSL2, sphyrna 0.7.0 as of 2 January 2027, QEMU 10.2.1 with KVM and OVMF; Linux 7.0.0-48-generic in
+  the machine, with 32 processors, as many as the computer has, and 2 GiB
+- **Again:** `tests/bench/images.py x86-64 windows sphyrna qemu`
+
+| | sphyrna, Windows | sphyrna, WSL | QEMU, WSL |
+|---|---|---|---|
+| until Linux starts: firmware and boot loader | 0.67 (0.64–0.71) | 0.48 (0.44–0.51) | 2.91 (2.84–2.93) |
+| until somebody could log in | 4.03 (4.00–4.29) | 10.24 (10.06–11.17) | 11.26 (10.55–12.16) |
+| until its first boot has set up the system | 7.07 (6.91–7.64) | 13.96 (13.79–14.97) | 14.82 (14.53–16.22) |
+| Python, 5 million rounds of a loop | 0.28 (0.27–0.28) | 0.28 (0.27–0.29) | 0.28 (0.27–0.29) |
+| 32 such loops at once, 2 million rounds each | 0.32 (0.31–0.56) | 0.68 (0.46–0.69) | 0.60 (0.35–0.73) |
+| `sha256sum` of 300 MB | 0.21 (0.20–0.25) | 0.23 (0.22–0.24) | 0.23 (0.21–0.23) |
+| `gzip` of 30 MB | 0.64 (0.64–0.65) | 0.66 (0.65–0.66) | 0.65 (0.65–0.67) |
+| `/bin/true` 1000 times | 0.68 (0.67–0.74) | 0.91 (0.90–0.92) | 0.91 (0.91–0.92) |
+| read 512 MB of the disk | 0.24 (0.23–0.27) | 0.96 (0.88–1.98) | 1.07 (0.75–1.47) |
+
+- On Windows it is faster where the machine has to do with its devices and page tables, as there is one hypervisor and not two. Programs that only compute are as fast everywhere.
+- The image was on a disk of Windows for `sphyrna.exe` and on WSL's own for the others, and was in the computer's cache.
+
 ### Network and containers
 
 200 MB between a program in the guest and one on the same phone; QEMU with its user-mode network (TCG):

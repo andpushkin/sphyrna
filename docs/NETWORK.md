@@ -9,7 +9,7 @@ A machine has no network card, or one that is attached in one of two ways:
 | It reaches | what you can reach, but for this computer's loopback address | every computer on the network, and what is behind its router |
 | It is reached | through ports that you lead to it: `--forward 2222=22` | by all computers on the network, at its address |
 | IPv6, and what is neither TCP nor UDP | no | yes |
-| Needs | nothing | an administrator who allows it once, and a network with a cable |
+| Needs | nothing | Linux, an administrator who allows it once, and a network with a cable |
 
 ## A bridge
 
