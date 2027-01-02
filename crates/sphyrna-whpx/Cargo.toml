@@ -1,0 +1,12 @@
+[package]
+name = "sphyrna-whpx"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description.workspace = true
+repository.workspace = true
+
+[dependencies]
+sphyrna-machine.workspace = true
+iced-x86.workspace = true

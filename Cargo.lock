@@ -316,6 +316,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sphyrna-whpx"
+version = "0.7.0"
+dependencies = [
+ "iced-x86",
+ "sphyrna-machine",
+]
+
+[[package]]
 name = "sphyrna-x86"
 version = "0.7.0"
 dependencies = [
