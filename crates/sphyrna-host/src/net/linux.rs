@@ -1,10 +1,11 @@
-//! With `epoll`. What a connection has received stays in the kernel, which Linux lets one look at from any place on.
-use super::Event;
+//! With `epoll`. What a connection has received stays in the kernel, which Linux lets one look at from any place on: with TCP since 6.9. Before that,
+//! which is also what WSL has, a `Stream` keeps it itself.
+use super::{kept::Kept, Event};
 use crate::Slice;
 use rustix::event::{epoll::{self, EventFlags as F}, Timespec};
 use rustix::fd::{AsFd, AsRawFd, OwnedFd};
 use rustix::net::{self as sock, sockopt, AddressFamily, SocketFlags, SocketType};
-use std::io::{Error, Result};
+use std::io::{Error, ErrorKind, Result};
 use std::mem::MaybeUninit;
 use std::net::{SocketAddrV4, TcpStream};
 use std::os::unix::net::UnixStream;
@@ -47,24 +48,24 @@ impl<S> Watched<S> {
 impl<S> std::ops::Deref for Watched<S> { type Target = S; fn deref(&self) -> &S { &self.0 } }
 
 /// A connection. What it has received can be read as often as necessary, until it is discarded.
-pub struct Stream { socket: Watched<OwnedFd>, tcp: bool }
+pub struct Stream { socket: Watched<OwnedFd>, tcp: bool, kept: Option<Kept> }
 impl Stream {
     /// Begins to connect. The end of that is an output event.
     pub fn connect(to: SocketAddrV4, w: &Arc<Waiter>, id: u64) -> Result<Stream> {
         let s = sock::socket_with(AddressFamily::INET, SocketType::STREAM, SocketFlags::NONBLOCK | SocketFlags::CLOEXEC, None)?;
         sockopt::set_tcp_nodelay(&s, true)?;
-        peek_from(&s, 0)?;
+        let kept = kept(&s)?;
         match sock::connect(&s, &to) { Ok(()) | Err(rustix::io::Errno::INPROGRESS) => {} Err(e) => return Err(e.into()) }
-        Ok(Stream { socket: w.watch(s, id)?, tcp: true })
+        Ok(Stream { socket: w.watch(s, id)?, tcp: true, kept })
     }
     pub fn from_tcp(s: TcpStream, w: &Arc<Waiter>, id: u64) -> Result<Stream> {
         let _ = s.set_nodelay(true);
-        peek_from(&s, 0)?;
-        Ok(Stream { socket: w.watch(s.into(), id)?, tcp: true })
+        let kept = kept(&s)?;
+        Ok(Stream { socket: w.watch(s.into(), id)?, tcp: true, kept })
     }
     pub fn from_unix(s: UnixStream, w: &Arc<Waiter>, id: u64) -> Result<Stream> {
         peek_from(&s, 0)?;
-        Ok(Stream { socket: w.watch(s.into(), id)?, tcp: false })
+        Ok(Stream { socket: w.watch(s.into(), id)?, tcp: false, kept: None })
     }
     /// Whether it is, after the output event.
     pub fn connected(&self) -> Result<()> { Ok(sockopt::socket_error(&*self.socket)??) }
@@ -79,17 +80,26 @@ impl Stream {
         // SAFETY: the piece is `b`, which is only read.
         unsafe { self.send(&[Slice { at: b.as_ptr() as *mut u8, len: b.len() }]) }
     }
-    /// Receives what is there already, from where the last call ended. 0 is the end. All of it stays in the socket.
+    /// Receives what is there already, from where the last call ended. 0 is the end. All of it can be received again after `seek`.
     /// # Safety
     /// As `send`.
     pub unsafe fn peek(&mut self, to: &[Slice]) -> Result<usize> {
+        if let Some(k) = &mut self.kept {
+            if k.is_seen() {
+                let room = k.room(to.iter().map(|p| p.len).sum());
+                let n = result(libc::recv(self.socket.as_raw_fd(), room.as_mut_ptr() as _, room.len(), libc::MSG_DONTWAIT))?;
+                k.came(n)
+            }
+            return Ok(k.look(to))
+        }
         let mut m = message(to);
         result(libc::recvmsg(self.socket.as_raw_fd(), &mut m, libc::MSG_DONTWAIT | libc::MSG_PEEK))
     }
     /// From where to peek next, in what was not discarded.
-    pub fn seek(&mut self, at: u32) { let _ = peek_from(&*self.socket, at); }
+    pub fn seek(&mut self, at: u32) { match &mut self.kept { Some(k) => k.seek(at), None => { let _ = peek_from(&*self.socket, at); } } }
     /// Takes away the first `n` bytes. `seek` has to come after this.
     pub fn discard(&mut self, mut n: usize) {
+        if let Some(k) = &mut self.kept { return k.discard(n) }
         let mut b = [0u8; 16384];
         let s = self.socket.as_raw_fd();
         while n > 0 {
@@ -100,6 +110,9 @@ impl Stream {
             n -= r as usize;
         }
     }
+    /// As on a Linux that is too old to do it. Before anything was received.
+    #[cfg(test)]
+    pub fn keep(&mut self) { self.kept = Some(Kept::default()) }
     /// There is nothing more to send.
     pub fn shutdown(&self) { let _ = sock::shutdown(&*self.socket, sock::Shutdown::Write); }
 }
@@ -113,6 +126,10 @@ fn message(pieces: &[Slice]) -> libc::msghdr {
     m
 }
 fn result(r: isize) -> Result<usize> { if r < 0 { Err(Error::last_os_error()) } else { Ok(r as usize) } }
+/// Where a connection by TCP keeps what it has received, if Linux cannot do it.
+fn kept(s: &impl AsFd) -> Result<Option<Kept>> {
+    match peek_from(s, 0) { Ok(()) => Ok(None), Err(e) if e.kind() == ErrorKind::Unsupported => Ok(Some(Kept::default())), Err(e) => Err(e) }
+}
 /// TCP has this since Linux 6.9.
 fn peek_from(s: &impl AsFd, at: u32) -> Result<()> {
     let at = at as i32;

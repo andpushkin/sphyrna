@@ -364,13 +364,17 @@ fn together(a: &mut Asm) {
     a.w(0xd400_0002) // hvc #0
 }
 
-/// The next test once more, in a process of its own, with the code for processors where `gs` cannot be used.
-#[test]
-fn as_the_interpreter_without_gs() {
-    let r = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "x86::tests::as_the_interpreter"]).env("SPHYRNA_GS", "0").output().unwrap();
+/// A test once more, in a process of its own, as on a processor that lacks something.
+fn without(what: &str, test: &str) {
+    let r = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", test]).env(what, "0").output().unwrap();
     let said = String::from_utf8_lossy(&r.stdout);
     assert!(r.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&r.stderr));
 }
+#[test]
+fn as_the_interpreter_without_gs() { without("SPHYRNA_GS", "x86::tests::as_the_interpreter") }
+/// Machines of Hyper-V, and so WSL, hide the numbers of address spaces on some processors.
+#[test]
+fn as_the_interpreter_without_pcid() { without("SPHYRNA_PCID", "x86::tests::as_the_interpreter") }
 
 fn kvm() -> bool {
     match std::fs::File::options().read(true).write(true).open("/dev/kvm") { Ok(_) => true, Err(e) => { eprintln!("not tested: /dev/kvm: {e}"); false } }
@@ -406,7 +410,7 @@ fn compare(program: fn(&mut Asm), processors: usize) -> Cpu {
     assert_eq!(t, Trap::Hvc(0));
 
     let ram = Arc::new(Ram::new(4 << 20).unwrap());
-    let mut p = match Processor::new(&ram, || start(&ram)) { Ok(p) => p, Err(e) => { eprintln!("not tested: {e}"); return slow } };
+    let mut p = Processor::new(&ram, || start(&ram)).unwrap();
     assert_eq!(p.run().unwrap(), End::Off);
     // SAFETY: the machine stands still.
     let fast = unsafe { &*p.cpu };
@@ -429,9 +433,9 @@ fn two_processors() {
     let ends: Vec<_> = std::thread::scope(|s| (0..2).map(|k| { let (ram, begin) = (&ram, &begin); s.spawn(move || {
         let p = Processor::new(ram, || { let mut c = one_of(ram, (k, 2)); (c.pc, c.x[2]) = (0x10000, TIMES); c });
         begin.wait();
-        match p { Ok(mut p) => Some(p.run().unwrap()), Err(e) => { eprintln!("not tested: {e}"); None } }
+        p.unwrap().run().unwrap()
     }) }).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).collect());
-    if ends.contains(&None) { return }
+    assert_eq!(ends, [End::Off; 2]);
     let all = 2 * TIMES;
     assert_eq!((ram.read::<u8>(0x20000), ram.read::<u16>(0x20040), ram.read::<u32>(0x20080), ram.read::<u64>(0x200c0)), (all as u8, all as u16, all as u32, all));
     for (what, at) in [("without a result", 0x20100), ("cas", 0x20140), ("casp", 0x20180), ("casp, the second", 0x20188), ("stxr", 0x201c0), ("behind a lock", 0x20240)] { assert_eq!(ram.read::<u64>(at), all, "{what}") }

@@ -252,6 +252,8 @@ gzip or zstd, as Ubuntu does) one for arm64. An arm64 computer does without `/de
 arm64 machines. An x86-64 computer needs it, or `--interp`, which is slow. Arm64 machines with KVM on x86-64
 also need a processor with AVX2, BMI2, FMA, F16C and AES.
 
+In WSL 2 on Windows all of this works as on other x86-64 computers, if your user may open `/dev/kvm`: `sudo usermod -aG kvm $USER`, and start WSL again.
+
 On x86-64 the options of `sphyrna PROGRAM` do not exist, since the program just runs.
 
 `sphyrna` in `app` mode is no sandbox: the program has all the rights of the user who starts it.

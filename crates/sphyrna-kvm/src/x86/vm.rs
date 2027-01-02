@@ -346,10 +346,12 @@ struct Shared {
     /// What leads to the window in page tables for programs of the guest.
     window: u64,
     enter: Option<unsafe extern "sysv64" fn(u64, u64, u64, u32) -> u64>,
+    /// Whether the processor knows address spaces by a number (PCID). Without that it forgets all of them at each change, so nobody has to tell it to.
+    numbers: bool,
 }
 thread_local! {
     // Code inside finds the data of its thread as outside. That this is never dropped keeps it simple: there is nothing to register with the thread.
-    static SHARED: ManuallyDrop<UnsafeCell<Shared>> = const { ManuallyDrop::new(UnsafeCell::new(Shared { vm: -1, arena: std::ptr::null_mut(), ram: (std::ptr::null_mut(), 0), pieces: vec![], free: vec![], root: 0, window: 0, enter: None })) };
+    static SHARED: ManuallyDrop<UnsafeCell<Shared>> = const { ManuallyDrop::new(UnsafeCell::new(Shared { vm: -1, arena: std::ptr::null_mut(), ram: (std::ptr::null_mut(), 0), pieces: vec![], free: vec![], root: 0, window: 0, enter: None, numbers: false })) };
 }
 fn shared() -> &'static mut Shared {
     // SAFETY: it stays as long as the thread, and no reference is kept across a call that makes another.
@@ -484,10 +486,17 @@ impl Vm {
         // The list of free page tables must never be one of those that are missing: whoever adds a piece takes from it.
         for at in [s.arena as u64, s.free.as_ptr() as u64, s as *const _ as u64] { add_piece(at)? }
 
+        let mut cpuid = vec![0u32; 2 + 10 * 256];
+        cpuid[0] = 256;
+        ioctl(kvm, GET_CPUID, cpuid.as_mut_ptr() as u64)?;
+        // Hyper-V, and so WSL, hides PCID on some processors. `SPHYRNA_PCID=0` is for tests of that on others.
+        let has = |leaf: u32, at: usize, bit: u32| cpuid[2..].chunks_exact(10).take(cpuid[0] as usize).any(|l| l[0] == leaf && l[1] == 0 && l[at] >> bit & 1 != 0);
+        s.numbers = has(1, 5, 17) && has(7, 4, 10) && std::env::var_os("SPHYRNA_PCID").is_none_or(|v| v != "0");
+
         let entry = |at: usize| WINDOW + at as u64;
         // SAFETY: all in the pages of the arena that belong to the gate.
         unsafe {
-            field(gate!(gate_cr3)).write(s.root | NOFLUSH);
+            field(gate!(gate_cr3)).write(cr3(s.root, 0));
             (field(gate!(gate_mxcsr)) as *mut u32).write(DEFAULT_MXCSR);
             (field(gate!(gate_default)) as *mut u32).write(DEFAULT_MXCSR);
             let tss = entry(gate!(gate_tss));
@@ -509,9 +518,6 @@ impl Vm {
         // SAFETY: as KVM's documentation wants it.
         let run = unsafe { libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, vcpu, 0) };
         if run == libc::MAP_FAILED { return Err(Error::last_os_error()) }
-        let mut cpuid = vec![0u32; 2 + 10 * 256];
-        cpuid[0] = 256;
-        ioctl(kvm, GET_CPUID, cpuid.as_mut_ptr() as u64)?;
         ioctl(vcpu, SET_CPUID, cpuid.as_ptr() as u64)?;
         // SAFETY: a processor with AVX has this.
         let xcr0 = unsafe { let (a, d): (u32, u32); std::arch::asm!("xgetbv", in("ecx") 0, out("eax") a, out("edx") d); a as u64 | (d as u64) << 32 } & 0xe7;
@@ -540,15 +546,15 @@ impl Vm {
         r.gdt = Table { base: entry(gate!(gate_gdt)), limit: 63, ..Table::default() };
         r.idt = Table { base: entry(gate!(gate_idt)), limit: 511, ..Table::default() };
         r.cr0 = 0x8001_0033;
-        // Extensions: large addresses, global pages, SSE, FSGSBASE, address spaces (PCID) and XSAVE.
-        r.cr4 = 1 << 5 | 1 << 7 | 1 << 9 | 1 << 10 | 1 << 16 | 1 << 17 | 1 << 18;
+        // Extensions: large addresses, global pages, SSE, FSGSBASE, numbers of address spaces (PCID) and XSAVE.
+        r.cr4 = 1 << 5 | 1 << 7 | 1 << 9 | 1 << 10 | 1 << 16 | (s.numbers as u64) << 17 | 1 << 18;
         // Where there is it: ring 0 does not run what ring 3 may reach.
         // SAFETY: every processor with AVX2 has this leaf.
         #[allow(unused_unsafe)]
         if unsafe { std::arch::x86_64::__cpuid_count(7, 0) }.ebx & 1 << 7 != 0 { r.cr4 |= 1 << 20 }
         r.cr3 = s.root;
         r.efer = 1 | 1 << 8 | 1 << 10 | 1 << 11;
-        ioctl(vcpu, SET_SREGS, &r as *const _ as u64).map_err(|e| Error::new(e.kind(), format!("this processor lacks something that is needed (PCID?): {e}")))?;
+        ioctl(vcpu, SET_SREGS, &r as *const _ as u64).map_err(|e| Error::new(e.kind(), format!("this processor lacks something that is needed: {e}")))?;
         add_piece(fs)?;
         Ok(Vm { vcpu, run: run as *mut u8 })
     }
@@ -601,8 +607,8 @@ impl Vm {
         Error::other(format!("{why}; registers {r:x?}, gate at {:#x}", &raw const sphyrna_gate as usize))
     }
 }
-/// For CR3: keep what is known of this address space.
-pub const NOFLUSH: u64 = 1 << 63;
+/// CR3 for page tables and the number of their address space. Bit 63: keep what is known of it.
+pub fn cr3(root: u64, pcid: u64) -> u64 { if shared().numbers { root | pcid | 1 << 63 } else { root } }
 
 fn mail(kind: u64, v: [u64; 7]) {
     let m = field(gate!(gate_mail));
@@ -625,6 +631,8 @@ pub fn mxcsr() -> &'static mut u32 {
 pub fn forget_page(pcid: u64, va: u64) { invpcid(0, pcid, va) }
 pub fn forget_space(pcid: u64) { invpcid(1, pcid, 0) }
 fn invpcid(kind: u64, pcid: u64, va: u64) {
+    // The way here from the guest's page tables was a change of CR3, and so is the way back.
+    if !shared().numbers { return }
     let d = [pcid, va];
     // SAFETY: only forgets.
     unsafe { std::arch::asm!("invpcid {}, [{}]", in(reg) kind, in(reg) &d) }

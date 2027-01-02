@@ -1,5 +1,6 @@
 #!/bin/bash
-# Runs unit tests in a machine of sphyrna with the kernel of Ubuntu 26.04, for what the kernel here is too old for: `--net` needs Linux 6.9, and WSL has 6.6.
+# Runs unit tests in a machine of sphyrna with the kernel of Ubuntu 26.04, for what the kernel here is too old for: since Linux 6.9 `--net` leaves received data in
+# the kernel, and WSL has 6.6.
 #
 #   dev/new-kernel-test.sh -p sphyrna-host -p sphyrna-machine [--lib] [-- net]
 set -euo pipefail

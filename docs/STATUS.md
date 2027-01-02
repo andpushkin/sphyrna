@@ -619,7 +619,7 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
 | `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
-| `sphyrna-machine` | 70 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
+| `sphyrna-machine` | 70 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere |
 | `sphyrna-kvm` | 15 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
 | `sphyrna-x86` | 41 | the manual, FIPS 197, small programs | everywhere |
 | `sphyrna-jit` | 12 | a real x86-64 processor, the interpreter for arm64, kernels of a few instructions | arm64 |
@@ -689,7 +689,8 @@ The translated code runs inside of a KVM machine, as in Captive. In ring 0 of th
 translator, interpreter and devices are ordinary Rust code, and system calls of theirs go through to the host. In ring 3 is the
 translated code. It has page tables made from those of the guest, so an access of the guest is one instruction of the
 host, and the processor does the translation of addresses. Each address space of the guest has page tables and a PCID of its own.
-Each processor of the guest has such a KVM machine for itself ([why](MULTICORE.md#arm64-machines-on-x86-64)).
+Each processor of the guest has such a KVM machine for itself ([why](MULTICORE.md#arm64-machines-on-x86-64)). Where there is no PCID, as in WSL on some
+processors, the host forgets what it knows of addresses at each change, which costs time. `SPHYRNA_PCID=0` is for tests of that.
 
 - The guest's addresses need all that x86-64 has. A fixed number in the base of `gs` moves them to where they fit.
   That is for Intel's processors. Those of AMD refuse many of the guest's addresses before they add the base, so there the number is a
