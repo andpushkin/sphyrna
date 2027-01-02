@@ -8,24 +8,25 @@ use sphyrna_arm::{step, Cpu, Sys, Trap};
 use sphyrna_mem::{ArmBus, Bus, End, Ram};
 use std::sync::Arc;
 
-/// A machine without devices, which the first call to the firmware switches off.
-#[derive(Default)]
-struct Nothing(Option<End>);
+/// A machine without devices, which the first call to the firmware switches off. This processor is one of so many.
+struct Nothing { over: Option<End>, number: (usize, usize) }
 impl Bus for Nothing {
     fn read(&mut self, _: u64, _: usize) -> u64 { 0 }
     fn write(&mut self, _: u64, _: usize, _: u64) {}
-    fn over(&self) -> Option<End> { self.0 }
+    fn over(&self) -> Option<End> { self.over }
     fn poll(&mut self) -> bool { false }
     fn sleep(&mut self) {}
 }
 impl ArmBus for Nothing {
     fn reg_read(&mut self, _: (u32, u32, u32, u32)) -> Option<u64> { None }
     fn reg_write(&mut self, _: (u32, u32, u32, u32), _: u64) -> Option<()> { None }
-    fn call(&mut self, _: &mut [u64; 4]) { self.0 = Some(End::Off) }
+    fn call(&mut self, _: &mut [u64; 4]) { self.over = Some(End::Off) }
+    fn number(&self) -> (usize, usize) { self.number }
 }
 /// With floating point allowed.
-fn cpu(ram: &Arc<Ram>) -> Cpu {
-    let mut c = Cpu::new(Sys::new(ram.clone(), Box::new(Nothing::default())));
+fn cpu(ram: &Arc<Ram>) -> Cpu { one_of(ram, (0, 1)) }
+fn one_of(ram: &Arc<Ram>, number: (usize, usize)) -> Cpu {
+    let mut c = Cpu::new(Sys::new(ram.clone(), Box::new(Nothing { over: None, number })));
     c.x[0] = 3 << 20;
     ram.write(0, 0xd518_1040u32); // msr cpacr_el1, x0
     step(&mut c).unwrap();
@@ -111,7 +112,7 @@ fn modes() {
     let mut all = std::collections::HashSet::new();
     for k in 0..128u32 {
         let b = |n: u32| k >> n & 1 != 0;
-        let m = Mode { el: b(0) as u8, fp: b(1), slow: b(2), counter: b(3), zero: b(4), second: b(5), fixed: b(6).then_some(0) };
+        let m = Mode { el: b(0) as u8, fp: b(1), slow: b(2), counter: b(3), zero: b(4), second: b(5), many: false, fixed: b(6).then_some(0) };
         assert_eq!(m.bits() & ((1 << 48) - 1), 0);
         all.insert(m.bits());
     }
@@ -121,7 +122,7 @@ fn modes() {
 /// A jump may lead to one place only, whatever a program says about where it is.
 #[test]
 fn jumps_for_all() {
-    let user = Mode { el: 0, fp: true, slow: false, counter: true, zero: true, second: false, fixed: None };
+    let user = Mode { el: 0, fp: true, slow: false, counter: true, zero: true, second: false, many: false, fixed: None };
     let kernel = Mode { el: 1, fixed: Some(0xffff_8000_0000_5000), ..user };
     assert!(leads((0x7010, user), 0x20, (0x7020, user)));
     for pa in [0x701c, 0x7024, 0x8020, 0x6020] { assert!(!leads((0x7010, user), 0x20, (pa, user)), "{pa:#x}") }
@@ -137,17 +138,18 @@ fn jumps_for_all() {
 #[test]
 fn memory_without_gs() {
     use iced_x86::{Decoder, DecoderOptions, OpKind, Register};
-    let mode = Mode { el: 1, fp: true, slow: false, counter: true, zero: true, second: false, fixed: Some(0xffff_8000_0000_5000) };
     let mut random = Random(3);
     // For each instruction of the guest: how many accesses of its memory there are.
-    let accesses = |i: u32, gs: bool| {
+    let accesses = |i: u32, gs: bool, many: bool| {
+        let mode = Mode { el: 1, fp: true, slow: false, counter: true, zero: true, second: false, many, fixed: Some(0xffff_8000_0000_5000) };
         let page = |n: usize| (n < 1024).then_some(if n == 0 { i } else { 0xd65f_03c0 });
         let out = Block::translate(&page, 0, mode, gs, &mut first_constants());
         let mut n = 0;
         for x in &mut Decoder::with_ip(64, &out.code, 0, DecoderOptions::NONE) {
             let memory = (0..x.op_count()).any(|k| x.op_kind(k) == OpKind::Memory) && x.memory_base() != Register::RSP && x.mnemonic() != iced_x86::Mnemonic::Lea && x.mnemonic() != iced_x86::Mnemonic::Nop;
             assert!(gs || x.segment_prefix() != Register::GS, "{i:#010x}: {x}");
-            if !memory { continue }
+            // For this one the access before it has made sure that there is no exception.
+            if !memory || x.mnemonic() == iced_x86::Mnemonic::Cmpxchg16b { continue }
             n += 1;
             assert!(!gs || x.segment_prefix() == Register::GS || x.memory_base() == Register::RAX, "{i:#010x}: {x}");
             assert!(out.faults.iter().any(|f| f.at as u64 == x.ip()) || gs && x.segment_prefix() != Register::GS, "{i:#010x}: {x} at {:#x}, {:?}", x.ip(), out.faults);
@@ -161,11 +163,13 @@ fn memory_without_gs() {
         let i = if v >> 40 & 1023 == 0 { 0xd50b_7420 | v as u32 & 31 } else { v as u32 & !(5 << 25) | 4 << 25 };
         // `ldtr` and `sttr` have their own way, with neither.
         if i & 0x3b20_0c00 == 0x3800_0800 { continue }
-        let n = accesses(i, true);
-        assert_eq!(accesses(i, false), n, "{i:#010x}");
-        seen += (n > 0) as u32
+        for many in [false, true] {
+            let n = accesses(i, true, many);
+            assert_eq!(accesses(i, false, many), n, "{i:#010x}");
+            seen += (n > 0) as u32
+        }
     }
-    assert!(seen > 50_000, "{seen}");
+    assert!(seen > 100_000, "{seen}");
 }
 
 /// Works on 4 KiB of numbers, with calls, flags, vectors and floating point.
@@ -244,6 +248,122 @@ fn program(a: &mut Asm) {
     a.ret(30);
 }
 
+/// Atomic instructions of all kinds and sizes, with registers that are in those of the host and others, and the flags in use around them.
+fn atomics(a: &mut Asm) {
+    a.imm(19, 0x20_0000);
+    a.imm(26, 0x20_0040);
+    a.imm(3, 0x9e37_79b9_7f4a_7c15);
+    a.imm(20, 0);
+    // Other numbers in all registers that are used, from x3; and flags that come from them.
+    let mix = |a: &mut Asm| {
+        for r in [0, 2, 4, 5, 6, 7, 24, 25] { a.madd(true, r, 3, 3, r); a.eor(true, 3, 3, r, Sh::Lsr, 23) }
+        a.adds(true, 8, 4, 5, Sh::Lsl, 0);
+    };
+    // What came out, and that the flags are as they were.
+    let keep = |a: &mut Asm| {
+        a.csel(true, 1, 8, 8, 3, cc::MI);
+        a.adc(true, false, 8, 8, 2);
+        for r in [0, 2, 4, 5, 6, 7, 8, 24, 25] { a.madd(true, 20, 3, 20, r) }
+    };
+    for n in [19, 26] { for size in 0..4u32 {
+        for op in 0..9u32 { for (x, t) in [(4, 5), (24, 25), (0, 24), (25, 0), (31, 5), (4, 31), (6, 6)] {
+            mix(a);
+            // What only a comparison tells apart: small numbers of both signs.
+            if op & 4 != 0 { a.w(0x9340_fc00 | 58 << 16 | 4 << 5 | 4) } // asr x4, x4, #58
+            a.w(0x38e0_0000 | size << 30 | x << 16 | op << 12 | n << 5 | t);
+            keep(a);
+        } }
+        // `cas` with what is there, and with something else.
+        for (x, t) in [(4, 5), (24, 25), (0, 3), (31, 4), (4, 31)] { for same in [true, false] {
+            mix(a);
+            if same && x != 31 { a.w(0x08df_fc00 | size << 30 | n << 5 | x) } // ldar
+            a.w(0x08e0_fc00 | size << 30 | x << 16 | n << 5 | t);
+            keep(a);
+        } }
+        // `ldxr`, `stxr`, and that without the first; `stlr` and `ldar`.
+        for (x, t) in [(4, 5), (24, 25), (0, 2), (25, 31)] {
+            mix(a);
+            a.w(0x085f_fc00 | size << 30 | n << 5 | 6);
+            a.w(0x0800_fc00 | size << 30 | x << 16 | n << 5 | t);
+            keep(a);
+            a.w(0x0800_fc00 | size << 30 | x << 16 | n << 5 | t);
+            a.w(0x089f_fc00 | size << 30 | n << 5 | t);
+            a.w(0x08df_fc00 | size << 30 | n << 5 | 7);
+            keep(a);
+        }
+    } }
+    // `casp`: pairs with registers of the host that the instruction there needs for itself.
+    for n in [19, 26] { for (x, t) in [(4, 6), (24, 0), (0, 24), (2, 4), (4, 2), (0, 2), (2, 0), (30, 4), (4, 30), (6, 6)] { for same in [true, false] {
+        mix(a);
+        a.imm(30, 77);
+        if same { a.w(0xa940_0000 | (x + 1) << 10 | n << 5 | x) } // ldp
+        a.w(0x4860_fc00 | x << 16 | n << 5 | t);
+        keep(a);
+        a.madd(true, 20, 3, 20, 30);
+        // The base is not changed by anything, and x3 must be a good number again.
+        a.imm(3, 0xbf58_476d_1ce4_e5b9);
+    } } }
+    a.w(0xd503_3b9f); // dsb ish
+    a.w(0xd400_0002) // hvc #0
+}
+
+/// What two processors do with the same numbers, each way `x2` times. Then x10 is how often a lock did not work.
+fn together(a: &mut Asm) {
+    a.imm(1, 0x20000);
+    a.imm(4, 1);
+    a.imm(10, 0);
+    let top = a.here();
+    // Numbers of 1, 2, 4 and 8 bytes, 64 bytes from each other.
+    for size in 0..4u32 { a.add_i(true, 5, 1, 64 * size as u64); a.w(0x38e0_0000 | size << 30 | 4 << 16 | 5 << 5 | 6) }
+    a.add_i(true, 5, 1, 256);
+    a.w(0xf8e0_0000 | 4 << 16 | 5 << 5 | 31); // without a result
+    let until = |a: &mut Asm, again: usize| { let more = a.b_cond(cc::NE); a.fix_to(more, again) };
+    // `cas`, until nobody came between.
+    a.add_i(true, 5, 1, 320);
+    let again = a.here();
+    a.w(0xf940_0000 | 5 << 5 | 6);
+    a.add_i(true, 7, 6, 1);
+    a.add_i(true, 8, 6, 0);
+    a.w(0xc8e0_fc00 | 8 << 16 | 5 << 5 | 7);
+    a.subs(true, 31, 8, 6, Sh::Lsl, 0);
+    until(a, again);
+    // `casp`, of two numbers that are always the same.
+    a.add_i(true, 5, 1, 384);
+    let again = a.here();
+    a.w(0xa940_0000 | 7 << 10 | 5 << 5 | 6);
+    a.add_i(true, 8, 6, 0);
+    a.add_i(true, 9, 7, 0);
+    a.add_i(true, 24, 6, 1);
+    a.add_i(true, 25, 7, 1);
+    a.w(0x4860_fc00 | 8 << 16 | 5 << 5 | 24);
+    a.subs(true, 31, 8, 6, Sh::Lsl, 0);
+    until(a, again);
+    a.subs(true, 31, 9, 7, Sh::Lsl, 0);
+    until(a, again);
+    // `ldxr` and `stxr`.
+    a.add_i(true, 5, 1, 448);
+    let again = a.here();
+    a.w(0xc85f_fc00 | 5 << 5 | 6);
+    a.add_i(true, 6, 6, 1);
+    a.w(0xc800_fc00 | 8 << 16 | 5 << 5 | 6);
+    a.subs_i(true, 8, 8, 0);
+    until(a, again);
+    // An ordinary number behind a lock: `swpa`, and `stlr` to give it back.
+    a.add_i(true, 5, 1, 512);
+    let again = a.here();
+    a.w(0xf8a0_8000 | 4 << 16 | 5 << 5 | 6);
+    a.subs_i(true, 6, 6, 0);
+    until(a, again);
+    a.w(0xf940_2000 | 5 << 5 | 6);
+    a.add_i(true, 6, 6, 1);
+    a.w(0xf900_2000 | 5 << 5 | 6);
+    a.w(0xc89f_fc00 | 5 << 5 | 31);
+    a.subs_i(true, 2, 2, 1);
+    let more = a.b_cond(cc::NE);
+    a.fix_to(more, top);
+    a.w(0xd400_0002) // hvc #0
+}
+
 /// The next test once more, in a process of its own, with the code for processors where `gs` cannot be used.
 #[test]
 fn as_the_interpreter_without_gs() {
@@ -252,15 +372,31 @@ fn as_the_interpreter_without_gs() {
     assert!(r.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&r.stderr));
 }
 
-/// The same program, translated and interpreted. There is one machine for a whole process, so this is the only test with KVM here.
+fn kvm() -> bool {
+    match std::fs::File::options().read(true).write(true).open("/dev/kvm") { Ok(_) => true, Err(e) => { eprintln!("not tested: /dev/kvm: {e}"); false } }
+}
+
+/// The same programs, translated and interpreted. Atomic instructions are others if there are several processors.
 #[test]
 fn as_the_interpreter() {
-    if let Err(e) = std::fs::File::options().read(true).write(true).open("/dev/kvm") { eprintln!("not tested: /dev/kvm: {e}"); return }
+    if !kvm() { return }
+    let slow = both(program, 1);
+    assert_eq!(slow.x[10], 50);
+    assert!(slow.x[7] != 0 && slow.v[1] != 0 && slow.sys.ram.read::<u64>(0x20ff8) != 0);
+    for processors in [1, 2] { assert!(both(atomics, processors).x[20] != 0) }
+}
+
+/// Runs a program in both ways, each on a thread of its own, since a thread has one machine. Gives what the interpreter made of it.
+fn both(program: fn(&mut Asm), processors: usize) -> Cpu {
+    std::thread::scope(|s| s.spawn(|| compare(program, processors)).join().unwrap())
+}
+fn compare(program: fn(&mut Asm), processors: usize) -> Cpu {
     let mut a = Asm::default();
     program(&mut a);
     let start = |ram: &Arc<Ram>| {
         for (k, w) in a.code.iter().enumerate() { ram.write(0x10000 + 4 * k as u64, *w) }
-        let mut c = cpu(ram);
+        ram.crew.set(processors);
+        let mut c = one_of(ram, (0, processors));
         c.pc = 0x10000;
         c
     };
@@ -270,12 +406,33 @@ fn as_the_interpreter() {
     assert_eq!(t, Trap::Hvc(0));
 
     let ram = Arc::new(Ram::new(4 << 20).unwrap());
-    let mut p = match Processor::new(&ram, || start(&ram)) { Ok(p) => p, Err(e) => { eprintln!("not tested: {e}"); return } };
+    let mut p = match Processor::new(&ram, || start(&ram)) { Ok(p) => p, Err(e) => { eprintln!("not tested: {e}"); return slow } };
     assert_eq!(p.run().unwrap(), End::Off);
     // SAFETY: the machine stands still.
     let fast = unsafe { &*p.cpu };
     assert_eq!((fast.x, fast.v, fast.nzcv(), fast.fpsr), (slow.x, slow.v, slow.nzcv(), slow.fpsr));
-    assert!((0x20000..0x21000).step_by(8).all(|k| ram.read::<u64>(k) == own.read::<u64>(k)));
-    assert_eq!(slow.x[10], 50);
-    assert!(slow.x[7] != 0 && slow.v[1] != 0 && own.read::<u64>(0x20ff8) != 0);
+    assert!((0..4 << 20).step_by(8).all(|k| ram.read::<u64>(k) == own.read::<u64>(k)));
+    slow
+}
+
+/// Each processor has a KVM machine of its own, and the memory of the guest is the same.
+#[test]
+fn two_processors() {
+    if !kvm() { return }
+    const TIMES: u64 = 100_000;
+    let mut a = Asm::default();
+    together(&mut a);
+    let ram = Arc::new(Ram::new(4 << 20).unwrap());
+    ram.crew.set(2);
+    for (k, w) in a.code.iter().enumerate() { ram.write(0x10000 + 4 * k as u64, *w) }
+    let begin = std::sync::Barrier::new(2);
+    let ends: Vec<_> = std::thread::scope(|s| (0..2).map(|k| { let (ram, begin) = (&ram, &begin); s.spawn(move || {
+        let p = Processor::new(ram, || { let mut c = one_of(ram, (k, 2)); (c.pc, c.x[2]) = (0x10000, TIMES); c });
+        begin.wait();
+        match p { Ok(mut p) => Some(p.run().unwrap()), Err(e) => { eprintln!("not tested: {e}"); None } }
+    }) }).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).collect());
+    if ends.contains(&None) { return }
+    let all = 2 * TIMES;
+    assert_eq!((ram.read::<u8>(0x20000), ram.read::<u16>(0x20040), ram.read::<u32>(0x20080), ram.read::<u64>(0x200c0)), (all as u8, all as u16, all as u32, all));
+    for (what, at) in [("without a result", 0x20100), ("cas", 0x20140), ("casp", 0x20180), ("casp, the second", 0x20188), ("stxr", 0x201c0), ("behind a lock", 0x20240)] { assert_eq!(ram.read::<u64>(at), all, "{what}") }
 }

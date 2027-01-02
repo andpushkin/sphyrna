@@ -2,7 +2,7 @@
 
 How a machine that is translated or interpreted gets more than one processor. With KVM it has them already: there the host's kernel does all of this.
 
-**State:** x86-64 machines have it, and arm64 machines on arm64. What is left says [the last section](#steps).
+**State:** x86-64 and arm64 machines have it, on both kinds of computers. (On x86-64 without KVM both are interpreted.)
 
 ## One program for each core, or one thread?
 
@@ -29,6 +29,7 @@ QEMU does it with threads too, and so does KVM. Programs without a machine (`sph
 | the table of pages in front of memory (TLB), address spaces | translated code for x86-64 |
 | the table of jumps, the stack of returns | devices, the board's interrupt controller |
 | decoded instructions of the interpreter, translated code for arm64 | |
+| on x86-64, for arm64: a KVM machine with page tables | |
 | its interrupt controller and timer (local APIC) | |
 
 In Rust, `Cpu` with its `Sys` belongs to one thread, and nobody else can reach it. What others want of a processor they leave in a small shared part, `Seat`: a word
@@ -151,5 +152,30 @@ All processors read the same clock of the host, so their counters agree without 
 | 4 | x86-64 machines, translated: one store, ordering after the lookup of an address | done |
 | 5 | arm64 machines on arm64, translated: PSCI, GICv3 for several, `tlbi …is` and `ic ivau` at the next `dsb` | done |
 | 6 | Speed, and what `sphyrna docker` uses by default | done: all processors that are at least half as fast as the best; [numbers](STATUS.md) |
+| 7 | arm64 machines on x86-64, translated inside of KVM: a KVM machine for each processor | done; [numbers](STATUS.md#several-processors) |
 
-arm64 machines on x86-64 keep one processor for now: there the translated code runs in a KVM machine with tables of its own, and needs a design of its own.
+## Arm64 machines on x86-64
+
+There sphyrna itself is in ring 0 of a KVM machine, and the translated code in ring 3 ([how](STATUS.md#how-arm64-machines-work-on-x86-64)). Each processor of the guest has
+**a KVM machine of its own**, with one virtual processor, on a thread of its own. All of them have the same memory of the guest. So page tables, translated code, the tables of jumps
+and everything else that the engine had for one processor stay as they were, and nobody changes what somebody else is using.
+
+One KVM machine with several virtual processors was the other choice. They would share page tables, and a change would have to be told to each of them as well, with interrupts
+inside of the machine. Translated code would need the locks of the store for x86-64.
+
+What the processors tell each other goes the same way as on arm64: `tlbi …is` and `ic ivau` are noted, and the next `dsb` waits until the others have done it.
+
+**Order.** x86-64 promises more than arm64 asks for, with one exception: an ordinary store can be seen after a later load. So only these differ from a machine with one processor:
+
+| arm64 | x86-64 |
+|---|---|
+| `stlr` | `xchg`, since a later `ldar` must not come before it |
+| `ldadd`, `swp`; `ldset` and the like without a result | `lock xadd`, `xchg`, `lock or` and the like |
+| other atomic instructions | `lock cmpxchg`, until nobody came between |
+| `stxr`, `cas`, `casp` | `lock cmpxchg`, `lock cmpxchg16b` |
+| `dsb` | `mfence`, and a look at whether the others have to be told something |
+
+`cmpxchg16b` wants rbx and rdx, which hold registers of the guest. An exception in the middle would find wrong values there. So an access before it, which changes nothing, makes sure
+that the page is there and can be written. Only the thread itself changes its page tables, so none can come after that.
+
+**What it costs.** A program that moves to another processor is translated again there. Short programs feel that, long ones do not.

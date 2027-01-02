@@ -103,6 +103,8 @@ pub struct Mode {
     pub zero: bool,
     /// For the kernel's second page tables.
     pub second: bool,
+    /// There are other processors. That never changes, so it is not in `bits`.
+    pub many: bool,
     /// The page's virtual address, for code of the kernel. Other code finds it in `HERE`.
     pub fixed: Option<u64>,
 }
@@ -1013,8 +1015,18 @@ impl<'a> Block<'a> {
             let (op1, crn, crm, op2) = (bits(i, 16, 3), bits(i, 12, 4), bits(i, 8, 4), bits(i, 5, 3));
             match (op1, crn, op2) {
                 (3, 2, _) if (crm, op2) != (0, 3) => return,
+                // `dsb` waits until other processors have forgotten what this one has changed.
+                (3, 3, 4) if self.mode.many => {
+                    self.save();
+                    self.a.raw(&MFENCE);
+                    self.a.alu_imm(CMP, false, state(field!(owes)), 0);
+                    let s = self.a.jcc(NE);
+                    let back = self.a.at();
+                    self.slow_from(vec![s], back, INTERPRET | self.offset() << 8);
+                    return
+                }
                 // Barriers. Only a full one has to do something: later loads must not come before earlier stores.
-                (3, 3, 4 | 5) => { if crm & 3 != 1 && crm & 3 != 2 { self.a.raw(&[0x0f, 0xae, 0xf0]) } return }
+                (3, 3, 4 | 5) => { if crm & 3 != 1 && crm & 3 != 2 { self.a.raw(&MFENCE) } return }
                 (3, 3, 6) => return,
                 (3, 3, 2) => { self.a.store_imm(8, state(field!(exclusive)), 1); return }
                 (3, 4, 6) if el1 => { self.a.alu_imm(OR, false, state(field!(daif)), (crm << 6) as i32); return }
@@ -1244,6 +1256,7 @@ impl<'a> Block<'a> {
                 let v = self.get(t, R11);
                 let m = self.moved(RCX);
                 self.may_fault();
+                self.lock();
                 self.a.cmpxchg(bytes, m, v);
                 self.a.here(other);
                 self.a.setcc(NE, RAX);
@@ -1263,6 +1276,17 @@ impl<'a> Block<'a> {
                 self.set(t, RAX);
                 self.resume_unaligned()
             }
+            // `stlr`: a later `ldar` must not come before it, which is all that the host does not promise for ordinary accesses.
+            4 if self.mode.many => {
+                let b = self.get_sp(n, RCX);
+                self.a.mov(true, RCX, b);
+                self.unaligned(RCX, bytes);
+                self.copy(true, t, RAX);
+                let m = self.reach_by(guest(RCX, 0), R11);
+                self.may_fault();
+                self.a.xchg(bytes, m, RAX);
+                self.resume_unaligned()
+            }
             // One processor sees its own accesses in order, whatever they are called. Devices look at memory after a barrier or an exit.
             4 | 6 => {
                 let b = self.get_sp(n, RCX);
@@ -1279,13 +1303,38 @@ impl<'a> Block<'a> {
                 let v = self.get(t, R11);
                 let m = self.moved(RCX);
                 self.may_fault();
+                self.lock();
                 self.a.cmpxchg(bytes, m, v);
                 // rax has what was there, but its upper bits only if it was something else.
                 if bytes < 8 { self.a.load(bytes, RAX, RAX) }
                 self.set(s, RAX);
                 self.resume_unaligned()
             }
-            // Two numbers of 64 bits. Nobody can come between with one processor.
+            // Two numbers of 64 bits. The host's instruction wants them in rdx:rax and rcx:rbx.
+            1 | 3 if self.mode.many && size == 1 && s & 1 == 0 && t & 1 == 0 && bits(i, 10, 5) == 31 => {
+                let b = self.get_sp(n, RCX);
+                self.a.mov(true, RCX, b);
+                self.unaligned(RCX, 16);
+                let m = Mem { base: R11, ..self.moved(RCX) };
+                self.a.mov(true, R11, RCX);
+                // If there is an exception, it has to be now, while the guest's registers are in their places.
+                self.may_fault();
+                self.lock();
+                self.a.alu_imm(OR, true, m, 0);
+                // rbx and rdx have registers of the guest, both with even or both with odd numbers: in this order nothing is lost that is still needed.
+                const _: () = assert!(PINNED[0].0 == 0 && PINNED[0].1 == RBX && PINNED[3].0 == 3 && PINNED[3].1 == RDX);
+                let second = |r: u32| if r == 30 { 31 } else { r + 1 };
+                for (v, r) in [(0, RBX), (1, RDX)] { self.a.vex(X66, 1, true, false, 0x6e, v, 0, r) }
+                for (from, to) in [(s, RAX), (second(t), RCX), (second(s), RDX), (t, RBX)] { self.copy(true, from, to) }
+                self.a.byte(0xf0);
+                self.a.op(0, true, &[0x0f, 0xc7], 1, m, false); // cmpxchg16b
+                self.a.mov(true, RCX, RDX);
+                for (v, r) in [(0, RBX), (1, RDX)] { self.a.vex(X66, 1, true, false, 0x7e, v, 0, r) }
+                self.set(s, RAX);
+                self.set(second(s), RCX);
+                self.resume_unaligned()
+            }
+            // Nobody can come between with one processor.
             1 | 3 if size == 1 && s & 1 == 0 && t & 1 == 0 && bits(i, 10, 5) == 31 => {
                 let b = self.get_sp(n, RCX);
                 self.a.mov(true, RCX, b);
@@ -1329,6 +1378,9 @@ impl<'a> Block<'a> {
     }
     fn resume_unaligned(&mut self) { let here = self.a.at(); self.resume(here) }
 
+    /// The next instruction changes memory in one step for other processors too.
+    fn lock(&mut self) { if self.mode.many { self.a.byte(0xf0) } }
+
     fn atomic(&mut self, i: u32) -> bool {
         let (t, n, s, size, op) = (bits(i, 0, 5), bits(i, 5, 5), bits(i, 16, 5), bits(i, 30, 2), bits(i, 12, 4));
         let bytes = 1usize << size;
@@ -1340,7 +1392,23 @@ impl<'a> Block<'a> {
         self.unaligned(RCX, bytes);
         if ordered { self.load_x(t, bytes, None, guest(RCX, 0)); self.resume_unaligned(); return true }
         let m = self.moved(RCX);
-        // Interrupts come only between blocks, so with one processor a load and a store are atomic.
+        // What the host has an instruction for.
+        if self.mode.many && (op == 8 || op == 0 || op < 4 && t == 31) {
+            self.copy(true, s, R11);
+            if op == 1 { self.a.unary(2, true, R11) }
+            self.may_fault();
+            match op {
+                8 => self.a.xchg(bytes, m, R11),
+                0 => { self.lock(); self.a.xadd(bytes, m, R11) }
+                _ => { self.lock(); self.a.alu_to([ADD, AND, XOR, OR][op as usize], bytes, m, R11) }
+            }
+            if bytes < 4 { self.a.load(bytes, R11, R11) }
+            self.set(t, R11);
+            self.resume_unaligned();
+            return true
+        }
+        // Interrupts come only between blocks, so with one processor a load and a store are atomic. With more it is tried until nobody came between.
+        let again = self.a.at();
         self.may_fault();
         self.a.load(bytes, RAX, m);
         match op {
@@ -1359,12 +1427,19 @@ impl<'a> Block<'a> {
             }
         }
         self.may_fault();
-        self.a.store(bytes, m, R11);
+        if self.mode.many {
+            self.lock();
+            self.a.cmpxchg(bytes, m, R11);
+            let s = self.a.jcc(NE);
+            self.a.back(s, again)
+        } else { self.a.store(bytes, m, R11) }
         self.set(t, RAX);
         self.resume_unaligned();
         true
     }
 }
+
+const MFENCE: [u8; 3] = [0x0f, 0xae, 0xf0];
 
 /// `dc cvac` and its like, without the first part of the name.
 const C_CVAC: u32 = key(0, 3, 7, 10, 1);

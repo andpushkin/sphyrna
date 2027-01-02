@@ -14,7 +14,7 @@ It never needs root. [Website](https://andpushkin.github.io/sphyrna/) · [speed 
 | **arm64** machines, **without KVM** | translated | interpreted (`--interp`), slow |
 
 Translated arm64 machines build a Linux kernel 5.5 times as fast as those of QEMU without KVM, and other jobs 2 to 20 times as fast
-([what was measured](#speed), with one processor each). QEMU has no KVM for a machine of the
+([what was measured](#speed), with one processor each; with eight the kernel takes 6.1 times as long in QEMU). QEMU has no KVM for a machine of the
 other architecture. The aim is the flexibility of QEMU/KVM with, where the workload allows it, the speed of box86/box64.
 
 ```sh
@@ -79,6 +79,7 @@ kernel boots ([details](docs/STATUS.md#a-kernel-built-in-an-arm64-container-on-x
 | | processors | build | 7-Zip | boot |
 |---|---|---|---|---|
 | **sphyrna**, Docker in a machine, with KVM | 1 | **518 s** | **31 s** | **0.12 s** |
+| **sphyrna**, the same | 8 | **124 s** | **25 s** | 0.22 s |
 | QEMU, the same machine, without KVM | 1 | 2,875 s | 65 s | 0.22 s |
 | QEMU, the same machine, without KVM | 8 | 760 s | 104 s | 0.30 s |
 | QEMU, the same machine, with KVM | | refuses: its KVM here is for x86-64 only | | |
@@ -86,7 +87,7 @@ kernel boots ([details](docs/STATUS.md#a-kernel-built-in-an-arm64-container-on-x
 | QEMU for single programs (binfmt), the computer's Docker | 8 | 486 s | 210 s | cannot |
 | no emulator: an x86-64 cross compiler | 1 | 209 s | 20 s | |
 
-With eight processors, QEMU for single programs builds a little faster than sphyrna with its one: arm64 machines on x86-64 have only one so far.
+With eight processors sphyrna builds 3.9 times as fast as QEMU for single programs, and 6.1 times as fast as QEMU's machine.
 
 - **Measured with:** Core Ultra 7 155H, Linux 7.0.0-56-generic on the host, QEMU 8.2.2, Linux 6.18.71 built by GCC 13.3.0, minimal configuration
 - **Again:** `tests/bench/kernel_build_host_x86-64.sh`

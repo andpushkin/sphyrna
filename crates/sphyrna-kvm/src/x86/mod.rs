@@ -1,5 +1,8 @@
 //! arm64 machines on x86-64: the guest's code is translated, and what comes out runs in a KVM machine, where it has page tables of its
 //! own. So the processor finds the guest's addresses, not the translated code.
+//!
+//! Each processor of the guest has a thread, a KVM machine and translated code of its own, and nobody changes anything that another one uses. What they
+//! have to tell each other, that a page or code has changed, they do as `Cpu::settle` says.
 mod asm;
 mod simd;
 mod space;
@@ -11,7 +14,7 @@ pub(crate) mod vm;
 
 use crate::numbers::{control, page_slot, slot, CALL_SLOTS, JUMP_SLOTS, PAGE_SLOTS};
 use space::{Space, HIGH, LOW};
-use sphyrna_arm::{bits, finish, signed, step, Cpu, Note, Sys};
+use sphyrna_arm::{attend, bits, finish, signed, step, Cpu, Note, Sys};
 use sphyrna_mem::{End, Ram};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -309,7 +312,7 @@ impl Engine {
         let el1 = c.el != 0;
         let high = el1 && w == Which::Kernel && c.pc >> 55 & 1 != 0;
         let zero = el1 || c.sys.sctlr >> 14 & 1 != 0;
-        let mode = Mode { el: c.el as u8, fp: c.sys.fp_allowed(c.el), slow: c.fpcr & !(3 << 22) != 0, counter: el1 || c.sys.counter_allowed(), zero, second: high && self.kernel == 1, fixed: high.then_some(c.pc & !4095) };
+        let mode = Mode { el: c.el as u8, fp: c.sys.fp_allowed(c.el), slow: c.fpcr & !(3 << 22) != 0, counter: el1 || c.sys.counter_allowed(), zero, second: high && self.kernel == 1, many: c.sys.many(), fixed: high.then_some(c.pc & !4095) };
         // Linux may have two numbers for an address space, one for itself.
         let user = *self.user.get_or_insert_with(|| self.spaces.iter().find(|s| s.asid.is_some_and(|a| a ^ c.sys.asid() < 2) && s.from == c.sys.ttbr[0] & 0xffff_ffff_fffe).map_or(NOBODY, |s| s.user_tag));
         let s = self.space(w);
@@ -402,7 +405,7 @@ fn fold(c: &mut Cpu) {
     *m &= !0x3f
 }
 
-/// Memory for a processor in the machine.
+/// A processor of the guest. The thread that makes it has to run it.
 pub struct Processor { vm: Vm, cpu: *mut Cpu }
 
 impl Processor {
@@ -456,11 +459,7 @@ fn gs_is_enough() -> bool {
 
 fn go(e: &mut Engine, c: &mut Cpu, pending: &AtomicU64) -> End {
     loop {
-        if c.sys.asked || pending.load(Relaxed) != 0 {
-            pending.store(0, SeqCst);
-            c.poll();
-            if let Some(end) = c.sys.bus.over() { return end }
-        }
+        if c.sys.asked || pending.load(Relaxed) != 0 { if let Some(end) = attend(c, pending) { return end } }
         c.interrupt();
         if !c.sys.notes.is_empty() { e.notes(&mut c.sys) }
         // A kernel runs at low addresses only while it switches paging on, and uses high ones there too. No base of `gs` does for both.

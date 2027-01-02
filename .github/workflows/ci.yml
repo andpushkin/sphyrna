@@ -132,10 +132,11 @@ jobs:
         env:
           SPHYRNA: sphyrna
       - name: The same with four processors, and what they do to each other
-        # On x86-64 the translator for arm64 has one processor only.
-        if: matrix.guest == 'x86-64' || matrix.arch == 'arm64'
         run: |
-          if [ ${{ matrix.guest }} = arm64 ]; then cc="gcc -march=armv8.1-a -DORDERED"; else
+          if [ ${{ matrix.guest }} = arm64 ]; then
+            [ ${{ matrix.arch }} = arm64 ] || sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+            cc="aarch64-linux-gnu-gcc -march=armv8.1-a -DORDERED"
+          else
             [ ${{ matrix.arch }} = amd64 ] || sudo apt-get install -y gcc-x86-64-linux-gnu
             cc="x86_64-linux-gnu-gcc -mcx16"
           fi

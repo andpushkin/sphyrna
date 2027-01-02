@@ -101,8 +101,8 @@ def measure(a):
             line = "console=ttyS0 quiet mitigations=off panic=-1"
             command = ["boot", "--memory", "512", "--kernel", ubuntu_kernel(kind), "--initrd", at("first-" + kind), "--append"]
             groups["machine " + guest] = ([at("parts")], [*command, line], one)
-            # On x86-64 the host's Linux has the processors of x86-64 machines, and arm64 machines have only one.
-            if arm and four: groups[f"machine {guest} with 4 processors"] = ([at("parts"), "together"], [*command, line + " -- together", "--cpus", "4"], four)
+            # On x86-64 the processors of x86-64 machines are the business of the host's Linux.
+            if four and (arm or guest == "arm64"): groups[f"machine {guest} with 4 processors"] = ([at("parts"), "together"], [*command, line + " -- together", "--cpus", "4"], four)
         for group, (own, arguments, cpu) in groups.items():
             if a.only and a.only not in group: continue
             native = run(own, cpu)

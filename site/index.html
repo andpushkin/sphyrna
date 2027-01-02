@@ -149,7 +149,7 @@ sudo dnf install sphyrna</code></pre>
       <tr><th>7-Zip, 60 MB</th><td>31 s</td><td>65 s</td><td>2.1×</td></tr>
     </tbody>
   </table></div>
-  <p class="after note">Core Ultra 7 155H, Linux 7.0.0-56-generic, QEMU 8.2.2 without KVM: QEMU cannot use KVM for a machine of another architecture. Given eight processors, QEMU builds the kernel in 760 s. Try it yourself with <code>tests/bench/kernel_build_host_x86-64.sh</code> and <code>shell_host_x86-64.sh</code>.</p>
+  <p class="after note">Core Ultra 7 155H, Linux 7.0.0-56-generic, QEMU 8.2.2 without KVM: QEMU cannot use KVM for a machine of another architecture. With eight processors each, sphyrna builds the kernel in 124 s and QEMU in 760 s. Try it yourself with <code>tests/bench/kernel_build_host_x86-64.sh</code> and <code>shell_host_x86-64.sh</code>.</p>
   <p class="after">x86-64 containers on x86-64 are as fast as with the Docker of the computer: a Python loop takes 0.96 s instead of 0.94 s.</p>
   <p class="after">CI measures each change of the code: see <a href="speed.html">the speed of every commit</a> as graphs.</p>
 </section>
@@ -158,7 +158,7 @@ sudo dnf install sphyrna</code></pre>
   <h2>Good to know</h2>
   <div class="three">
     <div><h3>It is young</h3><p>What works and what does not is written down, with how it was tested, in <a href="https://github.com/andpushkin/sphyrna/blob/main/docs/STATUS.md">the status</a>.</p></div>
-    <div><h3>One processor</h3><p>A translated machine has one processor. Only machines of the computer's own kind can have more.</p></div>
+    <div><h3>Several processors</h3><p>A machine has one processor unless <code>--cpus</code> says more. On x86-64 that needs KVM to be fast: without it machines are interpreted.</p></div>
     <div><h3>No sandbox for programs</h3><p>A single program runs with all rights of the user who starts it. Use a machine or a container for what you do not trust.</p></div>
   </div>
 </section>
