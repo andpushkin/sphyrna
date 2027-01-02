@@ -192,7 +192,19 @@ virtio on PCI would save these two stops as well. It is much more work, so it is
 - The installer is made with **Inno Setup 7** (decided by Andrei on 2027-01-02), its 64-bit edition. It needs no administrator: it installs for this user, or for all if that is chosen.
   It puts `sphyrna` into the `PATH`, and the uninstaller takes out exactly that again. If the Windows Hypervisor Platform is missing, it offers to switch that on,
   which asks for an administrator and needs a restart. Images and disks of the user are never touched.
+- What belongs to one kind of package is in a folder of its own: `packaging/{deb,rpm,windows}`. Every kind is made for arm64 and x86-64 (decided by Andrei on 2027-01-02).
 - Neither is signed, so Windows may warn about them after a download. The README says that.
+
+### arm64 Windows
+
+Wanted, and not part of this first version. What was tried on 2027-01-02 with `cargo check --target aarch64-pc-windows-gnullvm`:
+
+- Memory, disks, network, terminal, firmware, devices and both interpreters compile without a change.
+- The translator (`sphyrna-jit`), which makes x86-64 machines fast on arm64, uses Linux's `mmap` and signals, and needs a version for Windows.
+- arm64 machines at full speed need an engine with WHPX for arm64, as `sphyrna_kvm::native` is one with KVM.
+- There is no arm64 Windows here to measure on. CI has runners for it; whether they offer the hypervisor is to be found out.
+
+A package that only interprets would work but be slow, which is not what this is for, so there is none until the translator works there.
 
 ## Tests
 

@@ -10,7 +10,7 @@ name: Page
 on:
   push:
     branches: [main]
-    paths: [site/**, packaging/*-repo.sh, .github/workflows/pages.yml]
+    paths: [site/**, packaging/*/repo.sh, .github/workflows/pages.yml]
   # By ci.yml after each release, or by hand
   workflow_dispatch:
 
@@ -48,8 +48,8 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils createrepo-c rpm
           gh release download --pattern '*.deb' --pattern '*.rpm' --dir packages
-          packaging/apt-repo.sh site/apt packages/*.deb
-          packaging/rpm-repo.sh site/rpm packages/*.rpm
+          packaging/deb/repo.sh site/apt packages/*.deb
+          packaging/rpm/repo.sh site/rpm packages/*.rpm
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Install from them before anybody else does

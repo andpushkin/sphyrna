@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds a signed rpm repository, for dnf and zypper, from .rpm files. The workflow "Page" publishes it with the website.
 #
-#   packaging/rpm-repo.sh FOLDER FILE.rpm...
+#   packaging/rpm/repo.sh FOLDER FILE.rpm...
 #
 # FOLDER is replaced. Needs createrepo_c, rpmsign (rpm), and gpg with one secret key without a passphrase, or its fingerprint in
 # GPG_KEY_ID. The key must be RSA: rpm before 4.16 knows no EdDSA.
@@ -13,7 +13,7 @@
 #   index.html                               how to use it
 set -euo pipefail
 
-out=${1:?usage: rpm-repo.sh FOLDER FILE.rpm...}
+out=${1:?usage: packaging/rpm/repo.sh FOLDER FILE.rpm...}
 shift
 [ $# -gt 0 ] || { echo "no .rpm files"; exit 1; }
 url=${RPM_REPO_URL:-https://andpushkin.github.io/sphyrna/rpm}
