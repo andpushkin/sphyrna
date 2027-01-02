@@ -250,7 +250,7 @@ function draw(all) {
   $("panels").replaceChildren(...lines.map(s => panel(s, scale(s), shown, measure)));
   $("what").textContent = measure == "native"
     ? "100 % is the speed of the same source on that computer without sphyrna. GitHub gives another computer each time, so jumps here often come from the computer and not from the commit."
-    : `How much faster all of it became since the commit before the first one shown. Each commit is measured against the one before it on the same computer, and these changes are multiplied. ${group ? "" : "A graph is the geometric mean of its tests: choose a kind of work to see each. "}Higher is better. Each graph has a scale of its own.`;
+    : `How much faster all of it became since the commit before the first one shown. Each commit is measured against the one before it on the same computer, and these changes are multiplied. ${group ? "" : "A graph is the geometric mean of its tests: choose a kind of work to see each. "}Higher is better. Each graph has a scale of its own. The errors of all measurements are multiplied too: a jump with a mark is real, but a slow drift of ${group ? "a single test can be 20 % wrong" : "a few percent can be nothing"}.`;
 
   const changed = shown.toReversed().flatMap(c => c.tests.filter(t => ["slower", "faster", "fails"].includes(t.verdict) && (!group || nameOf(t) == group)).map(t => [c, t]));
   const row = (cell, ...c) => make("tr", {}, ...c.map(v => make(cell, {}, v)));

@@ -5,7 +5,8 @@ CI measures each commit on `main` that changes the code, and keeps the results o
 Nothing is ever written to `main`.
 
 **As graphs:** <https://andpushkin.github.io/sphyrna/speed.html>. The page (`site/speed.html`) reads those files whenever somebody opens it, those of the last twelve months, so nothing has to be published for it.
-It multiplies the changes of all commits, each measured on one computer, so it also shows many small losses that are below the limit one by one.
+It multiplies the changes of all commits, each measured on one computer. The errors of the measurements are multiplied too. After 30 commits the graph of one test (`pages`, x86-64 machine on arm64) said
+20 % slower than 0.4.1, and a direct comparison of both on a phone 14 % faster. So a slow drift is a reason to compare two versions directly, as [below](#by-hand), and no result.
 
 In a pull request the same is a comment: what became slower, what faster, and a table of all tests. The check "Slower than before?" fails if something became slower,
 and `main` requires it: such a pull request does not merge by itself. A new feature may be worth it, and then the owner merges it by hand, with `gh pr merge --admin --rebase`.
@@ -20,7 +21,7 @@ A test became slower if it takes 7 % more time **and** each of its five rounds w
 If something looks slower, its group is measured five times more, and then all ten rounds have to be slower. Both are built in the same folder, so that the same code gives the same program.
 A group of tests became slower if their geometric mean takes 4 % more time. So a small loss in many places is seen too.
 
-Small losses in many commits, each below the limit, are not reported. The graphs do show them. The column "of native" does so only roughly, because of the different computers.
+Small losses in many commits, each below the limit, are not reported. The graphs and the column "of native" give only a hint of them: the first add up errors, the second is from different computers.
 
 | Group | Runs on | What |
 |---|---|---|
