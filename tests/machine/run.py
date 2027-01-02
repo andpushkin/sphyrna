@@ -3,7 +3,7 @@
 
    tests/machine/run.py x86-64|arm64     what kind of machine
 
-   SPHYRNA  the program to test, by default target/release/sphyrna
+   SPHYRNA  the program to test, by default target/release/sphyrna. In WSL this can be sphyrna.exe: see windows.py
    CPUS     how many processors the machine has, by default 1
    PROGRAMS programs without libraries that the machine shall run as well, each with the argument 0.5; they end with 0 if all is well
    LIMIT    how many seconds all of it may take, by default 400
@@ -12,12 +12,13 @@ Half of the checks are in `inside.py`, which is the first program of the machine
 of the network and the disks. Needs curl. Images are kept in target/machine."""
 import hashlib, http.server, os, random, re, socket, subprocess, sys, threading, time
 from download import UBUNTU, WORK, fetch, ubuntu_kernel
+from windows import WINDOWS, near, path, through, work
 START = os.getcwd()
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 KIND = {"x86-64": "amd64", "arm64": "arm64"}.get(sys.argv[1] if len(sys.argv) == 2 else "") or sys.exit(__doc__)
 # What a run writes. Each kind has its own, so that several can run at the same time.
-OWN = os.path.join(WORK, KIND + os.environ.get("CPUS", "1"))
+OWN = os.path.join(work() if WINDOWS else WORK, KIND + os.environ.get("CPUS", "1"))
 SPHYRNA = os.environ.get("SPHYRNA", os.path.join(ROOT, "target/release/sphyrna"))
 CPUS = int(os.environ.get("CPUS", 1))
 LIMIT = float(os.environ.get("LIMIT", 400))
@@ -54,13 +55,15 @@ def check(name, good, what=""):
     results.append(name)
     if not good: failed.append(name)
     print(f"{'ok    ' if good else 'FAILED'}  {name}{'' if good or not what else ': ' + str(what)}", flush=True)
-def through_the_door(path):
+def through_the_door(door):
     """A connection from here into the machine. It answers with the sum of what it got."""
     try:
-        with socket.socket(socket.AF_UNIX) as s:
-            s.settimeout(60); s.connect(path); s.sendall(DATA[:8 * MIB]); s.shutdown(socket.SHUT_WR)
-            answer = b""
-            while b := s.recv(4096): answer += b
+        if WINDOWS: answer = through(door, DATA[:8 * MIB])
+        else:
+            with socket.socket(socket.AF_UNIX) as s:
+                s.settimeout(60); s.connect(door); s.sendall(DATA[:8 * MIB]); s.shutdown(socket.SHUT_WR)
+                answer = b""
+                while b := s.recv(4096): answer += b
         check("a connection into the machine", answer.decode() == hashlib.sha256(DATA[:8 * MIB]).hexdigest(), answer)
     except OSError as e: check("a connection into the machine", False, e)
 
@@ -81,14 +84,18 @@ def main():
     script = disk("script", f"SETTINGS = {settings!r}\nexec(compile(SETTINGS['files']['inside.py'], 'inside.py', 'exec'))\n".encode())
     more = []
     for p in programs:
-        with open(os.path.join(START, p), "rb") as f: more += ["--disk", disk("program-" + os.path.basename(p), f.read()) + ",ro"]
-    raw, files_disk, door = disk("raw", b"", 64 * MIB), disk("files", b"", 256 * MIB), os.path.join(OWN, "door")
-    if os.path.exists(door): os.remove(door)
+        with open(os.path.join(START, p), "rb") as f: more += ["--disk", path(disk("program-" + os.path.basename(p), f.read())) + ",ro"]
+    raw, files_disk, door = disk("raw", b"", 64 * MIB), disk("files", b"", 256 * MIB), "./door"
     # The socket is in the directory where this runs, since the path of a socket has to be short.
     os.chdir(OWN)
-    command = [SPHYRNA, "boot", "--memory", "1024", "--cpus", str(CPUS), "--net", "--forward", "./door=77", "--kernel", kernel, "--append",
+    if WINDOWS:
+        # There are no such sockets. A port that is free now.
+        from windows import ask
+        door = int(ask("powershell.exe", "-NoProfile", "-Command", "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start(); $l.LocalEndpoint.Port; $l.Stop()"))
+    elif os.path.exists(door): os.remove(door)
+    command = [SPHYRNA, "boot", "--memory", "1024", "--cpus", str(CPUS), "--net", "--forward", f"{door}=77", "--kernel", path(near(kernel)), "--append",
                "console=ttyS0 quiet root=/dev/vda rootfstype=squashfs ro mitigations=off net.ifnames=0 panic=-1 init=/usr/bin/python3 -- /dev/vdb",
-               "--disk", root + ",ro", "--disk", script + ",ro", "--disk", raw, "--disk", files_disk] + more
+               "--disk", path(near(root)) + ",ro", "--disk", path(script) + ",ro", "--disk", path(raw), "--disk", path(files_disk)] + more
     start = time.monotonic()
     p = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     late = threading.Event()
@@ -102,7 +109,7 @@ def main():
         elif m := re.search(r"TEST (ok|failed) (.*?)(?:: (.*))?$", l): check(m[2], m[1] == "ok", m[3]); last = "what comes after: " + m[2]
         elif m := re.search(r"TEST clock (\S+)", l): check("the time of day", abs(float(m[1]) - time.time()) < 5, m[1])
         elif m := re.search(r"TEST written (\S+)", l): written = m[1]
-        elif "TEST door" in l: visitor = threading.Thread(target=through_the_door, args=("door",)); visitor.start()
+        elif "TEST door" in l: visitor = threading.Thread(target=through_the_door, args=(door,)); visitor.start()
         elif m := re.search(r"TEST count (\d+)", l): count = int(m[1])
     code = p.wait(); limit.cancel()
     if visitor: visitor.join()

@@ -295,7 +295,7 @@ jobs:
     name: Windows
     needs: windows-build
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash
@@ -318,14 +318,6 @@ jobs:
           for n in 1 4; do python tests/bench/small.py run small ./sphyrna.exe --cpus $n || bad=1; done
           ROUNDS=1 SPHYRNA_STATS=1 python tests/bench/small.py run small ./sphyrna.exe || bad=1
           [ -z "${bad:-}" ]
-      - name: TEMPORARY, which ideas make it faster
-        if: always()
-        continue-on-error: true
-        run: |
-          export ROUNDS=2 LIMIT=40 SPHYRNA_STATS=1
-          t() { echo "TRY $1 cpus: $2"; SPHYRNA_TRY=$2 python tests/bench/small.py run small ./sphyrna.exe --cpus $1 | tail -25 || true; }
-          for v in none=1 pages watch pages,watch hv=bcb hv=7448bfb populate=400 populate=100; do t 1 $v; done
-          for v in none=1 watch pages,watch hv=bcb hv=7048bcb hv=7448bfb pages,watch,hv=7048bcb,populate=400; do t 4 $v; done
       - name: Install it, use it, uninstall it
         if: always()
         run: packaging/windows/test.sh dist/*-setup.exe

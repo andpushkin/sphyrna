@@ -131,20 +131,11 @@ pub struct Window {
     features: u64,
     /// Somebody calls `look` again and again after each call of the guest, and `work` in the end.
     pub watched: bool,
-    shown: Option<Shown>,
-}
-/// A page with what `read` says, for a guest that reads it without us.
-struct Shown(*mut u8);
-// SAFETY: it stays as long as the program, and only its window writes to it.
-unsafe impl Send for Shown {}
-impl Shown {
-    // SAFETY: only `Window` calls this, with places in the page.
-    fn put(&self, at: u64, v: u32) { unsafe { (self.0.add(at as usize) as *mut u32).write_volatile(v) } }
 }
 impl Window {
     pub fn new(device: Box<dyn Device>) -> Window {
         let queues = vec![Queue { size: MOST, ..Queue::default() }; device.queues()];
-        Window { device, queues, status: 0, interrupt: 0, select: 0, page: [0; 2], features: 0, watched: false, shown: None }
+        Window { device, queues, status: 0, interrupt: 0, select: 0, page: [0; 2], features: 0, watched: false }
     }
     fn offered(&self) -> u64 { self.device.features() | INDIRECT | EVENT_INDEX | VERSION_1 }
 
@@ -181,19 +172,8 @@ impl Window {
         let mut tell = false;
         for q in self.queues.iter_mut().filter(|q| q.ready) { tell |= q.wanted(ram, by_index) }
         self.interrupt |= tell as u32;
-        self.show_interrupt();
         tell
     }
-
-    /// A page with what `read` says, kept up to date from now on.
-    pub fn show(&mut self) -> std::io::Result<*mut u8> {
-        let p = sphyrna_host::memory::reserve(4096, &[0..4096], false)?;
-        self.shown = Some(Shown(p));
-        self.show_all();
-        Ok(p)
-    }
-    fn show_all(&mut self) { for at in (0..0x200).step_by(4) { let v = self.read(at, 4) as u32; if let Some(s) = &self.shown { s.put(at, v) } } }
-    fn show_interrupt(&self) { if let Some(s) = &self.shown { s.put(0x60, self.interrupt) } }
 
     pub fn read(&mut self, at: u64, size: usize) -> u64 {
         if at >= 0x100 { return (0..size as u64).fold(0, |v, k| v | (self.device.config(at - 0x100 + k) as u64) << (8 * k)) }
@@ -215,27 +195,21 @@ impl Window {
     }
     /// Whether to signal an interrupt.
     pub fn write(&mut self, at: u64, v: u32, ram: &Ram) -> bool {
-        match at {
-            0x50 => return if self.watched { self.look(ram).1 } else { self.work(ram) },
-            0x64 => { self.interrupt &= !v; self.show_interrupt() }
-            _ => { self.set(at, v); if self.shown.is_some() { self.show_all() } }
-        }
-        false
-    }
-    fn set(&mut self, at: u64, v: u32) {
         let half = |old: u64, high: bool| if high { old & 0xffff_ffff | (v as u64) << 32 } else { old & !0xffff_ffff | v as u64 };
         match at {
             0x14 => self.page[0] = v,
             0x24 => self.page[1] = v,
             0x20 => if self.page[1] < 2 { self.features = half(self.features, self.page[1] == 1) & self.offered() },
             0x30 => self.select = v as usize,
+            0x50 => return if self.watched { self.look(ram).1 } else { self.work(ram) },
+            0x64 => self.interrupt &= !v,
             0x70 => {
                 self.status = v;
                 if v == 0 { self.interrupt = 0; self.features = 0; self.queues.fill(Queue { size: MOST, ..Queue::default() }) }
                 if v & 4 != 0 { self.device.start(self.features) }
             }
             _ => {
-                let Some(q) = self.queues.get_mut(self.select) else { return };
+                let Some(q) = self.queues.get_mut(self.select) else { return false };
                 match at {
                     0x38 => if v.is_power_of_two() && v <= MOST { q.size = v },
                     0x44 => q.ready = v & 1 != 0,
@@ -246,6 +220,7 @@ impl Window {
                 }
             }
         }
+        false
     }
 }
 
@@ -496,35 +471,5 @@ mod tests {
         w.status = 0;
         guest.ask(&ram, &[(0x5000, 1)], &[]);
         assert_eq!((w.look(&ram), guest.taken(&ram)), ((false, false), None));
-    }
-
-    /// The page that the guest reads without us always says what `read` says.
-    #[test]
-    fn the_same_in_memory() {
-        let ram = Ram::new(1).unwrap();
-        let mut w = Window::new(Box::new(Echo(0)));
-        let page = w.show().unwrap() as *const u8;
-        let same = |w: &mut Window| {
-            for at in (0..0x200).step_by(4) {
-                // SAFETY: a page that stays as long as the program.
-                let there = unsafe { (page.add(at) as *const u32).read_volatile() };
-                assert_eq!(there as u64, w.read(at as u64, 4) & 0xffff_ffff, "{at:#x}")
-            }
-        };
-        same(&mut w);
-        let mut d = Driver::new(0x1000).0;
-        for (at, v) in [(0x14, 1), (0x24, 1), (0x20, 1), (0x14, 0), (0x30, 1), (0x30, 0), (0x38, 8), (0x80, 0x1000), (0x90, 0x2000), (0xa0, 0x3000), (0x44, 1), (0x70, 15)] { w.write(at, v, &ram); same(&mut w) }
-        // An interrupt by a call, by a look and by `work`, and the answer to each.
-        for k in 0..3 {
-            d.event(&ram, k);
-            d.ask(&ram, &[(0x5000, 2)], &[]);
-            assert!(match k { 0 => w.write(0x50, 0, &ram), 1 => w.look(&ram).1, _ => w.work(&ram) });
-            assert_eq!(w.read(0x60, 4), 1);
-            same(&mut w);
-            w.write(0x64, 1, &ram);
-            same(&mut w);
-        }
-        w.write(0x70, 0, &ram);
-        same(&mut w);
     }
 }
