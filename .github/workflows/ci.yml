@@ -16,7 +16,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  NFPM: 2.49.2
 
 jobs:
   test:
@@ -49,26 +48,19 @@ jobs:
 
   proofs:
     name: Proofs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal --no-self-update
       - uses: actions/cache@v5
-        id: anneal
         with:
           path: |
-            ~/.cargo/bin/cargo-anneal
-            ~/.cache/anneal
-          key: anneal-${{ runner.os }}-${{ runner.arch }}-0.2.0-alpha.19
-      - name: Install Anneal
-        if: steps.anneal.outputs.cache-hit != 'true'
-        run: cargo install cargo-anneal --version 0.2.0-alpha.19 --locked && cargo anneal setup
+            target/anneal/.cargo/bin/cargo-anneal
+            target/anneal/.cache/anneal
+          key: anneal-docker-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proofs/verify.sh', 'proofs/Dockerfile') }}
       - name: Anneal runs its tools in a sandbox of bubblewrap
-        run: |
-          sudo apt-get update && sudo apt-get install -y bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: proofs/verify.sh
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: proofs/docker.sh
 
   packages:
     name: Packages (${{ matrix.arch }})
@@ -76,32 +68,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: arm64, runner: ubuntu-24.04-arm, nfpm: arm64 }
-          - { arch: amd64, runner: ubuntu-24.04, nfpm: x86_64 }
+          - { arch: arm64, runner: ubuntu-26.04-arm }
+          - { arch: amd64, runner: ubuntu-26.04 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal --no-self-update
-      - name: Install nfpm
-        run: |
-          file=nfpm_${NFPM}_Linux_${{ matrix.nfpm }}.tar.gz
-          base=https://github.com/goreleaser/nfpm/releases/download/v$NFPM
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 5 -O "$base/$file" -O "$base/checksums.txt"
-          sha256sum --ignore-missing --strict -c checksums.txt
-          mkdir -p nfpm && tar xzf "$file" -C nfpm nfpm
-          echo "$PWD/nfpm" >>"$GITHUB_PATH"
       - run: packaging/build.sh
       - uses: actions/upload-artifact@v7
         with:
           name: packages-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
-      - name: What the test needs
-        run: |
-          sudo apt-get update
-          if [ ${{ matrix.arch }} = arm64 ]; then sudo apt-get install -y gcc-x86-64-linux-gnu; else sudo apt-get install -y cpio; fi
       - name: Install and use them on several distributions
         run: packaging/test.sh
 
@@ -112,10 +90,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { guest: x86-64, arch: arm64, runner: ubuntu-24.04-arm }
-          - { guest: arm64, arch: arm64, runner: ubuntu-24.04-arm }
-          - { guest: arm64, arch: amd64, runner: ubuntu-24.04 }
-          - { guest: x86-64, arch: amd64, runner: ubuntu-24.04 }
+          - { guest: x86-64, arch: arm64, runner: ubuntu-26.04-arm }
+          - { guest: arm64, arch: arm64, runner: ubuntu-26.04-arm }
+          - { guest: arm64, arch: amd64, runner: ubuntu-26.04 }
+          - { guest: x86-64, arch: amd64, runner: ubuntu-26.04 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -133,19 +111,13 @@ jobs:
           SPHYRNA: sphyrna
       - name: The same with four processors, and what they do to each other
         run: |
-          if [ ${{ matrix.guest }} = arm64 ]; then
-            [ ${{ matrix.arch }} = arm64 ] || sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-            cc="aarch64-linux-gnu-gcc -march=armv8.1-a -DORDERED"
-          else
-            [ ${{ matrix.arch }} = amd64 ] || sudo apt-get install -y gcc-x86-64-linux-gnu
-            cc="x86_64-linux-gnu-gcc -mcx16"
-          fi
-          for t in processors litmus; do $cc -O2 -static -pthread -o /tmp/$t tests/$t.c; done
+          if [ ${{ matrix.guest }} = arm64 ]; then cc="aarch64-linux-gnu-gcc -march=armv8.1-a -DORDERED"; else cc="x86_64-linux-gnu-gcc -mcx16"; fi
+          for t in processors litmus; do tests/docker.sh $cc -O2 -static -pthread -o target/$t tests/$t.c; done
           tests/machine/run.py ${{ matrix.guest }}
         env:
           SPHYRNA: sphyrna
           CPUS: 4
-          PROGRAMS: /tmp/processors /tmp/litmus
+          PROGRAMS: target/processors target/litmus
       - name: Machines on a bridge and on a network card
         run: sudo env PATH="$PATH" SPHYRNA=sphyrna tests/machine/bridge.py ${{ matrix.guest }}
       - name: Boot Alpine's CD with its own boot loader
@@ -172,8 +144,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: arm64, runner: ubuntu-24.04-arm }
-          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-26.04-arm }
+          - { arch: amd64, runner: ubuntu-26.04 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -204,30 +176,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: arm64, runner: ubuntu-24.04-arm, nfpm: arm64 }
-          - { arch: amd64, runner: ubuntu-24.04, nfpm: x86_64 }
+          - { arch: arm64, runner: ubuntu-26.04-arm }
+          - { arch: amd64, runner: ubuntu-26.04 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal --no-self-update
-      - name: Install nfpm
-        run: |
-          file=nfpm_${NFPM}_Linux_${{ matrix.nfpm }}.tar.gz
-          base=https://github.com/goreleaser/nfpm/releases/download/v$NFPM
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 5 -O "$base/$file" -O "$base/checksums.txt"
-          sha256sum --ignore-missing --strict -c checksums.txt
-          mkdir -p nfpm && tar xzf "$file" -C nfpm nfpm
-          echo "$PWD/nfpm" >>"$GITHUB_PATH"
       # What it is made of changes seldom, and takes most of the time.
       - uses: actions/cache@v5
         with:
           path: |
             gui/target
             target/packages/gui
-            ~/.cargo/registry
-          key: gui-${{ matrix.arch }}-${{ hashFiles('gui/Cargo.lock', 'gui/Dockerfile', 'packaging/build-gui.sh') }}
+            target/packages/cargo/registry
+          key: gui-${{ matrix.arch }}-${{ hashFiles('gui/Cargo.lock', 'gui/Dockerfile', 'packaging/Dockerfile') }}
       - run: gui/in-container.sh cargo test --locked --features driver
         env:
           RUSTFLAGS: -D warnings
@@ -335,7 +297,7 @@ jobs:
     name: Release
     if: github.ref_type == 'tag'
     needs: [test, x86-64, proofs, packages, machine, docker, gui, windows]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: write

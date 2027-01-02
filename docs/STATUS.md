@@ -632,7 +632,7 @@ with its kernel started by `--kernel`. By hand, without KVM: Linux 6.1 of Debian
 
 ## Packages
 
-`packaging/build.sh` builds all five for the computer's own architecture: `.deb`, `.rpm` and Arch Linux with a program for glibc 2.28 and later,
+`packaging/build.sh` needs nothing but Docker: compilers and tools are in `packaging/Dockerfile`. It builds all five for the computer's own architecture: `.deb`, `.rpm` and Arch Linux with a program for glibc 2.28 and later,
 Alpine and `.tar.gz` with a static one. `packaging/test.sh` installs them in containers of Debian 11 and stable, Ubuntu 22.04 and newest,
 AlmaLinux 8 and 10, Fedora, openSUSE, Arch Linux, Alpine and BusyBox, and uses each: for an x86-64 program on arm64, for a small arm64 machine on
 x86-64. CI does both for each commit. Arch Linux has no official image for arm64, so that package is built but not tested.
@@ -703,7 +703,7 @@ To prove one more function:
 2. Add its name to `roots` in `proofs/NAME/request.json`, and what it should do to `Spec.lean`.
 3. Run `proofs/ways.py NAME`. It writes `Ways.lean`: every way through each function and its result. Lean checks these, so the proof does
    not depend on the script.
-4. Say in `Proof.lean` why these results are what `Spec.lean` wants, and run `proofs/verify.sh`.
+4. Say in `Proof.lean` why these results are what `Spec.lean` wants, and run `proofs/docker.sh`.
 
 After a change of a function, steps 3 and 4 are needed again, also when both forms are right.
 

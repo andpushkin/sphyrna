@@ -301,7 +301,7 @@ cargo build --release && tests/programs.sh    # on arm64; needs gcc-x86-64-linux
 tests/machine/run.py arm64                    # boots Ubuntu and tests the whole machine; or x86-64
 tests/machine/image.py arm64                  # boots the image of a CD with its own boot loader; or x86-64
 tests/docker.sh cargo test --release --workspace    # the first two in a container that has all they need, as in CI
-proofs/verify.sh                              # on x86-64; needs Anneal, which takes 4 GB
+proofs/docker.sh                              # on x86-64; installs Anneal the first time, which takes 4 GB
 ```
 
 Some unit tests run on arm64 only, others on x86-64 with `/dev/kvm` only; [docs/STATUS.md](docs/STATUS.md#unit-tests) says which.
