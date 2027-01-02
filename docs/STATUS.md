@@ -575,6 +575,8 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 | `sphyrna-a64` | 3 | an assembler, the definition of logical immediates | everywhere; the assembler on arm64 only |
 | `sphyrna-mem`, `sphyrna` | 9, 6 | | everywhere; one of `sphyrna` on arm64 |
 
+CI runs them on Ubuntu 26.04 for both architectures: `tests/docker.sh` is a container of it, and the computer that runs the container has it too, so its kernel is that of 26.04.
+
 QEMU's user mode runs the tests for arm64 on x86-64, but not those of `sphyrna-jit`: they need `process_vm_readv`, which it does
 not have. Ubuntu for arm64 under `sphyrna boot` runs those as well.
 

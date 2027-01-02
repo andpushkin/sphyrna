@@ -21,7 +21,7 @@ env:
 jobs:
   test:
     name: Test
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 20
     env:
       RUSTFLAGS: -D warnings
@@ -36,7 +36,7 @@ jobs:
 
   x86-64:
     name: Test on x86-64
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
       RUSTFLAGS: -D warnings
