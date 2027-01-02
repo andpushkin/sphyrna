@@ -80,16 +80,20 @@ jobs:
         run: sudo chmod 666 /dev/kvm
       - name: Build both
         run: |
+          # In the same place, as a program contains the names of its sources: the same code has to become the same program.
+          git worktree add --detach target/speed/tree "$OLD"
           for k in old new; do
-            commit=$NEW; [ $k = new ] || commit=$OLD
-            git worktree add --detach "target/speed/$k" "$commit"
-            tests/docker.sh cargo build --release --locked -p sphyrna --manifest-path "target/speed/$k/Cargo.toml" --target-dir "target/speed/$k-build"
+            [ $k = old ] || git -C target/speed/tree checkout --detach "$NEW"
+            tests/docker.sh cargo build --release --locked -p sphyrna --manifest-path target/speed/tree/Cargo.toml --target-dir target/speed/build
+            mkdir "target/speed/$k"
+            find target/speed/build/release -maxdepth 1 -type f -executable -name 'sphyrna*' -exec cp -t "target/speed/$k" {} +
           done
+          sha256sum target/speed/{old,new}/*
       - name: Measure them by turns
         run: |
           tests/docker.sh tests/bench/history.py measure --out target/speed/result.csv --commit "$NEW" --parent "$OLD" \
             --date "$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$NEW")" \
-            target/speed/old-build/release/sphyrna target/speed/new-build/release/sphyrna
+            target/speed/old/sphyrna target/speed/new/sphyrna
       - run: tests/bench/history.py report target/speed/result.csv >>"$GITHUB_STEP_SUMMARY" || [ $? = 3 ]
       - run: mv target/speed/result.csv "$NEW-${{ matrix.host }}.csv"
       - uses: actions/upload-artifact@v7
