@@ -12,4 +12,5 @@ libc.workspace = true
 rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+polling.workspace = true
 windows-sys.workspace = true

@@ -15,6 +15,8 @@ pub struct Event { pub id: u64, pub input: bool, pub output: bool }
 pub fn udp() -> std::io::Result<std::net::UdpSocket> {
     let s = std::net::UdpSocket::bind("0.0.0.0:0")?;
     s.set_nonblocking(true)?;
+    #[cfg(windows)]
+    system::no_answers(&s)?;
     Ok(s)
 }
 
@@ -142,6 +144,31 @@ mod tests {
         let Ok(s) = Stream::connect(a, &w, 7) else { return };
         event(&w, |e| e.output);
         assert!(s.connected().is_err());
+    }
+
+    /// Windows would report the answer that nobody is there as an error of the next call, which has nothing to do with it.
+    #[test]
+    fn a_closed_port_is_no_end_for_udp() {
+        let s = udp().unwrap();
+        let gone = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        s.send_to(b"x", gone).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(s.recv_from(&mut [0; 9]).unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+    /// What did not fit at once is no reason to forget that somebody waits for room.
+    #[test]
+    fn a_part_that_was_sent() {
+        let w = Waiter::new().unwrap();
+        let Some((s, mut other)) = pair(&w) else { return };
+        let b = vec![6; 64 << 20];
+        let mut n = 0;
+        loop {
+            match s.write(&b[n..]) { Ok(k) => { n += k; if k > 0 && n < b.len() { break } } Err(e) => { assert_eq!(e.kind(), ErrorKind::WouldBlock); break } }
+            if n == b.len() { eprintln!("not tested: this system takes all at once"); return }
+        }
+        w.wait(Duration::ZERO, &mut vec![]).unwrap();
+        other.read_exact(&mut vec![0; n]).unwrap();
+        event(&w, |e| e.output);
     }
 
     #[test]

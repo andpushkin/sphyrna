@@ -31,6 +31,7 @@ ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 rustix = { version = "1", features = ["event", "fs", "net", "process"] }
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock",
     "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Memory"] }
+polling = "3"
 
 [profile.release]
 debug = 1
