@@ -686,7 +686,8 @@ AlmaLinux 8 and 10, Fedora, openSUSE, Arch Linux, Alpine and BusyBox, and uses e
 x86-64. CI does both for each commit. Arch Linux has no official image for arm64, so that package is built but not tested.
 
 `packaging/windows/build.sh` makes the installer and the `.zip` for Windows, on Linux, and tries the installer with Wine. `packaging/windows/test.sh` installs it on a real Windows in CI, uses it and
-uninstalls it, and looks whether the feature of Windows is switched on and off again.
+uninstalls it, and looks whether the feature of Windows is switched on and off again. The icon of both is `packaging/windows/sphyrna.ico`, made from
+`gui/assets/logo.svg`; `crates/sphyrna/build.rs` puts it into `sphyrna.exe`.
 
 The [website](https://andpushkin.github.io/sphyrna/) is `site/index.html`. The workflow *Page* publishes it, together with an apt and an
 rpm repository of the newest release's packages (`packaging/deb/repo.sh`, `packaging/rpm/repo.sh`), after it has installed from both
