@@ -182,9 +182,7 @@ impl Engine {
     fn reset(&mut self, n: usize, asid: Option<u16>, from: u64) {
         let (tag, user_tag) = (self.new_tag(), self.new_user_tag());
         let s = &mut self.spaces[n];
-        s.clear();
-        s.code.clear();
-        s.large.clear();
+        s.forget();
         (s.asid, s.from, s.tag, s.user_tag) = (asid, from, tag, user_tag)
     }
     /// There are no more page tables: start again with empty ones.
@@ -193,8 +191,7 @@ impl Engine {
         if self.low.used == 0 { return }
         let tag = self.new_tag();
         let s = &mut self.low;
-        s.clear();
-        s.code.clear();
+        s.forget();
         (s.tag, s.used) = (tag, 0)
     }
     fn kernel_clear(&mut self) { for k in &mut self.kernels { k.clear() } }
@@ -447,7 +444,8 @@ impl Processor {
     }
 }
 
-fn run(c: &mut Cpu, pending: &AtomicU64) -> End {
+/// With nothing translated yet. Only inside of the machine.
+fn engine() -> Engine {
     let kernel = |root: u64, pcid, tag| Space { root, pcid, asid: None, from: 0, code: Map::default(), large: Default::default(), tag, user_tag: 0, used: 0 };
     let mut tags = sphyrna_mem::clock::host();
     let high = || { let t = vm::new_table().unwrap(); vm::add_window(t, true).and_then(|_| vm::add_direct(t)).unwrap(); t };
@@ -459,6 +457,10 @@ fn run(c: &mut Cpu, pending: &AtomicU64) -> End {
         spaces: vec![], now: 0, user: None, time: 0, tags, user_tags: 0, constants: first_constants(), fpcr: 0, gs: gs_is_enough(),
     };
     e.flush();
+    e
+}
+fn run(c: &mut Cpu, pending: &AtomicU64) -> End {
+    let mut e = engine();
     *vm::mxcsr() = control(0);
     go(&mut e, c, pending)
 }
