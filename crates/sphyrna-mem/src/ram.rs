@@ -1,7 +1,6 @@
 use crate::bounds::fits;
 use crate::Crew;
 use sphyrna_host::{disk::Image, memory::reserve, net::Stream, Slice};
-use std::os::fd::AsRawFd;
 use std::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::*};
 use std::sync::Mutex;
 
@@ -51,6 +50,11 @@ macro_rules! plain { ($($t:ty, $a:ty);*) => { $(impl Plain for $t {
 plain!(u8, AtomicU8; u16, AtomicU16; u32, AtomicU32; u64, AtomicU64);
 
 const HUGE: usize = 2 << 20;
+/// What the guest gave as an address is not RAM.
+#[cfg(unix)]
+fn nowhere() -> std::io::Error { std::io::Error::from_raw_os_error(libc::EFAULT) }
+#[cfg(windows)]
+fn nowhere() -> std::io::Error { std::io::ErrorKind::InvalidInput.into() }
 /// Devices are in the last GiB below 4 GiB. Memory that does not fit below them goes on after them.
 const GAP: std::ops::Range<u64> = 3 << 30..4 << 30;
 
@@ -143,7 +147,7 @@ impl Ram {
     /// The pieces as the kernel wants them, if all are RAM.
     fn vectors(&self, v: &[(u64, u32)]) -> std::io::Result<Vec<Slice>> {
         v.iter().map(|&(at, len)| Some(Slice { at: self.host(at, len as u64)?, len: len as usize }))
-            .collect::<Option<_>>().ok_or_else(|| std::io::Error::from_raw_os_error(libc::EFAULT))
+            .collect::<Option<_>>().ok_or_else(nowhere)
     }
     fn wrote_pieces(&self, v: &[(u64, u32)], mut left: u64) { for &(at, len) in v { let n = left.min(len as u64); self.wrote(at, n); left -= n } }
 
@@ -155,8 +159,9 @@ impl Ram {
         if !into_file { self.wrote_pieces(to, n as u64) }
         Ok(n)
     }
+    #[cfg(unix)]
     /// The same with anything that Linux has a number for. What has no places has no `offset`.
-    pub fn stream(&self, f: &impl AsRawFd, offset: Option<u64>, to: &[(u64, u32)], into_file: bool) -> std::io::Result<usize> {
+    pub fn stream(&self, f: &impl std::os::fd::AsRawFd, offset: Option<u64>, to: &[(u64, u32)], into_file: bool) -> std::io::Result<usize> {
         let v = self.vectors(to)?;
         // A `Slice` is the same as an `iovec`.
         let (fd, p, n) = (f.as_raw_fd(), v.as_ptr() as *const libc::iovec, v.len() as i32);
@@ -317,7 +322,8 @@ mod tests {
     #[test]
     fn files() {
         let r = Ram::new(1).unwrap();
-        let f = Image::from_file(std::fs::File::open("/proc/self/exe").unwrap());
+        let f = Image::from_file(sphyrna_host::disk::scratch(&std::env::temp_dir()).unwrap());
+        f.write_all_at(b"\x7fELF1234", 0).unwrap();
         r.watch(1, true);
         assert_eq!(r.transfer(&f, 0, &[(0x100, 4), (0x1000, 4)], false).unwrap(), 8);
         assert_eq!(r.read::<u32>(0x100), u32::from_le_bytes(*b"\x7fELF"));

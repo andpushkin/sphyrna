@@ -1,8 +1,12 @@
 //! `sphyrna boot`: a whole machine that runs a disk image, or a kernel.
-use crate::{bridge, fail};
+#[cfg(unix)]
+use crate::bridge;
+use crate::{fail, later};
 use sphyrna_host::disk::Image;
-use sphyrna_machine::net::{Bridge, Door, Nat};
-use sphyrna_machine::virtio::{Access, Block, Entropy, Net, Share};
+#[cfg(unix)]
+use sphyrna_machine::{net::Bridge, virtio::Share};
+use sphyrna_machine::net::{Door, Nat};
+use sphyrna_machine::virtio::{Access, Block, Entropy, Net};
 use sphyrna_machine::virtio::Device;
 use sphyrna_machine::{arm, Kick};
 use sphyrna_mem::{End, Ram};
@@ -11,7 +15,10 @@ use std::fs::File;
 use std::io::IsTerminal;
 use std::sync::Arc;
 
-const USAGE: &str = "usage: sphyrna boot IMAGE[,ro|,temporary] [OPTION]...                      a disk or a CD with a boot loader for UEFI, x86-64 or arm64\n       sphyrna boot --kernel FILE [--initrd FILE] [OPTION]...\noptions: [--append TEXT] [--memory MIB] [--cpus N] [--cpu v1|v2|v3] [--x87 f80|f64] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--bridge NETWORK[,MAC]] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]... [--publish DOCKERSOCKET]\n                 [--share NAME=DIRECTORY]...\nCtrl-A x stops the machine. Ctrl-A s changes between the screen and the serial port of an image.";
+#[cfg(unix)]
+pub const USAGE: &str = "usage: sphyrna boot IMAGE[,ro|,temporary] [OPTION]...                      a disk or a CD with a boot loader for UEFI, x86-64 or arm64\n       sphyrna boot --kernel FILE [--initrd FILE] [OPTION]...\noptions: [--append TEXT] [--memory MIB] [--cpus N] [--cpu v1|v2|v3] [--x87 f80|f64] [--interp]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--bridge NETWORK[,MAC]] [--forward SOCKET|[ADDRESS:]PORT=GUESTPORT]... [--publish DOCKERSOCKET]\n                 [--share NAME=DIRECTORY]...\nCtrl-A x stops the machine. Ctrl-A s changes between the screen and the serial port of an image.";
+#[cfg(windows)]
+pub const USAGE: &str = "usage: sphyrna boot IMAGE[,ro|,temporary] [OPTION]...                      a disk or a CD with a boot loader for UEFI, x86-64\n       sphyrna boot --kernel FILE [--initrd FILE] [OPTION]...\noptions: [--append TEXT] [--memory MIB] [--cpus N]\n                 [--disk FILE[,ro|,temporary]]... [--net] [--forward [ADDRESS:]PORT=GUESTPORT]...\nCtrl-A x stops the machine. Ctrl-A s changes between the screen and the serial port of an image.";
 
 /// What is around the processor, made once there is memory.
 pub type Devices = Box<dyn FnOnce(&Arc<Ram>, &Arc<Kick>) -> Vec<Box<dyn Device>>>;
@@ -30,6 +37,7 @@ pub fn main(args: impl Iterator<Item = OsString>, engine: Engine) -> ! {
     let (mut publish, mut lock, mut bridged) = (None, None, None);
     while let Some(a) = args.next() {
         let a = a.to_string_lossy().into_owned();
+        if cfg!(windows) { if let Some(m) = missing(&a) { later(m) } }
         let mut value = || args.next().unwrap_or_else(|| fail(&format!("{a} needs a value\n{USAGE}")));
         match a.as_str() {
             "--kernel" => kernel = Some(open(value())),
@@ -60,9 +68,13 @@ pub fn main(args: impl Iterator<Item = OsString>, engine: Engine) -> ! {
         Some(k) => if arm::boot::is_kernel(k) { "aarch64" } else { "x86_64" },
         None => disks.iter().find_map(|d| sphyrna_machine::uefi::guest(&Arc::new(Image::from_file(open(path_of(d).0.into())))).ok()?).map_or("x86_64", |g| g.architecture),
     };
+    #[cfg(windows)]
+    if guest == "aarch64" { fail("arm64 machines do not work on Windows yet") }
+    #[cfg(unix)]
     if engine.native && (o.interpret || guest != engine.guest || !kvm()) { crate::launch::module("machine", guest, given) }
     if guest != engine.guest { fail(&format!("this is for {guest}, and not for {}", engine.guest)) }
     // Nothing was touched until here, as a module begins again.
+    #[cfg(unix)]
     let bridged = bridged.map(|b| {
         // What makes this machine another one than the others here.
         let what = lock.clone().or_else(|| given.iter().skip_while(|a| *a != "--kernel").nth(1).cloned().filter(|_| disks.is_empty())).unwrap_or_else(|| path_of(&disks[0]).0.into());
@@ -87,12 +99,15 @@ pub fn main(args: impl Iterator<Item = OsString>, engine: Engine) -> ! {
         all.push(Box::new(Entropy::new().unwrap_or_else(|e| fail(&format!("no random numbers: {e}")))));
         if net || !doors.is_empty() {
             let n = Nat::new(kick.clone(), doors).unwrap_or_else(|e| fail(&format!("no network: {e}")));
+            #[cfg(unix)]
             if let Some(p) = publish { crate::docker::publish(p.into(), n.doors()) }
             all.push(Box::new(Net::new(n)));
         }
+        #[cfg(unix)]
         if let Some(((to, head), address)) = bridged {
             all.push(Box::new(Net::bridge(Bridge::new(kick.clone(), to, head).unwrap_or_else(|e| fail(&format!("no network: {e}"))), address)));
         }
+        #[cfg(unix)]
         for s in shares {
             let (tag, dir) = s.split_once('=').unwrap_or_else(|| fail(&format!("--share {s}: say NAME=DIRECTORY")));
             all.push(Box::new(Share::new(dir.as_ref(), tag).unwrap_or_else(|e| fail(&format!("{dir}: {e}")))));
@@ -112,6 +127,15 @@ pub struct Options {
     pub level: Option<String>, pub x87: Option<String>,
 }
 
+/// What this option is called, if only Linux has it until now. A value comes after `=`.
+fn missing(option: &str) -> Option<&'static str> {
+    match option.split_once('=').unwrap_or((option, "")) {
+        ("--forward", to) => to.contains(['/', '\\']).then_some("--forward with a path"),
+        (o, _) => ["--share", "--bridge", "--interp", "--publish"].into_iter().find(|m| *m == o),
+    }
+}
+
+#[cfg(unix)]
 /// Whether the processor can run machines itself. On x86-64 a missing KVM is an error and no reason to be slow.
 fn kvm() -> bool { cfg!(target_arch = "x86_64") || File::options().read(true).write(true).open("/dev/kvm").is_ok() }
 
@@ -147,6 +171,7 @@ fn with_reboot(mut line: String) -> String {
 }
 
 /// As `load`, for arm64.
+#[cfg(unix)]
 pub fn load_arm(m: &mut arm::Machine, kernel: Option<&File>, o: &Options) -> arm::boot::Start {
     let line = o.append.as_deref().unwrap_or(USUAL);
     match kernel {
@@ -162,13 +187,16 @@ fn open(p: OsString) -> File { File::open(&p).unwrap_or_else(|e| fail(&format!("
 fn door(s: &str) -> (Door, u16) {
     let (from, to) = s.rsplit_once('=').and_then(|(a, b)| Some((a, b.parse().ok()?))).unwrap_or_else(|| fail(&format!("--forward {s}: say where from and to, such as 8080=80")));
     let bad = |e| -> ! { fail(&format!("--forward {s}: {e}")) };
-    let door = if from.contains('/') {
+    if cfg!(windows) { if let Some(m) = missing(&format!("--forward={s}")) { later(m) } }
+    #[cfg(unix)]
+    if from.contains('/') {
         // Left over from a machine that ended.
         use std::os::unix::fs::FileTypeExt;
         let socket = std::fs::symlink_metadata(from).is_ok_and(|m| m.file_type().is_socket());
         if socket && std::os::unix::net::UnixStream::connect(from).is_err() { let _ = std::fs::remove_file(from); }
-        Door::Unix(std::os::unix::net::UnixListener::bind(from).unwrap_or_else(|e| bad(e)))
-    } else if from.contains(':') { Door::Tcp(std::net::TcpListener::bind(from).unwrap_or_else(|e| bad(e))) }
+        return (Door::Unix(std::os::unix::net::UnixListener::bind(from).unwrap_or_else(|e| bad(e))), to)
+    }
+    let door = if from.contains(':') { Door::Tcp(std::net::TcpListener::bind(from).unwrap_or_else(|e| bad(e))) }
     else { Door::Tcp(std::net::TcpListener::bind(("127.0.0.1", from.parse().unwrap_or_else(|_| fail(&format!("--forward {s}: which port?"))))).unwrap_or_else(|e| bad(e))) };
     (door, to)
 }
@@ -176,11 +204,18 @@ fn door(s: &str) -> (Door, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
 
     fn address(s: &str) -> (String, u16) {
-        let (Door::Tcp(l), to) = door(s) else { panic!("{s}: not a port") };
+        let (d, to) = door(s);
+        let l = match d { Door::Tcp(l) => l, #[cfg(unix)] _ => panic!("{s}: not a port") };
         (l.local_addr().unwrap().ip().to_string(), to)
+    }
+
+    #[test]
+    fn what_windows_cannot_do() {
+        for (a, what) in [("--share", "--share"), ("--bridge", "--bridge"), ("--interp", "--interp"), ("--publish", "--publish"),
+            ("--forward=/run/x=22", "--forward with a path"), ("--forward=C:\\x=22", "--forward with a path")] { assert_eq!(missing(a), Some(what), "{a}") }
+        for a in ["--net", "--disk", "--forward=8080=80", "--forward=0.0.0.0:8080=80"] { assert_eq!(missing(a), None, "{a}") }
     }
 
     #[test]
@@ -190,8 +225,10 @@ mod tests {
     }
 
     /// A socket that nobody listens on any more makes room for a new one.
+    #[cfg(unix)]
     #[test]
     fn sockets() {
+        use std::os::unix::net::UnixListener;
         let path = std::env::temp_dir().join(format!("sphyrna-door-{}", std::process::id()));
         drop(UnixListener::bind(&path).unwrap());
         let (d, to) = door(&format!("{}=22", path.display()));

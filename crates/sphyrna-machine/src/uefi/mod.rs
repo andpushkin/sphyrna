@@ -1044,7 +1044,6 @@ fn crc32(b: &[u8]) -> u32 { !b.iter().fold(!0, |c, x| (0..8).fold(c ^ *x as u32,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::File;
 
     /// A program in the format of UEFI: its code, and after that in the next page the address of its beginning.
     fn program(code: &[u8]) -> Vec<u8> { program_for(&X86, code) }
@@ -1067,8 +1066,7 @@ mod tests {
 
     /// A disk of 8 MiB in an unnamed file, with an EFI system partition (FAT16) that has these files in its root and one in \EFI\BOOT.
     pub(super) fn disk(loader: &[u8], more: &[(&str, &[u8])]) -> Disk {
-        use std::os::unix::fs::OpenOptionsExt;
-        let f = File::options().read(true).write(true).custom_flags(libc::O_TMPFILE).open(std::env::temp_dir()).unwrap();
+        let f = sphyrna_host::disk::scratch(&std::env::temp_dir()).unwrap();
         let (start, sectors) = (64u64, 16384u64);
         f.set_len((start + sectors) * SECTOR).unwrap();
         let f = Image::from_file(f);

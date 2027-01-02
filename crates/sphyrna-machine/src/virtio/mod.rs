@@ -2,11 +2,13 @@
 mod block;
 mod entropy;
 mod net;
+#[cfg(unix)]
 mod share;
 
 pub use block::{Access, Block};
 pub use entropy::Entropy;
 pub use net::Net;
+#[cfg(unix)]
 pub use share::Share;
 
 use sphyrna_mem::Ram;

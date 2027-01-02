@@ -62,7 +62,7 @@ impl Machine {
     pub fn native(memory: u64, processors: usize, raise: Box<dyn FnMut(u32) + Send>) -> std::io::Result<Machine> { Machine::with(memory, processors, Arc::default(), Carrier::Other(raise)) }
     fn with(memory: u64, processors: usize, kick: Arc<Kick>, carrier: Carrier) -> std::io::Result<Machine> {
         if memory > crate::MOST_MEMORY { return Err(std::io::Error::other("no more than 63 GiB of memory")) }
-        Ok(Machine { ram: Arc::new(Ram::new(memory)?), board: apic::Board::new(), serial: serial::Serial::new(kick.clone()),
+        Ok(Machine { ram: crate::memory(memory)?, board: apic::Board::new(), serial: serial::Serial::new(kick.clone()),
             kick, clock: 0, over: None, windows: vec![], disks: vec![], firmware: None, screen: None, pci: 0, processors, carrier, user: 0 })
     }
     /// The machine as each of its processors sees it. When all devices are there and the memory is filled.

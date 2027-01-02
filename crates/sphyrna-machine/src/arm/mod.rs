@@ -71,7 +71,7 @@ impl Machine {
 
     fn with(memory: u64, processors: usize, kick: Arc<Kick>, controller: Controller, kind: Interrupts) -> std::io::Result<Machine> {
         if memory > crate::MOST_MEMORY { return Err(std::io::Error::other("no more than 63 GiB of memory")) }
-        Ok(Machine { ram: Arc::new(Ram::new(memory)?), processors, controller, kind, user: 0,
+        Ok(Machine { ram: crate::memory(memory)?, processors, controller, kind, user: 0,
             serial: serial::Serial::new(kick.clone()), kick, over: None, windows: vec![], disks: vec![], firmware: None })
     }
     /// The machine as each of its processors sees it. When all devices are there and the memory is filled.

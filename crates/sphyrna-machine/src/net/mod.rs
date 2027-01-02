@@ -3,12 +3,14 @@
 //!
 //! The guest is 10.0.2.15, the router 10.0.2.2 and the name server 10.0.2.3, all by DHCP. The guest can
 //! reach what the host's user can, except the host itself by its loopback address.
+#[cfg(unix)]
 mod bridge;
 mod poll;
 mod tcp;
 
 use crate::kick::Kick;
 use crate::virtio::{gather, part, scatter, total, Piece, Queue};
+#[cfg(unix)]
 pub use bridge::Bridge;
 use poll::Poll;
 use sphyrna_host::net::{udp, Stream, Watched};
@@ -16,6 +18,7 @@ use sphyrna_mem::Ram;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::{ErrorKind, Result};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{atomic::Ordering::Relaxed, mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -30,7 +33,7 @@ const MAC: [u8; 6] = [0x52, 0x55, 10, 0, 2, 2];
 pub const CARD: [u8; 6] = [0x52, 0x54, 0, 0x5e, 0xa3, 1];
 
 /// Where connections into the guest come from.
-pub enum Door { Unix(UnixListener), Tcp(TcpListener) }
+pub enum Door { #[cfg(unix)] Unix(UnixListener), Tcp(TcpListener) }
 
 enum Change { Open(Door, u16), Close(u16) }
 /// Opens and closes doors while the machine runs, from any thread.
@@ -43,7 +46,7 @@ impl Doors {
 }
 
 /// A door that is watched.
-enum Open { Unix(Watched<UnixListener>), Tcp(Watched<TcpListener>) }
+enum Open { #[cfg(unix)] Unix(Watched<UnixListener>), Tcp(Watched<TcpListener>) }
 struct Port { socket: Watched<UdpSocket>, guest: Address, used: Instant }
 
 pub struct Nat {
@@ -109,6 +112,7 @@ impl Nat {
     fn open(&mut self, d: Door, port: u16) -> Result<()> {
         let id = self.id();
         let d = match d {
+            #[cfg(unix)]
             Door::Unix(l) => { l.set_nonblocking(true)?; Open::Unix(self.poll.waiter.watch(l, id)?) }
             Door::Tcp(l) => { l.set_nonblocking(true)?; Open::Tcp(self.poll.waiter.watch(l, id)?) }
         };
@@ -287,10 +291,11 @@ impl Nat {
     }
 
     fn accept(&mut self, id: u64) {
-        enum Caller { Unix(UnixStream), Tcp(TcpStream) }
+        enum Caller { #[cfg(unix)] Unix(UnixStream), Tcp(TcpStream) }
         while let Some((door, port)) = self.doors.get(&id) {
             let port = *port;
             let s = match door {
+                #[cfg(unix)]
                 Open::Unix(l) => match l.accept() { Ok((s, _)) => Caller::Unix(s), Err(_) => return l.again(true, false) },
                 Open::Tcp(l) => match l.accept() { Ok((s, _)) => Caller::Tcp(s), Err(_) => return l.again(true, false) },
             };
@@ -300,7 +305,7 @@ impl Nat {
             let guest = (GUEST, port);
             let Some(own) = (0..28000u32).map(|k| 32768 + ((id as u32 + k) % 28000) as u16).find(|p| !self.by_ends.contains_key(&(guest, (ROUTER, *p)))) else { return };
             let w = &self.poll.waiter;
-            let s = match s { Caller::Unix(s) => Stream::from_unix(s, w, id), Caller::Tcp(s) => Stream::from_tcp(s, w, id) };
+            let s = match s { #[cfg(unix)] Caller::Unix(s) => Stream::from_unix(s, w, id), Caller::Tcp(s) => Stream::from_tcp(s, w, id) };
             if let Ok(s) = s { self.keep(id, Flow::new(s, guest, (ROUTER, own), start, None)) }
         }
     }
