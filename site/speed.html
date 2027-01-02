@@ -1,0 +1,280 @@
+<!doctype html>
+<!-- https://andpushkin.github.io/sphyrna/speed.html, published by .github/workflows/pages.yml. It reads the files of the branch `benchmarks`
+     each time it is opened, so it is never out of date. What is in them: docs/SPEED_HISTORY.md. ?data=FOLDER reads them from another place. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>sphyrna: the speed of every commit</title>
+<meta name="description" content="How fast sphyrna is after each commit, measured by CI.">
+<link rel="canonical" href="https://andpushkin.github.io/sphyrna/speed.html">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%230b2b33' d='M0 0h16v16H0z'/%3E%3Cpath fill='%2341e0c8' d='M1 3h14v4H10v8H6V7H1z'/%3E%3C/svg%3E">
+<style>
+@font-face{font-family:"Hanken Grotesk";src:url(hanken-grotesk.woff2) format("woff2");font-weight:400 700;font-display:swap}
+:root{color-scheme:light dark;--bg:light-dark(#fbfdfd,#0a1b20);--ink:light-dark(#0b2b33,#e6f3f2);--soft:light-dark(#48646b,#9dbabd);--grid:light-dark(#e0eaeb,#1b3a42);--line:light-dark(#b9ced0,#2c4d55);--data:light-dark(#008f78,#1fae9e);--good:#0aac23;--bad:#dc3c3d}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Hanken Grotesk",system-ui,sans-serif}
+nav,main,footer{padding-inline:max(5vw,20px,(100vw - 1120px)/2)}
+nav{display:flex;flex-wrap:wrap;gap:4px 28px;align-items:center;padding-block:14px}
+nav b{margin-right:auto;font-size:19px}
+nav a{padding:10px 0}
+a{color:inherit;text-underline-offset:3px}
+main{padding-block:clamp(20px,3vw,44px) 64px}
+h1,h2,h3{font-weight:600;line-height:1.15;margin:0;text-wrap:balance}
+h1{font-size:clamp(32px,4.6vw,48px)}
+h2{font-size:26px;margin:56px 0 12px}
+h3{font-size:16px}
+p{margin:14px 0 0;max-width:72ch}
+.soft{color:var(--soft)}
+.filters{display:flex;flex-wrap:wrap;gap:12px 24px;margin:32px 0 20px}
+.filters label{display:grid;gap:4px;font-size:14px;color:var(--soft)}
+select{font:16px "Hanken Grotesk",system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;max-width:100%}
+:is(a,select,summary,svg,.wide):focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+.key{display:flex;flex-wrap:wrap;gap:4px 24px;font-size:14px;color:var(--soft);margin:0 0 16px;max-width:none}
+.key span{display:inline-flex;align-items:center;gap:7px}
+.panels{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:32px 36px}
+.panel header{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.panel output{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.panel small{display:block;color:var(--soft);font-size:14px}
+svg{display:block;width:100%;height:auto;overflow:visible}
+.panel svg{margin-top:8px;touch-action:pan-y}
+svg text{font:12px "Hanken Grotesk",system-ui,sans-serif;fill:var(--soft);font-variant-numeric:tabular-nums}
+.grid{stroke:var(--grid)}
+.ref{stroke:var(--soft);stroke-width:1.5;stroke-dasharray:6 4}
+.path{fill:none;stroke:var(--data);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.dot{fill:var(--data)}
+.ring{stroke:var(--bg);stroke-width:2}
+.faster{fill:var(--good)}.slower{fill:var(--bad)}
+.cross{stroke:var(--soft)}
+#tip{position:fixed;z-index:1;pointer-events:none;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-size:14px;line-height:1.4;max-width:300px;box-shadow:0 4px 16px #0003}
+#tip b{font-size:17px}
+#tip div+div{margin-top:3px}
+.wide{overflow-x:auto;margin-top:12px}
+table{border-collapse:collapse;font-size:15px;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:8px 20px 8px 0;border-top:1px solid var(--line);white-space:nowrap}
+th{font-weight:500}
+thead th{border:0;color:var(--soft);font-weight:400;vertical-align:bottom;white-space:normal}
+:is(th,td):first-child,.left :is(th,td){text-align:left}
+summary{cursor:pointer;font-size:20px;font-weight:600;margin-top:48px}
+code{font:.9em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+footer{padding-block:28px;display:flex;flex-wrap:wrap;gap:6px 28px;color:var(--soft)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<nav>
+  <b>sphyrna</b>
+  <a href="./">Website</a>
+  <a href="https://github.com/andpushkin/sphyrna/blob/main/docs/SPEED_HISTORY.md">How it is measured</a>
+  <a href="https://github.com/andpushkin/sphyrna/tree/benchmarks">All numbers</a>
+</nav>
+<main>
+  <h1>The speed of every commit</h1>
+  <p id="state" role="status">Loading the measurements…</p>
+  <noscript><p>The graphs need JavaScript. The same numbers are in <a href="https://github.com/andpushkin/sphyrna/tree/benchmarks">a table on GitHub</a>.</p></noscript>
+  <div id="all" hidden>
+    <div class="filters">
+      <label>Commits<select id="range"><option value="30">the last 30</option><option value="100">the last 100</option><option value="0">all</option></select></label>
+      <label>Work<select id="group"><option value="">all kinds</option></select></label>
+      <label>Shown as<select id="measure"><option value="chain">change of speed</option><option value="native">percent of native speed</option></select></label>
+    </div>
+    <p class="key">
+      <span><svg viewBox="0 0 12 12" style="width:12px"><path class="faster" d="M6 1l5 10H1z"/></svg>a test became faster</span>
+      <span><svg viewBox="0 0 12 12" style="width:12px"><path class="slower" d="M6 11L1 1h10z"/></svg>a test became slower, or fails</span>
+    </p>
+    <div class="panels" id="panels"></div>
+    <p class="soft" id="what"></p>
+    <h2>What became faster or slower</h2>
+    <p class="soft">Single tests that changed by more than 7 %, in every one of five rounds.</p>
+    <div class="wide" tabindex="0"><table class="left" id="changes"></table></div>
+    <details><summary>The graphs as a table</summary><div class="wide" tabindex="0"><table id="table"></table></div></details>
+  </div>
+</main>
+<div id="tip" hidden></div>
+<footer><span>MIT license</span><a href="https://github.com/andpushkin/sphyrna">Source</a></footer>
+
+<script type="module">
+const REPOSITORY = "https://github.com/andpushkin/sphyrna";
+const DATA = new URLSearchParams(location.search).get("data") ?? "https://raw.githubusercontent.com/andpushkin/sphyrna/benchmarks";
+const FIRST = [2027, 1], MONTHS = 12; // the first file there is, and how many are read at most
+const $ = id => document.getElementById(id);
+
+/** An element. What comes from a file only ever becomes text. */
+function make(name, attributes = {}, ...children) {
+  const svg = ["svg", "g", "path", "line", "circle", "text", "rect"].includes(name);
+  const e = svg ? document.createElementNS("http://www.w3.org/2000/svg", name) : document.createElement(name);
+  for (const [k, v] of Object.entries(attributes)) e.setAttribute(k, v);
+  e.append(...children);
+  return e;
+}
+const link = c => make("a", { href: `${REPOSITORY}/commit/${encodeURIComponent(c.id)}` }, make("code", {}, c.id.slice(0, 9)));
+const day = c => new Date(c.date).toLocaleDateString("en", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const percent = v => `${v.toFixed(Math.abs(v) < 99.95 ? 1 : 0)} %`;
+const signed = v => `${v < -0.05 ? "−" : v > 0.05 ? "+" : "±"}${Math.abs(v).toFixed(1)} %`;
+const time = ns => { const [n, unit] = [[1e9, "s"], [1e6, "ms"], [1e3, "µs"], [1, "ns"]].find(u => ns >= u[0]) ?? [1, "ns"]; return `${Number((ns / n).toPrecision(3))} ${unit}`; };
+
+/** No field of these files has a comma in it, except for names of processors, which are quoted then. */
+function parse(text) {
+  const rows = text.trim().split("\n").map(l => [...l.matchAll(/("(?:[^"]|"")*"|[^,]*)(?:,|$)/g)].map(m => m[1].replace(/^"|"$/g, "").replaceAll('""', '"')));
+  const names = rows.shift();
+  return rows.map(r => Object.fromEntries(names.map((n, k) => [n, r[k]])));
+}
+
+async function load() {
+  const now = new Date(), files = [];
+  for (let y = now.getUTCFullYear(), m = now.getUTCMonth() + 1; files.length < MONTHS && (y > FIRST[0] || y == FIRST[0] && m >= FIRST[1]); m == 1 ? (y--, m = 12) : m--)
+    files.unshift(`${y}-${String(m).padStart(2, "0")}.csv`);
+  const texts = await Promise.all(files.map(async f => {
+    const r = await fetch(`${DATA}/${f}`);
+    if (r.status == 404) return ""; // a month without a commit
+    if (!r.ok) throw new Error(`${f}: ${r.status}`);
+    return r.text();
+  }));
+  return texts.filter(Boolean).flatMap(parse);
+}
+
+/** The commits from old to new, each with its tests. Several can have the same date: then the parent comes first. */
+function commits(rows) {
+  const all = new Map();
+  for (const r of rows) {
+    if (!all.has(r.commit)) all.set(r.commit, { id: r.commit, parent: r.parent, date: r.date, tests: [] });
+    all.get(r.commit).tests.push(r);
+  }
+  const sorted = [], done = new Set();
+  const add = c => { if (done.has(c)) return; done.add(c); const p = all.get(c.parent); if (p && p.date == c.date) add(p); sorted.push(c); };
+  [...all.values()].sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0).forEach(add);
+  return sorted;
+}
+/** How many times as fast `time` is as `than`: the geometric mean of all tests that have both. */
+function faster(tests, time, than) {
+  const x = tests.filter(t => +t[time] && +t[than]).map(t => Math.log(t[than] / t[time]));
+  return x.length ? Math.exp(x.reduce((a, b) => a + b) / x.length) : null;
+}
+const nameOf = t => `${t.group}, on ${t.host}`;
+
+/** What one graph shows: for each commit its value, what it changed, and the tests that are behind it. */
+function series(name, shown, belongs, measure) {
+  let sum = 1;
+  const points = shown.map((commit, at) => {
+    const tests = commit.tests.filter(belongs);
+    if (!tests.length) return null;
+    const step = faster(tests, "nanoseconds", "before"), native = faster(tests, "nanoseconds", "native");
+    sum *= step ?? 1;
+    const value = measure == "native" ? native && native * 100 : (sum - 1) * 100;
+    const marked = v => tests.filter(t => v.includes(t.verdict));
+    return value == null ? null : { at, commit, value, step: step && (step - 1) * 100, native: native && native * 100, tests, up: marked(["faster"]), down: marked(["slower", "fails"]) };
+  }).filter(Boolean);
+  return { name, points };
+}
+
+/** Round numbers from below `low` to above `high`. */
+function ticks(low, high) {
+  const raw = (high - low) / 4, p = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 5, 10].find(s => s * p >= raw) * p;
+  const t = [];
+  for (let v = Math.floor(low / step) * step; v < high + step * 0.999; v += step) t.push(Math.round(v * 1e6) / 1e6);
+  return t;
+}
+
+const W = 340, H = 170, LEFT = 46, RIGHT = 10, TOP = 12, BOTTOM = 24;
+function panel({ name, points }, scale, shown, measure) {
+  const last = points.at(-1), label = measure == "native" ? percent : signed;
+  const x = k => shown.length > 1 ? LEFT + 8 + k * (W - LEFT - RIGHT - 8) / (shown.length - 1) : (LEFT + W - RIGHT) / 2;
+  const [low, high] = [scale[0], scale.at(-1)], y = v => TOP + (high - v) * (H - TOP - BOTTOM) / (high - low);
+  const svg = make("svg", { viewBox: `0 0 ${W} ${H}`, tabindex: 0, role: "img", "aria-label": `${name}: ${label(last.value)} after the newest of ${points.length} commits. The arrow keys go through them.` });
+  for (const t of scale) {
+    svg.append(make("line", { class: "grid", x1: LEFT, x2: W - RIGHT, y1: y(t), y2: y(t) }),
+      make("text", { x: LEFT - 8, y: y(t) + 4, "text-anchor": "end" }, measure == "native" ? `${t} %` : `${t > 0 ? "+" : t < 0 ? "−" : ""}${Math.abs(t)} %`));
+  }
+  const level = measure == "native" ? 100 : 0;
+  if (level >= low && level <= high) svg.append(make("line", { class: "ref", x1: LEFT, x2: W - RIGHT, y1: y(level), y2: y(level) }));
+  svg.append(make("text", { x: LEFT, y: H - 4 }, day(shown[0])));
+  if (day(shown[0]) != day(shown.at(-1))) svg.append(make("text", { x: W - RIGHT, y: H - 4, "text-anchor": "end" }, day(shown.at(-1))));
+  svg.append(make("path", { class: "path", d: points.map((p, k) => `${k ? "L" : "M"}${x(p.at).toFixed(1)} ${y(p.value).toFixed(1)}`).join("") }));
+  if (!last.up.length && !last.down.length) svg.append(make("circle", { class: "dot ring", r: 5, cx: x(last.at), cy: y(last.value) }));
+  for (const p of points) {
+    const [a, b] = [x(p.at), y(p.value)];
+    if (p.up.length) svg.append(make("path", { class: "faster ring", d: `M${a} ${b - 7}l6 11h-12z` }));
+    if (p.down.length) svg.append(make("path", { class: "slower ring", d: `M${a} ${b + (p.up.length ? 16 : 7)}l6 -11h-12z` }));
+  }
+  const cross = make("g", { visibility: "hidden" }, make("line", { class: "cross", y1: TOP, y2: H - BOTTOM }), make("circle", { class: "dot ring", r: 5 }));
+  svg.append(cross);
+
+  let now = points.length - 1;
+  const show = (k, left, top) => {
+    now = k;
+    const p = points[k], a = x(p.at);
+    cross.setAttribute("visibility", "visible");
+    cross.firstChild.setAttribute("x1", a); cross.firstChild.setAttribute("x2", a);
+    cross.lastChild.setAttribute("cx", a); cross.lastChild.setAttribute("cy", y(p.value));
+    const line = (...c) => make("div", {}, ...c), names = l => l.map(t => t.test + (t.verdict == "fails" ? " (fails)" : "")).join(", ");
+    const tip = $("tip");
+    tip.replaceChildren(line(make("b", {}, label(p.value)), measure == "native" ? " of native speed" : ` since ${day(shown[0])}`),
+      line(p.step == null ? "Measured for the first time" : `This commit: ${signed(p.step)}`), ...(p.native && measure != "native" ? [line(`${percent(p.native)} of native speed`)] : []),
+      ...(p.up.length ? [line("▲ faster: " + names(p.up))] : []), ...(p.down.length ? [line("▼ slower: " + names(p.down))] : []),
+      line(make("code", {}, p.commit.id.slice(0, 9)), `, ${day(p.commit)}`));
+    tip.firstChild.nextSibling.nextSibling?.classList.add("soft");
+    tip.hidden = false;
+    const box = svg.getBoundingClientRect(), t = tip.getBoundingClientRect();
+    left ??= box.left + a / W * box.width; top ??= box.top + y(p.value) / H * box.height;
+    tip.style.left = `${Math.max(8, left + 16 + t.width > innerWidth - 8 ? left - 16 - t.width : left + 16)}px`;
+    tip.style.top = `${Math.max(8, Math.min(innerHeight - t.height - 8, top - t.height / 2))}px`;
+  };
+  const hide = () => { cross.setAttribute("visibility", "hidden"); $("tip").hidden = true; };
+  const near = e => {
+    const box = svg.getBoundingClientRect(), a = (e.clientX - box.left) / box.width * W;
+    show(points.reduce((best, p, k) => Math.abs(x(p.at) - a) < Math.abs(x(points[best].at) - a) ? k : best, 0), e.clientX, e.clientY);
+  };
+  svg.addEventListener("pointermove", near);
+  svg.addEventListener("pointerdown", near);
+  svg.addEventListener("pointerleave", hide);
+  svg.addEventListener("focus", () => { if (svg.matches(":focus-visible")) show(now); });
+  svg.addEventListener("blur", hide);
+  svg.addEventListener("keydown", e => {
+    const to = { ArrowLeft: now - 1, ArrowRight: now + 1, Home: 0, End: points.length - 1 }[e.key];
+    if (e.key == "Escape") hide();
+    if (to === undefined) return;
+    e.preventDefault();
+    show(Math.max(0, Math.min(points.length - 1, to)));
+  });
+  return make("section", { class: "panel" }, make("header", {}, make("h3", {}, name), make("output", {}, label(last.value))), svg);
+}
+
+function draw(all) {
+  const count = +$("range").value, group = $("group").value, measure = $("measure").value;
+  const shown = count ? all.slice(-count) : all;
+  const names = new Set(shown.flatMap(c => c.tests).filter(t => !group || nameOf(t) == group).map(t => group ? t.test : nameOf(t)));
+  const lines = [...names].sort().map(n => series(n, shown, group ? t => nameOf(t) == group && t.test == n : t => nameOf(t) == n, measure)).filter(s => s.points.length);
+  // One large change must not hide all small ones in the other graphs, but noise of one percent has to look like noise.
+  const values = s => s.points.map(p => p.value), same = ticks(0, Math.max(100, ...lines.flatMap(values)));
+  const scale = s => measure == "native" ? same : ticks(Math.min(-10, ...values(s)), Math.max(10, ...values(s)));
+  $("panels").replaceChildren(...lines.map(s => panel(s, scale(s), shown, measure)));
+  $("what").textContent = measure == "native"
+    ? "100 % is the speed of the same source on that computer without sphyrna. GitHub gives another computer each time, so jumps here often come from the computer and not from the commit."
+    : `How much faster all of it became since the commit before the first one shown. Each commit is measured against the one before it on the same computer, and these changes are multiplied. ${group ? "" : "A graph is the geometric mean of its tests: choose a kind of work to see each. "}Higher is better. Each graph has a scale of its own.`;
+
+  const changed = shown.toReversed().flatMap(c => c.tests.filter(t => ["slower", "faster", "fails"].includes(t.verdict) && (!group || nameOf(t) == group)).map(t => [c, t]));
+  const row = (cell, ...c) => make("tr", {}, ...c.map(v => make(cell, {}, v)));
+  $("changes").replaceChildren(make("thead", {}, row("th", "Commit", "Day", "Work", "Test", "Before", "After", "Speed")),
+    make("tbody", {}, ...(changed.length ? changed.map(([c, t]) => row("td", link(c), day(c), nameOf(t), t.test, +t.before ? time(+t.before) : "", +t.nanoseconds ? time(+t.nanoseconds) : "",
+      t.verdict == "fails" ? "▼ fails" : `${t.verdict == "faster" ? "▲" : "▼"} ${signed((t.before / t.nanoseconds - 1) * 100)}`)) : [row("td", "Nothing in these commits")])));
+  const at = lines.map(s => new Map(s.points.map(p => [p.commit, p])));
+  $("table").replaceChildren(make("thead", {}, row("th", "Commit", "Day", ...lines.map(s => s.name))),
+    make("tbody", {}, ...shown.toReversed().map(c => row("td", link(c), day(c), ...at.map(m => m.has(c) ? (measure == "native" ? percent : signed)(m.get(c).value) : "")))));
+}
+
+try {
+  const all = commits(await load());
+  if (!all.length) throw new Error("there are no measurements");
+  const groups = [...new Set(all.flatMap(c => c.tests.map(nameOf)))].sort();
+  $("group").append(...groups.map(g => make("option", { value: g }, g)));
+  const newest = all.at(-1);
+  $("state").replaceChildren(`CI measured ${all.length} commits. The newest is `, link(newest), `, from ${day(newest)}. Commits that do not change the code are not measured.`);
+  $("all").hidden = false;
+  for (const id of ["range", "group", "measure"]) $(id).addEventListener("change", () => draw(all));
+  draw(all);
+} catch (e) {
+  $("state").replaceChildren(`The measurements could not be loaded (${e.message}). They are also `, make("a", { href: `${REPOSITORY}/tree/benchmarks` }, "on GitHub"), ".");
+}
+</script>
+</body>
+</html>

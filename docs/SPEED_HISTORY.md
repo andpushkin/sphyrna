@@ -4,6 +4,9 @@ CI measures each commit on `main` that changes the code, and keeps the results o
 [`benchmarks`](https://github.com/andpushkin/sphyrna/tree/benchmarks). Its page shows the last commits; the `.csv` files, one for each month, have every number.
 Nothing is ever written to `main`.
 
+**As graphs:** <https://andpushkin.github.io/sphyrna/speed.html>. The page (`site/speed.html`) reads those files whenever somebody opens it, those of the last twelve months, so nothing has to be published for it.
+It multiplies the changes of all commits, each measured on one computer, so it also shows many small losses that are below the limit one by one.
+
 In a pull request the same is a comment: what became slower, what faster, and a table of all tests. The check "Slower than before?" fails if something became slower.
 That does not decide anything: people do, as a new feature may be worth it.
 
@@ -15,7 +18,7 @@ commit and the one before it are both built, and run by turns on the same comput
 A test became slower if it takes 7 % more time **and** each of its five rounds was slower than all five of the commit before. One disturbance is not enough for that.
 A group of tests became slower if their geometric mean takes 4 % more time. So a small loss in many places is seen too.
 
-Small losses in many commits, each below the limit, are not reported. The column "of native" shows them over time, but only roughly, because of the different computers.
+Small losses in many commits, each below the limit, are not reported. The graphs do show them. The column "of native" does so only roughly, because of the different computers.
 
 | Group | Runs on | What |
 |---|---|---|

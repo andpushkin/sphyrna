@@ -3,7 +3,7 @@
 [![CI](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml/badge.svg)](https://github.com/andpushkin/sphyrna/actions/workflows/ci.yml)
 
 A fast emulator and virtualizer in Rust. It runs on arm64 and on x86-64 Linux, and emulates both, with KVM and without it.
-It never needs root. [Website](https://andpushkin.github.io/sphyrna/)
+It never needs root. [Website](https://andpushkin.github.io/sphyrna/) · [speed of every commit](https://andpushkin.github.io/sphyrna/speed.html)
 
 | | on an arm64 computer | on an x86-64 computer |
 |---|---|---|
@@ -139,7 +139,7 @@ choose the place, with one translator and one set of devices behind all of them.
 - [docs/STATUS.md](docs/STATUS.md): what works, how it was tested, and what is missing
 - [docs/MODULES.md](docs/MODULES.md): why a job loads one engine only, and what a new architecture needs
 - [docs/MULTICORE.md](docs/MULTICORE.md): how machines without KVM get several processors
-- [docs/SPEED_HISTORY.md](docs/SPEED_HISTORY.md): the speed of every commit, which CI measures, also for pull requests
+- [The speed of every commit](https://andpushkin.github.io/sphyrna/speed.html) as graphs, always up to date. [docs/SPEED_HISTORY.md](docs/SPEED_HISTORY.md) says how CI measures it, also for pull requests
 - [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md): what was measured before the design, and what follows from it
 - [experiments/costs](experiments/costs): the benchmark behind the design
 

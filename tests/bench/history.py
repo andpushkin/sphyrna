@@ -169,7 +169,7 @@ def store(a):
     columns = sorted(grouped(rows, "host", "group"))
     commits = sorted(grouped(rows, "date", "commit").items(), reverse=True)[:60]
     with open(os.path.join(a.directory, "README.md"), "w") as f:
-        print("# The speed of every commit\n\nMade by CI: [what this is]" + f"({REPOSITORY}/blob/main/docs/SPEED_HISTORY.md). The numbers of each test are in the `.csv` files, one for each month.\n\n"
+        print("# The speed of every commit\n\n[**As graphs**](https://andpushkin.github.io/sphyrna/speed.html)\n\nMade by CI: [what this is]" + f"({REPOSITORY}/blob/main/docs/SPEED_HISTORY.md). The numbers of each test are in the `.csv` files, one for each month.\n\n"
               "In percent of the speed that the same source has on that computer without sphyrna, as the geometric mean of all tests. In brackets, how much more or less **time** it takes than the commit before, measured by turns on the same computer. "
               "Only the brackets say what a commit did: the computers of GitHub differ from one run to the next.\n", file=f)
         print("| Commit | " + " | ".join(f"{g}, on {h}" for h, g in columns) + " | Slower or failed |\n|---|" + "--:|" * len(columns) + "---|", file=f)
