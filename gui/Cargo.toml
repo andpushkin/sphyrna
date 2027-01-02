@@ -2,7 +2,7 @@
 # made of takes long to build, and nobody who works on the emulator has to wait for it.
 [package]
 name = "sphyrna-gui"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 publish = false
 license = "MIT"
