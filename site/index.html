@@ -105,7 +105,7 @@ sphyrna ./x86-64-program</code></pre>
     <tbody>
       <tr><th>x86-64 machines, containers</th><td data-on="arm64"><span class="yes">translated</span>, KVM is not needed</td><td data-on="x86-64"><span class="yes">run by the processor</span> with KVM; without it interpreted, slow</td></tr>
       <tr><th>arm64 machines</th><td data-on="arm64"><span class="yes">run by the processor</span> with KVM; without it <span class="yes">translated</span></td><td data-on="x86-64"><span class="yes">translated</span>, with KVM's page tables; without KVM interpreted, slow</td></tr>
-      <tr><th>x86-64 programs</th><td data-on="arm64"><span class="yes">translated</span>, with the graphics and C libraries of the computer</td><td data-on="x86-64">started as they are</td></tr>
+      <tr><th>x86-64 and 32-bit x86 programs</th><td data-on="arm64"><span class="yes">translated</span>, x86-64 ones with the graphics and C libraries of the computer</td><td data-on="x86-64">started as they are</td></tr>
     </tbody>
   </table>
   <p class="after note">“With KVM” means that you may open <code>/dev/kvm</code>. Arm64 machines on x86-64 also need a processor with AVX2.</p>
@@ -158,7 +158,7 @@ sudo dnf install sphyrna</code></pre>
   <h2>Good to know</h2>
   <div class="three">
     <div><h3>It is young</h3><p>What works and what does not is written down, with how it was tested, in <a href="https://github.com/andpushkin/sphyrna/blob/main/docs/STATUS.md">the status</a>.</p></div>
-    <div><h3>Several processors</h3><p>A machine has one processor unless <code>--cpus</code> says more. On x86-64 that needs KVM to be fast: without it machines are interpreted.</p></div>
+    <div><h3>Several processors</h3><p>A machine has one processor unless <code>--cpus</code> says more. Up to 0.5.0 an arm64 machine on an x86-64 computer could have only one. Without KVM an x86-64 computer interprets machines, and that is slow.</p></div>
     <div><h3>No sandbox for programs</h3><p>A single program runs with all rights of the user who starts it. Use a machine or a container for what you do not trust.</p></div>
   </div>
 </section>

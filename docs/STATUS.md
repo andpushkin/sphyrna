@@ -202,14 +202,14 @@ Alpine's CD (3.25.1, `virt`), the same for x86-64 and for arm64, from power on t
 | BusyBox 300 times | 0.21 | 2.3 | 11× | 46.8 |
 | eight times `sha256sum` of 60 MB at once | 22.4 | 123.2 | 5.5× | 63.9 |
 
-That is sphyrna after 0.4.1: up to that version such a machine was interpreted, and 3 to 14 times slower than QEMU. All of sphyrna here is with one processor, and
+That is sphyrna 0.5.0: up to 0.4.1 such a machine was interpreted, and 3 to 14 times slower than QEMU. All of sphyrna here is with one processor, and
 faster with it than QEMU is with eight.
 [WHY_FASTER.md](WHY_FASTER.md) says where the difference to QEMU comes from, with times for single kinds of work.
 Why the CDs start so much slower with eight processors of QEMU was not looked into. One run each says little about that.
 
 Several processors, in Ubuntu 26.04 with Python as its first program. Each job alone, and then eight of it at the same time, in seconds. One run each:
 
-- **Measured with:** the phone, Linux 7.3.10, sphyrna after 0.4.1, QEMU 10.2.1 (TCG, `thread=multi` for more than one). The phone has one fast processor, three that are a little
+- **Measured with:** the phone, Linux 7.3.10, sphyrna 0.5.0, QEMU 10.2.1 (TCG, `thread=multi` for more than one). The phone has one fast processor, three that are a little
   slower, and four slow ones. Which of them are used was left to Linux
 - **Again:** `tests/bench/jobs.py x86-64|arm64 CPUS [qemu]`
 
@@ -336,7 +336,7 @@ QEMU (as a cortex-a57) had not got there after 55 s.
 
 Ubuntu 26.04 with Python as its first program. Each job alone, and then eight of it at the same time, in seconds. The best of three, one machine after the other by turns:
 
-- **Measured with:** the laptop, Linux 7.0.0-56-generic, sphyrna after 0.4.1, QEMU 8.2.2 (TCG, `thread=multi` for more than one). The laptop has six fast processors with two threads each, eight
+- **Measured with:** the laptop, Linux 7.0.0-56-generic, sphyrna after 0.5.0, QEMU 8.2.2 (TCG, `thread=multi` for more than one). The laptop has six fast processors with two threads each, eight
   slower ones and two slow ones. Which of them are used was left to Linux
 - **Again:** `tests/bench/jobs.py arm64 CPUS [qemu]`. For QEMU `KERNEL` has to be an unpacked `Image`; here both had that
 
@@ -465,7 +465,7 @@ then runs out of 25 minutes.
 
 Both boot the same disk, Ubuntu 26.04's minimal image with its own boot loader, and the same jobs run in it then. The two take turns, three times, and the best of each counts:
 
-- **Measured with:** the laptop, Linux 7.0.0-56-generic, sphyrna after 0.4.1, VirtualBox 7.2.24; Linux 7.0.0-48-generic in the machine, with eight processors and 4 GiB. VirtualBox used VT-x with
+- **Measured with:** the laptop, Linux 7.0.0-56-generic, sphyrna after 0.5.0, VirtualBox 7.2.24; Linux 7.0.0-48-generic in the machine, with eight processors and 4 GiB. VirtualBox used VT-x with
   nested paging, a disk and a network card of virtio, and NAT. The desktop of the laptop was in use, with a load of 2 before the runs
 - **Again:** `tests/bench/virtualbox_host_x86-64.py`. On Linux 7.0 VirtualBox has to be 7.2.8 or later: the module of 7.0.16, which Ubuntu 24.04 has, cannot be built there
 
@@ -510,7 +510,7 @@ The machine that `sphyrna docker` makes, the same disk in both, on cpu 7:
 
 The same with more processors, which Linux chose among all of the phone's. The default there is four. One start each, or two:
 
-- **Measured with:** the phone, sphyrna after 0.4.1. The build is `docker build` with four jobs at the same time, each `sha256sum` of 60 MB and a loop of the shell
+- **Measured with:** the phone, sphyrna 0.5.0. The build is `docker build` with four jobs at the same time, each `sha256sum` of 60 MB and a loop of the shell
 - **Again:** `SPHYRNA_CPUS=4 sphyrna machine start` and so on. There is no script for this table
 
 | processors | 1 | 2 | 4 |
