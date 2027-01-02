@@ -705,13 +705,13 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 
 ## Unit tests
 
-There are 255 tests for arm64, x86-64 and Windows together. No computer runs all of them with `cargo test --workspace`:
+There are 256 tests for arm64, x86-64 and Windows together. No computer runs all of them with `cargo test --workspace`:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
 | `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
 | `sphyrna-machine` | 77 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere |
-| `sphyrna-kvm` | 17 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
+| `sphyrna-kvm` | 18 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
 | `sphyrna-x86` | 41 | the manual, FIPS 197, small programs | everywhere |
 | `sphyrna-jit` | 12 | a real x86-64 processor, the interpreter for arm64, kernels of a few instructions | arm64 |
 | `sphyrna-thunk`, `sphyrna-linux` | 6, 8 | the tables and structures of x86-64 | arm64 |
@@ -853,7 +853,7 @@ In `full` mode, and for x86-64 machines with KVM:
 On Windows:
 
 - Only `sphyrna boot`, and only x86-64 machines on x86-64. No arm64 machines, `sphyrna docker`, single programs, window, `--share`, `--bridge` or `--interp`, and `--forward` has ports only.
-- Tried on Windows 11 with AMD, and in CI on Windows Server with AMD. Not tried: Intel, Windows 10, and what a machine does when the computer sleeps.
+- Tried on Windows 11 with AMD, and in CI on Windows Server with AMD. A machine went on after the computer had slept, tried by hand on Windows 11. Not tried: Intel, and Windows 10.
 - The programs are not signed.
 
 Arm64 machines:
