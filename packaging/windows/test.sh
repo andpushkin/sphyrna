@@ -45,6 +45,11 @@ none|
 L
 # Without the task the PATH stays.
 before="$(kind)|$(path)"; install /TASKS=; [ "$(kind)|$(path)" = "$before" ] || bad "the PATH changed without being asked"; uninstall
+# A PATH that is no text is none that the installer could add something to. It must not take its place.
+run reg add "$key" /v Path /t REG_BINARY /d 41004200 /f >/dev/null
+before="$(kind)|$(path)"; install; [ "$(kind)|$(path)" = "$before" ] || bad "the PATH was $before and is $(kind)|$(path)"; uninstall
+[ "$(kind)|$(path)" = "$before" ] || bad "the PATH was $before and is $(kind)|$(path)"
+echo "good: PATH $before"; run reg delete "$key" /v Path /f >/dev/null
 # The installer has to know whether the hypervisor is switched on. Wine has nothing like it.
 if [ -z "${WINEPREFIX:-}" ]; then
     log='C:\sphyrna-setup.log'; install "/LOG=$log"; uninstall
