@@ -8,8 +8,9 @@
 #   tests/bench/kernel_build_host_x86-64.sh [CASE...]      without a case, all of them one after the other
 #
 #   sphyrna           Docker runs in an arm64 machine of `sphyrna boot`, which uses KVM. One processor, make -j1
+#   sphyrna-smp       the same with $CPUS processors and make -j$CPUS
 #   qemu-system       the same machine from the same disk in qemu-system-aarch64, without KVM (TCG). One processor, make -j1
-#   qemu-system-smp   the same with $CPUS processors and make -j$CPUS. A machine of sphyrna has only one on x86-64
+#   qemu-system-smp   the same with $CPUS processors and make -j$CPUS
 #   qemu-system-kvm   the same with KVM. QEMU refuses: on x86-64 its KVM runs x86-64 machines only
 #   qemu-user         the container runs on this computer's Docker, by qemu-user and binfmt_misc. make -j1. It cannot boot a kernel
 #   qemu-user-smp     the same with make -j$CPUS
@@ -37,7 +38,7 @@ SPHYRNA=${SPHYRNA:-$ROOT/target/release/sphyrna} QEMU=${QEMU:-qemu-system-aarch6
 KERNEL=${KERNEL:-6.18.71} CPUS=${CPUS:-8} LIMIT=${LIMIT:-5400} RUNS=${RUNS:-1}
 # Fast cores only, where a processor has slow ones too: an engine that wanders gives any number between two.
 FAST=${FAST:-$(for f in /sys/devices/system/cpu/cpu[0-9]*; do echo "$(cat "$f/cpufreq/cpuinfo_max_freq" 2>/dev/null || echo 0) ${f##*cpu}"; done | sort -rn | awk 'NR == 1 { most = $1 } $1 >= 0.9 * most { printf "%s%s", sep, $2; sep = "," }')}
-ALL="sphyrna qemu-system qemu-system-smp qemu-system-kvm qemu-user qemu-user-smp cross"
+ALL="sphyrna sphyrna-smp qemu-system qemu-system-smp qemu-system-kvm qemu-user qemu-user-smp cross"
 for c in "$@"; do [[ " $ALL " == *" $c "* ]] || { sed -n '2,/^set /{s/^# \{0,1\}//p}' "$0"; exit 2; }; done
 [ "$(uname -m)" = x86_64 ] || { echo "this is for x86-64 computers" >&2; exit 1; }
 mkdir -p "$WORK"; cd "$WORK"
@@ -228,6 +229,7 @@ qemu_docker() {
     qemu "$1" "$2" -m 2048 -kernel Image -append "console=ttyAMA0 $(machine "$2")" -drive "file=disk-$KERNEL.raw,format=raw,if=none,id=d,snapshot=on" \
         -device virtio-blk-pci,drive=d -drive file=result.tar,format=raw,if=none,id=r -device virtio-blk-pci,drive=r
 }
+sphyrna_docker() { "$SPHYRNA" boot --memory 2048 --cpus "$1" --kernel Image --append "console=ttyS0 $(machine "$1")" --disk "disk-$KERNEL.raw,temporary" --disk result.tar; }
 here() {
     local image=$1; shift
     docker run --rm --name "$TAG" --cpuset-cpus "$FAST" --user "$(id -u):$(id -g)" --network none --tmpfs /out:exec,mode=1777 -v "$PWD/linux-$KERNEL:/src:ro" -v "$PWD/result:/result" $image bash /work.sh "$@"
@@ -235,7 +237,8 @@ here() {
 # work CASE: the first two parts
 work() {
     case $1 in
-        sphyrna) "$SPHYRNA" boot --memory 2048 --kernel Image --append "console=ttyS0 $(machine 1)" --disk "disk-$KERNEL.raw,temporary" --disk result.tar ;;
+        sphyrna) sphyrna_docker 1 ;;
+        sphyrna-smp) sphyrna_docker "$CPUS" ;;
         qemu-system) qemu_docker tcg 1 ;;
         qemu-system-smp) qemu_docker tcg,thread=multi "$CPUS" ;;
         qemu-system-kvm) qemu_docker kvm 1 ;;
@@ -248,6 +251,7 @@ work() {
 boot() {
     case $1 in
         sphyrna) "$SPHYRNA" boot --memory 256 --kernel result/Image --append "console=ttyS0 quiet" ;;
+        sphyrna-smp) "$SPHYRNA" boot --memory 256 --cpus "$CPUS" --kernel result/Image --append "console=ttyS0 quiet" ;;
         qemu-system) qemu tcg 1 -m 256 -kernel result/Image -append "console=ttyAMA0 quiet" ;;
         qemu-system-smp) qemu tcg,thread=multi "$CPUS" -m 256 -kernel result/Image -append "console=ttyAMA0 quiet" ;;
     esac </dev/null 2>&1
@@ -272,7 +276,7 @@ measure() {
     # What a container leaves behind that ran out of time.
     case $1 in qemu-user* | cross) docker rm -f "$TAG" >/dev/null 2>&1 || true ;; esac
     if [ "$sum" = - ]; then printf '%-16s failed: %s\n' "$1" "$(grep . "$1.log" | tail -n 1)" | tee -a results.txt; return; fi
-    case $1 in sphyrna | qemu-system*)
+    case $1 in sphyrna* | qemu-system*)
         tar xf result.tar -C result
         [ "$(sha256sum <result/Image | cut -c1-16)" = "$sum" ] || { echo "the kernel arrived damaged" >&2; exit 1; }
         say "$1: boot"
@@ -286,11 +290,11 @@ measure() {
     printf '%-16s %9s %9s %9s %6s   %s   %s\n' "$1" "${time[build]}" "${time[7-Zip]}" "${time[boot]}" "$(awk '$1 { f += $1; n++ } END { if (n) printf "%.1f", f / n / 1e6; else print "-" }' clock-build)" "$sum" "$compiler" | tee -a results.txt
 }
 # `timeout` starts a program, which finds these there.
-export SPHYRNA QEMU KERNEL CPUS TAG FAST; export -f work boot here qemu qemu_docker machine
+export SPHYRNA QEMU KERNEL CPUS TAG FAST; export -f work boot here qemu qemu_docker sphyrna_docker machine
 
 [ $# -gt 0 ] || set -- $ALL
 for c; do case $c in
-    sphyrna | qemu-system*) need_disk ;;
+    sphyrna* | qemu-system*) need_disk ;;
     qemu-user*) need_disk; need_sources; docker load -q -i image.tar >/dev/null ;;
     cross) need_sources; say "making the image with a cross compiler"; mkdir -p image; cp Dockerfile work.sh image; docker build -q --build-arg "GCC=gcc-aarch64-linux-gnu libc6-dev-arm64-cross" -t $TAG:cross image >/dev/null ;;
 esac; done

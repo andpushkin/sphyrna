@@ -6,6 +6,8 @@
 //! that it uses for the first time is added when it is touched.
 //! In ring 3 it runs translated code of the guest, with page tables that have the guest's memory and only a small
 //! window of ours. `enter` goes there, and comes back with the reason when that code stops.
+//!
+//! Each processor of a guest has such a machine for itself, with one processor and one thread. The guest's memory is the same in all of them.
 use crate::ioctl;
 use crate::numbers::{CALL_SLOTS, PAGE_SLOTS};
 use sphyrna_arm::Cpu;
@@ -13,7 +15,7 @@ use sphyrna_mem::Ram;
 use std::arch::global_asm;
 use std::cell::UnsafeCell;
 use std::io::{Error, Result};
-use std::mem::offset_of;
+use std::mem::{offset_of, ManuallyDrop};
 
 /// Where the window is in all page tables. For a kernel of the guest this is in the hole after its map of the memory, and for
 /// a program in a part of the address space that Linux gives out only when asked for it.
@@ -328,7 +330,7 @@ pub(crate) struct Sregs { pub cs: Segment, pub ds: Segment, pub es: Segment, pub
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct Regs { pub rax: u64, pub rbx: u64, pub rcx: u64, pub rdx: u64, pub rsi: u64, pub rdi: u64, pub rsp: u64, pub rbp: u64, pub r8: [u64; 8], pub rip: u64, pub rflags: u64 }
 
-/// What the host and the code inside share. There is one machine in a program, and one thread that runs it.
+/// What the host and the code inside share. There is one machine for a thread, and no other thread has anything to do with it.
 struct Shared {
     vm: i32,
     /// Our memory for the window, and the page tables after it.
@@ -345,13 +347,13 @@ struct Shared {
     window: u64,
     enter: Option<unsafe extern "sysv64" fn(u64, u64, u64, u32) -> u64>,
 }
-struct Only(UnsafeCell<Shared>);
-// SAFETY: only the thread that made the machine uses it, inside or outside.
-unsafe impl Sync for Only {}
-static SHARED: Only = Only(UnsafeCell::new(Shared { vm: -1, arena: std::ptr::null_mut(), ram: (std::ptr::null_mut(), 0), pieces: vec![], free: vec![], root: 0, window: 0, enter: None }));
+thread_local! {
+    // Code inside finds the data of its thread as outside. That this is never dropped keeps it simple: there is nothing to register with the thread.
+    static SHARED: ManuallyDrop<UnsafeCell<Shared>> = const { ManuallyDrop::new(UnsafeCell::new(Shared { vm: -1, arena: std::ptr::null_mut(), ram: (std::ptr::null_mut(), 0), pieces: vec![], free: vec![], root: 0, window: 0, enter: None })) };
+}
 fn shared() -> &'static mut Shared {
-    // SAFETY: no reference is kept across a call that makes another.
-    unsafe { &mut *SHARED.0.get() }
+    // SAFETY: it stays as long as the thread, and no reference is kept across a call that makes another.
+    unsafe { &mut *SHARED.with(|s| s.get()) }
 }
 
 fn field(at: usize) -> *mut u64 {
@@ -442,7 +444,7 @@ pub fn add_direct(root: u64) -> Option<()> {
 pub struct Vm { vcpu: i32, run: *mut u8 }
 
 impl Vm {
-    /// Make the machine, with this memory of a guest. There can be only one.
+    /// Make the machine, with this memory of a guest. A thread can have only one.
     pub fn new(ram: &Ram) -> Result<Vm> {
         // SAFETY: a plain call. The kernel says so if programs may change the base of `gs`.
         let bases = unsafe { libc::getauxval(26) } & 2 != 0;
@@ -455,7 +457,7 @@ impl Vm {
         if kvm < 0 { let e = Error::last_os_error(); return Err(Error::new(e.kind(), format!("/dev/kvm: {e}"))) }
         let vm = ioctl(kvm, CREATE_VM, 0)?;
         let s = shared();
-        assert!(s.vm < 0, "one machine only");
+        assert!(s.vm < 0, "one machine for a thread");
         assert!(gate!(gate_data) == 0x1000, "the gate is too large");
         s.vm = vm;
         const HUGE: usize = 2 << 20;

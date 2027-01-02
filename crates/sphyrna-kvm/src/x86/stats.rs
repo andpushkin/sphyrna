@@ -2,7 +2,8 @@
 use super::Map;
 use sphyrna_arm::Cpu;
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub const ON: bool = cfg!(feature = "stats");
 
@@ -38,13 +39,15 @@ struct Stats {
     made: [u64; 4],
     flushes: u64,
     filled: bool,
+    /// How many of the signals were answered.
+    asked: u64,
 }
-struct Only(UnsafeCell<Option<Stats>>);
-// SAFETY: only the thread that runs the machine uses it.
-unsafe impl Sync for Only {}
-static STATS: Only = Only(UnsafeCell::new(None));
-// SAFETY: as above, and no reference is kept.
-fn stats() -> &'static mut Stats { unsafe { (*STATS.0.get()).get_or_insert_with(|| Stats { start: now(), ..Stats::default() }) } }
+thread_local! {
+    /// Each processor counts for itself.
+    static STATS: ManuallyDrop<UnsafeCell<Option<Stats>>> = const { ManuallyDrop::new(UnsafeCell::new(None)) };
+}
+// SAFETY: it stays as long as the thread, and no reference is kept.
+fn stats() -> &'static mut Stats { unsafe { (*STATS.with(|s| s.get())).get_or_insert_with(|| Stats { start: now(), asked: ASKED.load(Relaxed), ..Stats::default() }) } }
 
 // SAFETY: every processor has it.
 #[allow(unused_unsafe)]
@@ -53,7 +56,7 @@ pub fn now() -> u64 { if ON { unsafe { std::arch::x86_64::_rdtsc() } } else { 0 
 /// Translated code is about to run.
 pub fn before(el: u8) -> u64 {
     if !ON { return 0 }
-    if ASKED.swap(false, Relaxed) { show() }
+    if ASKED.load(Relaxed) != stats().asked { show() }
     let (s, t) = (stats(), now());
     let (from, last, why) = s.last;
     if from != 0 {
@@ -89,21 +92,22 @@ pub fn translated(t: u64, instructions: usize, bytes: usize) {
 
 /// Show it all and begin again when signal USR1 comes.
 pub fn at_signal() {
-    extern "C" fn asked(_: i32) { ASKED.store(true, Relaxed) }
+    extern "C" fn asked(_: i32) { ASKED.fetch_add(1, Relaxed); }
     // SAFETY: the function does what one may do then.
     if ON { unsafe { libc::signal(libc::SIGUSR1, asked as *const () as usize); } }
 }
-static ASKED: AtomicBool = AtomicBool::new(false);
+static ASKED: AtomicU64 = AtomicU64::new(0);
 
 pub fn show() {
     if !ON { return }
     let s = std::mem::take(stats());
-    stats().start = now();
-    // SAFETY: the state of the machine's only processor.
+    // The next use begins again, with the time and the signals of now.
+    unsafe { *STATS.with(|s| s.get()) = None }
+    // SAFETY: the state of the processor that this thread runs.
     let c = unsafe { &mut *(super::vm::window(super::STATE) as *mut Cpu) };
     let all = (now() - s.start) as f64;
     let part = |n: u64| 100.0 * n as f64 / all;
-    eprintln!("sphyrna: {:.0} million cycles", all / 1e6);
+    eprintln!("sphyrna: processor {}: {:.0} million cycles", c.sys.number.0, all / 1e6);
     let [a, b, d, e] = [FAR, FAR_IF, RETURNS, OTHERS].map(|n| std::mem::take(&mut c.jit[n]) as f64 / 1e6);
     eprintln!("lookups of programs, in millions: to other pages {a:.1}, with a condition {b:.1}, returns {d:.1}, others {e:.1}");
     for (el, name) in ["programs", "kernel"].iter().enumerate() {

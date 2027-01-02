@@ -14,7 +14,7 @@ It never needs root. [Website](https://andpushkin.github.io/sphyrna/) · [speed 
 | **arm64** machines, **without KVM** | translated | interpreted (`--interp`), slow |
 
 Translated arm64 machines build a Linux kernel 5.5 times as fast as those of QEMU without KVM, and other jobs 2 to 20 times as fast
-([what was measured](#speed), with one processor each). QEMU has no KVM for a machine of the
+([what was measured](#speed), with one processor each; with eight the kernel takes 6.1 times as long in QEMU). QEMU has no KVM for a machine of the
 other architecture. The aim is the flexibility of QEMU/KVM with, where the workload allows it, the speed of box86/box64.
 
 ```sh
@@ -79,6 +79,7 @@ kernel boots ([details](docs/STATUS.md#a-kernel-built-in-an-arm64-container-on-x
 | | processors | build | 7-Zip | boot |
 |---|---|---|---|---|
 | **sphyrna**, Docker in a machine, with KVM | 1 | **518 s** | **31 s** | **0.12 s** |
+| **sphyrna**, the same | 8 | **124 s** | **25 s** | 0.22 s |
 | QEMU, the same machine, without KVM | 1 | 2,875 s | 65 s | 0.22 s |
 | QEMU, the same machine, without KVM | 8 | 760 s | 104 s | 0.30 s |
 | QEMU, the same machine, with KVM | | refuses: its KVM here is for x86-64 only | | |
@@ -86,7 +87,7 @@ kernel boots ([details](docs/STATUS.md#a-kernel-built-in-an-arm64-container-on-x
 | QEMU for single programs (binfmt), the computer's Docker | 8 | 486 s | 210 s | cannot |
 | no emulator: an x86-64 cross compiler | 1 | 209 s | 20 s | |
 
-With eight processors, QEMU for single programs builds a little faster than sphyrna with its one: arm64 machines on x86-64 have only one so far.
+With eight processors sphyrna builds 3.9 times as fast as QEMU for single programs, and 6.1 times as fast as QEMU's machine.
 
 - **Measured with:** Core Ultra 7 155H, Linux 7.0.0-56-generic on the host, QEMU 8.2.2, Linux 6.18.71 built by GCC 13.3.0, minimal configuration
 - **Again:** `tests/bench/kernel_build_host_x86-64.sh`
@@ -127,6 +128,21 @@ An x86-64 container on the same x86-64 computer, where KVM does the work ([detai
 
 - **Measured with:** Linux 7.0.0-56-generic on the host, Docker 29.1.3, no QEMU
 - **Again:** `tests/bench/containers_host_x86-64.sh`
+
+An x86-64 machine on an x86-64 computer, compared with VirtualBox: both boot the same disk with Ubuntu 26.04 ([details](docs/STATUS.md#compared-with-virtualbox)):
+
+| | sphyrna | VirtualBox | sphyrna is faster |
+|---|---|---|---|
+| boot Ubuntu | 3.01 s | 7.71 s | 2.6× |
+| get 1 GB from this computer by network | 0.82 s | 2.48 s | 3.0× |
+| read 1 GB from the disk, in this computer's cache | 0.14 s | 0.67 s | 4.9× |
+| start 2000 programs | 0.74 s | 0.94 s | 1.3× |
+| build a small Linux kernel | 26.7 s | 28.4 s | about the same |
+
+Where the processor only calculates, both are about as fast, since it runs the guest's code itself in both. VirtualBox can do much more, such as a graphical screen, Windows, USB and snapshots.
+
+- **Measured with:** Core Ultra 7 155H, Linux 7.0.0-56-generic on the host, VirtualBox 7.2.24, eight processors and 4 GiB for the machine; the best of three
+- **Again:** `tests/bench/virtualbox_host_x86-64.py`
 
 The speed of `native` was not measured: no arm64 computer with KVM was at hand.
 
@@ -213,7 +229,7 @@ sphyrna boot --kernel vmlinuz --append "console=ttyS0 root=/dev/vda1" --disk ubu
 - `--net`: a network card with a way out, without root. `--forward 2222=22` leads a port here to one of the guest
 - `--share NAME=DIRECTORY`: for `mount -t virtiofs NAME /somewhere` in the guest
 - `--initrd FILE`, `--memory MIB` (2048 without it, at most 64512), `--interp`, and on arm64 `--cpu`
-- `--cpus N`: how many processors the machine has, by default 1. On x86-64 computers a machine for arm64 has one
+- `--cpus N`: how many processors the machine has, by default 1. Up to 0.5.0 a machine for arm64 on x86-64 computers could have only one
 - Ctrl-A x stops the machine. The exit code is 0 after a power off and 3 after a reset
 
 With `--kernel` it is the kernel that decides about the kind of the machine: a bzImage makes one for x86-64, an arm64 `Image` (also packed with
@@ -233,6 +249,7 @@ On x86-64, against QEMU and against no emulator at all:
 tests/bench/shell_host_x86-64.sh              # small jobs in an arm64 machine; ten minutes
 tests/bench/kernel_build_host_x86-64.sh       # a kernel, 7-Zip and a boot in an arm64 container; hours, without arguments
 tests/bench/containers_host_x86-64.sh         # x86-64 containers
+tests/bench/virtualbox_host_x86-64.py         # an x86-64 machine, against VirtualBox; five minutes, and some more the first time
 ```
 
 On arm64 `tests/bench/kernel_build_host_arm64.sh` does the same with an x86-64 machine, in half an hour, or ten minutes without QEMU.

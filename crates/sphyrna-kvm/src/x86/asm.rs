@@ -3,6 +3,7 @@
 pub const RAX: u8 = 0;
 pub const RCX: u8 = 1;
 pub const RDX: u8 = 2;
+pub const RBX: u8 = 3;
 pub const RSP: u8 = 4;
 pub const R11: u8 = 11;
 
@@ -152,12 +153,26 @@ impl Asm {
         self.clobber = true;
         match n { 1 => self.op(0, false, &[0x0f, 0xb0], s, m, true), 2 => self.op(0x66, false, &[0x0f, 0xb1], s, m, false), _ => self.op(0, n == 8, &[0x0f, 0xb1], s, m, false) }
     }
+    /// Exchange a register with memory. That is always one step, for all processors.
+    pub fn xchg(&mut self, n: usize, m: Mem, s: u8) { self.to_memory(&[0x86], n, m, s) }
+    /// Add `s` to memory, and put into it what was there.
+    pub fn xadd(&mut self, n: usize, m: Mem, s: u8) { self.clobber = true; self.to_memory(&[0x0f, 0xc0], n, m, s) }
+    /// An operation whose result goes to memory.
+    pub fn alu_to(&mut self, k: u8, n: usize, m: Mem, s: u8) { self.clobber = true; self.to_memory(&[k << 3], n, m, s) }
+    /// `code` is that for one byte. That for more is the next.
+    fn to_memory(&mut self, code: &[u8], n: usize, m: Mem, s: u8) {
+        let mut code = code.to_vec();
+        if n > 1 { *code.last_mut().unwrap() += 1 }
+        self.op(if n == 2 { 0x66 } else { 0 }, n == 8, &code, s, m, n == 1)
+    }
     pub fn raw(&mut self, b: &[u8]) { self.put(b) }
 
     /// Jumps with a distance to fill in: they give the place of it.
     pub fn jcc(&mut self, cc: u8) -> usize { self.put(&[0x0f, 0x80 | cc, 0, 0, 0, 0]); self.at() - 4 }
     pub fn jmp(&mut self) -> usize { self.put(&[0xe9, 0, 0, 0, 0]); self.at() - 4 }
-    pub fn here(&mut self, site: usize) { let d = (self.at() - site - 4) as i32; self.code[site..site + 4].copy_from_slice(&d.to_le_bytes()) }
+    pub fn here(&mut self, site: usize) { self.back(site, self.at()) }
+    /// The jump leads to `to`.
+    pub fn back(&mut self, site: usize, to: usize) { let d = (to as i64 - site as i64 - 4) as i32; self.code[site..site + 4].copy_from_slice(&d.to_le_bytes()) }
 }
 
 /// What a decoder reads is what was asked for, with all registers and kinds of addresses.
@@ -257,6 +272,11 @@ mod tests {
                 let i = one(|a| a.cmpxchg(n, m, r));
                 assert_eq!((i.mnemonic(), i.memory_size().size()), (Cmpxchg, n));
                 same(&i, 1, R(r), n);
+                for (i, name) in [(one(|a| a.xchg(n, m, r)), Xchg), (one(|a| a.xadd(n, m, r)), Xadd), (one(|a| a.alu_to(AND, n, m, r)), And), (one(|a| a.alu_to(OR, n, m, r)), Or)] {
+                    assert_eq!((i.mnemonic(), i.memory_size().size()), (name, n));
+                    same(&i, 0, M(m), 0);
+                    same(&i, 1, R(r), n)
+                }
                 if n < 8 { let i = one(|a| a.load_signed(n, true, r, m)); assert_eq!((i.memory_size().size(), i.op0_register().size()), (n, 8)); same(&i, 1, M(m), 0) }
             }
             // An address is not a place, so it has no segment.
@@ -298,6 +318,12 @@ mod tests {
     #[test]
     fn jumps() {
         let mut a = Asm::default();
+        a.raw(&[0x90; 9]);
+        let s = a.jmp();
+        a.back(s, 2);
+        let mut d = Decoder::with_ip(64, &a.code[9..], 9, DecoderOptions::NONE);
+        assert_eq!(d.decode().near_branch64(), 2);
+        let mut a = Asm::default();
         a.byte(0x90);
         let (one, two) = (a.jcc(NE), a.jmp());
         a.byte(0x90);
@@ -320,10 +346,11 @@ mod tests {
             assert_eq!(a.clobber, i.rflags_modified() != 0, "{i:?}");
         };
         let m = Mem { base: 1, index: None, disp: 0, gs: false };
-        let all: [&dyn Fn(&mut Asm); 20] = [
+        let all: [&dyn Fn(&mut Asm); 23] = [
             &|a| a.mov(true, 1, 2), &|a| a.store(8, m, 1), &|a| a.store_imm(4, m, 1), &|a| a.load(1, 1, 2), &|a| a.load_signed(2, true, 1, 2), &|a| a.imm(1, 0), &|a| a.lea(true, 1, m),
             &|a| a.alu(ADD, true, 1, 2), &|a| a.alu_imm(CMP, true, 1, 2), &|a| a.test(true, 1, 2), &|a| a.test_imm(1, 1, 1), &|a| a.shift(SHL, true, 1, 1), &|a| a.shift_by(SHL, true, 1, 2, 3),
             &|a| a.rotate_right(true, 1, 2, 3), &|a| a.unary(2, true, 1), &|a| a.unary(3, true, 1), &|a| a.imul(true, 1, 2), &|a| a.andn(true, 1, 2, 3), &|a| a.bswap(true, 1), &|a| a.cmpxchg(8, m, 1),
+            &|a| a.xchg(8, m, 1), &|a| a.xadd(8, m, 1), &|a| a.alu_to(XOR, 8, m, 1),
         ];
         for f in all { changes(f) }
         changes(&|a| a.cmov(E, true, 1, 2));

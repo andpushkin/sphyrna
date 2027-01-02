@@ -332,6 +332,32 @@ middle of three runs, and a service of that computer (`auto-cpufreq`) turns turb
 A boot to the login prompt took 13 to 18 s, of which 2 s or more are for the copy of the disk image that `temporary` makes.
 QEMU (as a cortex-a57) had not got there after 55 s.
 
+#### Several processors
+
+Ubuntu 26.04 with Python as its first program. Each job alone, and then eight of it at the same time, in seconds. The best of three, one machine after the other by turns:
+
+- **Measured with:** the laptop, Linux 7.0.0-56-generic, sphyrna after 0.5.0, QEMU 8.2.2 (TCG, `thread=multi` for more than one). The laptop has six fast processors with two threads each, eight
+  slower ones and two slow ones. Which of them are used was left to Linux
+- **Again:** `tests/bench/jobs.py arm64 CPUS [qemu]`. For QEMU `KERNEL` has to be an unpacked `Image`; here both had that
+
+| eight at once | sphyrna, 1 processor | 4 | 8 | QEMU, 1 processor | 4 | 8 |
+|---|---|---|---|---|---|---|
+| a loop in Python | 0.69 | 0.24 | 0.28 | 7.53 | 1.60 | 1.16 |
+| `sha256sum` of 30 MB | 0.49 | 0.15 | 0.16 | 2.88 | 0.82 | 0.73 |
+| 60 processes, one after another | 0.25 | 0.10 | 0.11 | 13.1 | 3.05 | 2.50 |
+| 30 MB through two pipes | 0.10 | 0.04 | 0.05 | 2.33 | 0.84 | 0.88 |
+| the start of Python, twice | 0.38 | 0.12 | 0.19 | 3.80 | 1.03 | 0.95 |
+| **one alone:** a loop in Python | 0.09 | 0.10 | 0.19 | 0.66 | 0.63 | 0.67 |
+| `sha256sum` of 30 MB | 0.06 | 0.09 | 0.11 | 0.34 | 0.35 | 0.36 |
+| 60 processes, one after another | 0.03 | 0.04 | 0.05 | 1.10 | 1.22 | 1.27 |
+| the start of Python, twice | 0.04 | 0.10 | 0.10 | 0.40 | 0.40 | 0.45 |
+| all of it, from start to off | 7.0 | 5.1 | 7.8 | 48.3 | 27.4 | 23.4 |
+
+- With four processors eight jobs are done 2.5 to 3.3 times as fast as with one.
+- Eight are no better than four for jobs as short as these. Each processor translates a program for itself, and not all processors of the laptop are fast. Which of the two matters more was not
+  measured. A long job gains more: see the next table.
+- This laptop turns turbo off and on, so the same loop takes 0.08 or 0.19 s, with one processor too.
+
 ### A kernel built in an arm64 container on x86-64
 
 The same Ubuntu 24.04 container for arm64 builds Linux 6.18.71 with its own GCC, packs 60 MB of the sources with 7-Zip, and the new kernel boots
@@ -344,6 +370,7 @@ fast cores only. The boot is the middle one of five.
 | case | where the container runs | processors | build | 7-Zip | boot | clock |
 |---|---|---|---|---|---|---|
 | `sphyrna` | Docker in a machine of sphyrna, with KVM | 1 | 518 s | 30.9 s | 0.12 s | 3.6 GHz |
+| `sphyrna-smp` | the same | 8 | 124 s | 25.3 s | 0.22 s | 3.5 GHz |
 | `qemu-system` | the same disk in a machine of QEMU, without KVM | 1 | 2,875 s | 64.7 s | 0.22 s | 3.6 GHz |
 | `qemu-system-smp` | the same | 8 | 760 s | 104.3 s | 0.30 s | 3.5 GHz |
 | `qemu-system-kvm` | the same with KVM | | `invalid accelerator kvm` | | | |
@@ -353,7 +380,9 @@ fast cores only. The boot is the middle one of five.
 
 - With one processor each, sphyrna builds 5.5 times as fast as QEMU's machine and 4.1 times as fast as QEMU for single programs. It needs 2.5 times as long as
   the cross compiler, which is another program and so only a hint at what translation costs.
-- An arm64 machine on x86-64 has only one processor. With eight, QEMU for single programs is 6 % faster than that, and QEMU's machine still slower.
+- With eight processors each, sphyrna builds 6.1 times as fast as QEMU's machine and 3.9 times as fast as QEMU for single programs. The row with eight processors of sphyrna was
+  measured a day after the others, with a newer version of it, and nothing else was measured again.
+- sphyrna with eight processors builds 4.2 times as fast as with one. 7-Zip gains little from more processors for so small a file.
 - All arm64 compilers made the same kernel, to the last bit (`ba9b321416a16349`). That of the cross compiler differs.
 - The clock is the average of the fastest processor in each second of the build. QEMU for single programs is the one that the
   computer's `binfmt_misc` has, here also 8.2.2.
@@ -432,6 +461,28 @@ Interpreted (`--interp`), it is only for computers without `/dev/kvm`, and for t
 takes 100 s, and starting a program from a compressed disk image can take minutes. `tests/machine/run.py` passes its first four checks that way and
 then runs out of 25 minutes.
 
+#### Compared with VirtualBox
+
+Both boot the same disk, Ubuntu 26.04's minimal image with its own boot loader, and the same jobs run in it then. The two take turns, three times, and the best of each counts:
+
+- **Measured with:** the laptop, Linux 7.0.0-56-generic, sphyrna after 0.5.0, VirtualBox 7.2.24; Linux 7.0.0-48-generic in the machine, with eight processors and 4 GiB. VirtualBox used VT-x with
+  nested paging, a disk and a network card of virtio, and NAT. The desktop of the laptop was in use, with a load of 2 before the runs
+- **Again:** `tests/bench/virtualbox_host_x86-64.py`. On Linux 7.0 VirtualBox has to be 7.2.8 or later: the module of 7.0.16, which Ubuntu 24.04 has, cannot be built there
+
+| | sphyrna | VirtualBox | sphyrna is faster | all three of sphyrna | all three of VirtualBox |
+|---|---|---|---|---|---|
+| start of the program until Ubuntu has started its services | 3.01 s | 7.71 s | 2.6× | 3.0–3.8 | 7.7–8.7 |
+| get 1 GB from this computer | 0.82 s | 2.48 s | 3.0× | 0.8–1.3 | 2.5–6.2 |
+| read 1 GB of the disk, in this computer's cache | 0.14 s | 0.67 s | 4.9× | 0.14 | 0.7–1.2 |
+| `/bin/true` 2000 times | 0.74 s | 0.94 s | 1.3× | 0.7–0.8 | 0.9–1.2 |
+| Python, 20 million rounds of a loop | 1.01 s | 1.65 s | not clear | 1.0–2.1 | 1.7–2.6 |
+| 7-Zip, 300 MB, all processors | 2.74 s | 3.67 s | not clear | 2.7–4.2 | 3.7–5.0 |
+| build Linux 6.18.71, `tinyconfig`, in memory | 26.7 s | 28.4 s | not clear | 26.7–29.8 | 28.4–41.8 |
+
+- In the first four rows the slowest run of sphyrna was faster than the fastest of VirtualBox. In the other three they overlap, so they show no difference: the processor runs the guest's code itself in both,
+  and the laptop changes its clock.
+- The same some hours before, with sphyrna 0.4.1: 3.3× for the boot, 4.6× for the network, 1.8× for the disk, and VirtualBox 4 % faster in the build.
+
 ### Network and containers
 
 200 MB between a program in the guest and one on the same phone; QEMU with its user-mode network (TCG):
@@ -495,9 +546,9 @@ An idle machine takes 1 to 2 % of one processor, and about 1 GB of memory after 
 - **32-bit programs**, `tests/x86/narrow.c`, with musl and with glibc: segments of a program's own with limits, far calls to 32- and 16-bit code, both forms of a
   signal's frame, threads. QEMU fails three of its checks: it does not look at limits, and gives other numbers for two faults.
 - **Several processors**, `tests/processors.c`: threads count in the same place with all kinds of atomic instructions, run code that another thread changes, and lose pages
-  that another thread takes away. As a program in all modes, and in machines for x86-64 and arm64 with four processors.
+  that another thread takes away. As a program in all modes, and in machines for x86-64 and arm64 with four processors, on both kinds of computers.
 - **Memory ordering**, `tests/litmus.c`: ten tests, 27 to 47 million rounds each, and no
-  outcome that x86 forbids. In CI also in machines with four processors, for x86-64 and for arm64, where the accesses ask for their order. The same source built for arm64 shows 8 of the 10 forbidden outcomes on this
+  outcome that x86 forbids. In CI also in machines with four processors, for x86-64 and for arm64 on both kinds of computers, where the accesses ask for their order. The same source built for arm64 shows 8 of the 10 forbidden outcomes on this
   phone, so the test can find them. It never shows LB and IRIW, so for these two the test says little.
 - **Signals, faults, self-modifying code**, `tests/x86/signals.c`: 20 checks, in all modes.
 - **AVX state**, `tests/x86/avx.c`: upper halves of registers across faults, signals, system calls and threads,
@@ -562,13 +613,13 @@ gpg --batch --armor --export-secret-keys 7202E4845569822FECCC4B54CE175EC4ECD22FF
 
 ## Unit tests
 
-`cargo test --workspace` runs 204 tests on arm64 and x86-64 together. No computer runs all of them:
+`cargo test --workspace` runs 205 tests on arm64 and x86-64 together. No computer runs all of them:
 
 | Crate | Tests | What they compare with | Where they run |
 |---|---|---|---|
 | `sphyrna-arm` | 35 | the manual, FIPS 180 and 197, small programs | everywhere |
 | `sphyrna-machine` | 70 | drivers written for the tests, Linux's idea of the tables, UEFI's specification | everywhere; three need `SO_PEEK_OFF` for TCP, so Linux 6.9 |
-| `sphyrna-kvm` | 14 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
+| `sphyrna-kvm` | 15 | another decoder of x86-64, the interpreter for arm64, a small x86-64 guest | x86-64, with `/dev/kvm` |
 | `sphyrna-x86` | 41 | the manual, FIPS 197, small programs | everywhere |
 | `sphyrna-jit` | 12 | a real x86-64 processor, the interpreter for arm64, kernels of a few instructions | arm64 |
 | `sphyrna-thunk`, `sphyrna-linux` | 6, 8 | the tables and structures of x86-64 | arm64 |
@@ -637,6 +688,7 @@ The translated code runs inside of a KVM machine, as in Captive. In ring 0 of th
 translator, interpreter and devices are ordinary Rust code, and system calls of theirs go through to the host. In ring 3 is the
 translated code. It has page tables made from those of the guest, so an access of the guest is one instruction of the
 host, and the processor does the translation of addresses. Each address space of the guest has page tables and a PCID of its own.
+Each processor of the guest has such a KVM machine for itself ([why](MULTICORE.md#arm64-machines-on-x86-64)).
 
 - The guest's addresses need all that x86-64 has. A fixed number in the base of `gs` moves them to where they fit.
   That is for Intel's processors. Those of AMD refuse many of the guest's addresses before they add the base, so there the number is a
@@ -703,7 +755,7 @@ In `full` mode, and for x86-64 machines with KVM:
 
 Arm64 machines:
 
-- One processor when translated on x86-64, at most 63 GiB of memory, and no screen: a serial port only. `hybrid` and snapshots do not exist.
+- At most 63 GiB of memory, and no screen: a serial port only. `hybrid` and snapshots do not exist.
 - The first 2 MiB of the guest's memory are not told to it, and 512 GiB of a program's addresses from 0x5500_0000_0000 do not work as they should
   on x86-64: see above.
 - The processor is an ARMv8.0 with LSE, CRC32, AES, PMULL, SHA-1, SHA-256, PAN and LDAPR. No SVE, half precision, or pointer authentication.

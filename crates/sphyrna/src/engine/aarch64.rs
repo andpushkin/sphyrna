@@ -10,7 +10,6 @@ use std::sync::Arc;
 pub const ENGINE: Engine = Engine { guest: "aarch64", native: false, run };
 
 fn run(kernel: Option<&File>, o: Options, devices: Devices) -> End {
-    if cfg!(target_arch = "x86_64") && !o.interpret && o.processors > 1 { fail("a machine for arm64 that is translated here has one processor only") }
     let mut m = arm::Machine::new(o.memory, o.processors).unwrap_or_else(|e| fail(&format!("cannot make the machine: {e}")));
     for d in devices(&m.ram, &m.kick) { m.add(d) }
     let start = load_arm(&mut m, kernel, &o);
