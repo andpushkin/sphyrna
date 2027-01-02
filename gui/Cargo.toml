@@ -1,0 +1,40 @@
+# The window program: machines in a list, in the way of VirtualBox. Not part of the workspace, because what it is
+# made of takes long to build, and nobody who works on the emulator has to wait for it.
+[package]
+name = "sphyrna-gui"
+version = "0.5.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Window program for the machines of sphyrna"
+repository = "https://github.com/andpushkin/sphyrna"
+
+[workspace]
+
+[dependencies]
+sphyrna-machine = { path = "../crates/sphyrna-machine" }
+gpui-kit = "1"
+alacritty_terminal = "0.26"
+async-channel = "2"
+rustix = { version = "1", features = ["fs", "process", "pty", "termios", "net"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+# A debug build can then be told what to click on, and makes pictures: see tests/look.py.
+driver = ["gpui-kit/driver"]
+
+[dev-dependencies]
+gpui-kit = { version = "1", features = ["test-support"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
