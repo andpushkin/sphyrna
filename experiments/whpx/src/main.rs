@@ -377,6 +377,8 @@ g_end:
         for (k, l) in LEAVES.iter().chain(&[(u32::MAX, 0)]).enumerate() { m.put(DATA + 0x1000 + 8 * k, l.0 as u64 | (l.1 as u64) << 32) }
         if how != "exit" {
             for n in 0..2 {
+                // The second one waits for a signal otherwise.
+                if n > 0 { m.set(n, &[(WHvRegisterInternalActivityState, number(0))]) }
                 m.start(n, &raw const g_cpuid, &raw const g_loop);
                 say(&m.finish(n));
                 for (k, l) in LEAVES.iter().enumerate() { println!("processor {n}, cpuid {:#x}.{}: {:08x} {:08x} {:08x} {:08x}", l.0, l.1, m.word(DATA + 16 * k), m.word(DATA + 16 * k + 4), m.word(DATA + 16 * k + 8), m.word(DATA + 16 * k + 12)) }

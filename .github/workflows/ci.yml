@@ -319,14 +319,14 @@ jobs:
       - name: Install it, use it, uninstall it
         if: always()
         run: packaging/windows/test.sh dist/*-setup.exe
-      # Whether there is a hypervisor here is not known. Each question has a limit, and one without an answer ends this step.
+      # Each question ends by itself after 10 seconds. One that does not ends this step.
       - name: Ask the hypervisor
         if: always()
         continue-on-error: true
         timeout-minutes: 5
         run: |
           for q in long start interrupt "interrupt busy" clock "clock hv" cpuid "cpuid list" "cpuid exit"; do
-            echo "== $q"; timeout 20 questions/probe.exe $q || { echo "exit code $?"; break; }
+            echo "== $q"; timeout 20 questions/probe.exe $q || { code=$?; echo "exit code $code"; [ $code != 124 ] || break; }
           done
 
   release:

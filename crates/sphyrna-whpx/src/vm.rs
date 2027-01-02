@@ -46,8 +46,11 @@ impl Vm {
         b.BanksCount = 1;
         v.property("features for guests of Hyper-V", WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks, &b)?;
 
-        let all: Vec<_> = (0..processors as u32).flat_map(|n| answers(n, processors as u32)).collect();
-        v.property("what the processors say about themselves", WHvPartitionPropertyCodeCpuidResultList2, &all[..])?;
+        // The hypervisor takes no answers for a single processor as long as there is none. So those come from us, and these are the same for all.
+        let same: Vec<_> = answers(0, processors as u32).into_iter().filter(|a| !OWN.contains(&a.Function)).collect();
+        v.property("what the processors say about themselves", WHvPartitionPropertyCodeCpuidResultList2, &same[..])?;
+        v.property("questions about a processor", WHvPartitionPropertyCodeExtendedVmExits, &1u64)?;
+        v.property("which questions", WHvPartitionPropertyCodeCpuidExitList, &OWN)?;
         // SAFETY: as above.
         check("the machine", unsafe { (api.set_up)(p) })?;
         for n in 0..processors { check("a processor", unsafe { (api.create_processor)(p, n as u32, 0) })? }
@@ -75,7 +78,8 @@ impl Vm {
         }
         let kick = m.kick.clone();
         let all = Arc::new(Shared { machine: Mutex::new(m), ram: ram.clone(), broken: OnceLock::new(), over: AtomicBool::new(false) });
-        let processor = |n| Processor { v: v.clone(), n: n as u32, all: all.clone(), decoder: None, #[cfg(test)] test: self.test.clone() };
+        let own = |n| answers(n, self.processors as u32).into_iter().filter(|a| OWN.contains(&a.Function)).collect();
+        let processor = |n| Processor { v: v.clone(), n: n as u32, all: all.clone(), answers: own(n as u32), decoder: None, #[cfg(test)] test: self.test.clone() };
         processor(0).start(&start)?;
         // The others wait until the guest wakes them.
         for n in 1..self.processors { processor(n).set(&[(WHvRegisterInternalActivityState, number(1))])? }
@@ -119,6 +123,8 @@ impl Vm {
     }
 }
 
+/// Functions of `cpuid` whose answer is another one for each processor. Programs ask for them once at their start, if at all.
+const OWN: [u32; 3] = [1, 0xb, 0x8000_001e];
 /// What `cpuid` says on processor `n` of `all`, where that is not what the hypervisor says by itself.
 fn answers(n: u32, all: u32) -> Vec<WHV_X64_CPUID_RESULT2> {
     #[allow(unused_unsafe)]
@@ -145,7 +151,7 @@ fn answers(n: u32, all: u32) -> Vec<WHV_X64_CPUID_RESULT2> {
         };
         let output = |v: [u32; 4]| WHV_CPUID_OUTPUT { Eax: v[0], Ebx: v[1], Ecx: v[2], Edx: v[3] };
         WHV_X64_CPUID_RESULT2 {
-            Function: l[0], Index: l[1], VpIndex: n, Flags: WHvX64CpuidResult2FlagVpSpecific | if by_index { WHvX64CpuidResult2FlagSubleafSpecific } else { 0 },
+            Function: l[0], Index: l[1], VpIndex: 0, Flags: if by_index { WHvX64CpuidResult2FlagSubleafSpecific } else { 0 },
             Output: output([3, 4, 5, 6].map(|k| l[k])), Mask: output(mask),
         }
     }).collect()
@@ -158,6 +164,7 @@ struct Processor {
     v: Arc<Partition>,
     n: u32,
     all: Arc<Shared>,
+    answers: Vec<WHV_X64_CPUID_RESULT2>,
     /// Microsoft's decoder, if it was needed.
     decoder: Option<*mut c_void>,
     #[cfg(test)]
@@ -222,12 +229,25 @@ impl Processor {
                 }
                 // SAFETY: as above.
                 WHvRunVpExitReasonMemoryAccess => self.memory(&e.VpContext, unsafe { &e.Anonymous.MemoryAccess })?,
+                // SAFETY: as above.
+                WHvRunVpExitReasonX64Cpuid => self.cpuid(&e.VpContext, unsafe { &e.Anonymous.CpuidAccess })?,
                 WHvRunVpExitReasonCanceled => if self.all.over.load(SeqCst) { return Ok(None) },
                 // An exception while handling one while handling one: a real computer starts again.
                 WHvRunVpExitReasonUnrecoverableException => return Ok(Some(End::Reset)),
                 reason => return Err(Error::other(format!("the hypervisor stopped with reason {reason:#x} at {:#x}", e.VpContext.Rip))),
             }
         }
+    }
+    fn cpuid(&self, c: &WHV_VP_EXIT_CONTEXT, a: &WHV_X64_CPUID_ACCESS_CONTEXT) -> Result<()> {
+        let (f, index) = (a.Rax as u32, a.Rcx as u32);
+        let mut r = [a.DefaultResultRax, a.DefaultResultRbx, a.DefaultResultRcx, a.DefaultResultRdx].map(|v| v as u32);
+        if let Some(o) = self.answers.iter().find(|o| o.Function == f && (o.Flags & WHvX64CpuidResult2FlagSubleafSpecific == 0 || o.Index == index)) {
+            let (v, mask) = (&o.Output, &o.Mask);
+            for (r, (v, mask)) in r.iter_mut().zip([(v.Eax, mask.Eax), (v.Ebx, mask.Ebx), (v.Ecx, mask.Ecx), (v.Edx, mask.Edx)]) { *r = *r & !mask | v & mask }
+        }
+        let [eax, ebx, ecx, edx] = r.map(|v| number(v as u64));
+        // The instruction has always two bytes.
+        self.set(&[(RIP, number(c.Rip + 2)), (WHvX64RegisterRax, eax), (WHvX64RegisterRbx, ebx), (WHvX64RegisterRcx, ecx), (WHvX64RegisterRdx, edx)])
     }
     fn port(&mut self, c: &WHV_VP_EXIT_CONTEXT, a: &WHV_X64_IO_PORT_ACCESS_CONTEXT) -> Result<()> {
         // Whether it writes, how many bytes, and whether it is a string, which may be repeated.
@@ -359,7 +379,12 @@ mod tests {
     /// A machine with two processors and a virtio device, or None where there is no hypervisor. The program does not outlive 20 seconds.
     fn machine(code: &[u8]) -> Option<(Vm, Machine, Start)> {
         std::thread::spawn(|| { std::thread::sleep(Duration::from_secs(20)); eprintln!("the machine does not end"); std::process::exit(101) });
-        let vm = match Vm::new(2) { Ok(v) => v, Err(e) => { eprintln!("not tested: {e}"); return None } };
+        let vm = match Vm::new(2) { Ok(v) => v, Err(e) => {
+            // There is a hypervisor in CI, so there it is an error.
+            assert!(std::env::var_os("CI").is_none(), "{e}");
+            eprintln!("not tested: {e}");
+            return None
+        } };
         let mut m = Machine::with_board(16 << 20, 2, vm.send().unwrap()).unwrap();
         m.add(Box::new(sphyrna_machine::virtio::Entropy::new().unwrap()));
         let ram = &m.ram;
@@ -400,6 +425,11 @@ mod tests {
             0xb8, 0, 0, 0, 0xd0,          // mov eax, 0xd0000000
             0x8b, 0,                      // mov eax, [rax]
             0x89, 0x47, 16,               // mov [rdi + 16], eax
+            0xb8, 11, 0, 0, 0,            // mov eax, 11
+            0xb9, 1, 0, 0, 0,             // mov ecx, 1
+            0x0f, 0xa2,                   // cpuid
+            0x89, 0x5f, 20,               // mov [rdi + 20], ebx
+            0x89, 0x57, 24,               // mov [rdi + 24], edx
         ][..], &OFF].concat();
         let Some((vm, m, start)) = machine(&code) else { return };
         let ram = m.ram.clone();
@@ -407,6 +437,8 @@ mod tests {
         let said = |k: u64| ram.read::<u32>(0x2_0000 + 4 * k);
         assert_eq!((said(0) >> 16, said(1) >> 31), (2, 1));
         assert_eq!((said(2), said(3), said(4)), (0, 0x20, u32::from_le_bytes(*b"virt")));
+        // Two processors, and this is the first.
+        assert_eq!((said(5), said(6)), (2, 0));
     }
 
     /// The same instructions by our decoder and by Microsoft's: the device and the registers see no difference.
