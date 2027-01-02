@@ -42,7 +42,7 @@ fn control(key: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn typed(s: &str) -> String { String::from_utf8(bytes(&Keystroke::parse(s).unwrap(), false).unwrap()).unwrap() }
+    fn typed(s: &'static str) -> String { String::from_utf8(bytes(&Keystroke::parse(s).unwrap(), false).unwrap()).unwrap() }
     #[test]
     fn as_an_xterm() {
         for (k, want) in [

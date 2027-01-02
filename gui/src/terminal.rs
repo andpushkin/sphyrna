@@ -197,8 +197,9 @@ struct Picture { lines: Vec<Vec<Part>>, cursor: Option<(usize, usize)> }
 const BACK: Rgb = Rgb { r: 0x12, g: 0x14, b: 0x18 };
 const FRONT: Rgb = Rgb { r: 0xd0, g: 0xd4, b: 0xda };
 const SELECTED: Rgb = Rgb { r: 0x2c, g: 0x4f, b: 0x7c };
+/// Black is that of the background, so that a PC's text has no boxes around it.
 const SIXTEEN: [u32; 16] = [
-    0x1d2026, 0xd9534f, 0x4fb562, 0xc99a2e, 0x4f8fe6, 0xb36ae2, 0x35a9b5, 0xc3c8cf, 0x666d78, 0xf27a72, 0x77d98a, 0xf0c75e, 0x7fb3ff, 0xd29bff, 0x63d3de, 0xffffff,
+    0x121418, 0xd9534f, 0x4fb562, 0xc99a2e, 0x4f8fe6, 0xb36ae2, 0x35a9b5, 0xc3c8cf, 0x666d78, 0xf27a72, 0x77d98a, 0xf0c75e, 0x7fb3ff, 0xd29bff, 0x63d3de, 0xffffff,
 ];
 fn number(n: u32) -> Rgb { Rgb { r: (n >> 16) as u8, g: (n >> 8) as u8, b: n as u8 } }
 fn mix(a: Rgb, b: Rgb) -> Rgb { let m = |a: u8, b: u8| ((a as u16 * 2 + b as u16) / 3) as u8; Rgb { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b) } }
@@ -305,5 +306,48 @@ impl Render for Terminal {
                     cx.notify()
                 }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not all of it: the kit has a `test` too.
+    use super::{BACK, Color, FRONT, NamedColor, News, Terminal, colour, indexed, number};
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+
+    /// A terminal that was told something, and what it says.
+    fn told(cx: &mut TestAppContext, past: &str, output: &str) -> (Entity<Terminal>, Vec<u8>) {
+        let t = cx.new(|cx| Terminal::new(false, cx));
+        let answers = t.update(cx, |t, cx| {
+            t.hear(News::Past(past.into()), cx);
+            let before = t.answers.0.borrow().clone();
+            t.parser.advance(&mut t.term, output.as_bytes());
+            [before, t.answers.0.take()].concat()
+        });
+        (t, answers)
+    }
+    #[gpui_kit::test]
+    fn what_is_on_it(cx: &mut TestAppContext) {
+        let (t, answers) = told(cx, "one\r\n\x1b[6n", "\x1b[31mtwo\x1b[0m\x1b[5;1Hfive\x1b[6n");
+        t.read_with(cx, |t, _| {
+            assert_eq!(t.text(), "one\ntwo\n\n\nfive");
+            let p = t.picture();
+            assert_eq!((p.lines[1][0].text.as_str(), p.lines[1][0].look.fg, p.cursor), ("two", indexed(1), Some((4, 4))));
+        });
+        // The question from before has its answer already.
+        assert_eq!(answers, b"\x1b[5;5R");
+    }
+    #[gpui_kit::test]
+    fn letters_that_are_wide(cx: &mut TestAppContext) {
+        let (t, _) = told(cx, "", "a\u{754c}b");
+        let line = t.read_with(cx, |t, _| t.picture().lines.remove(0));
+        let places: Vec<_> = line.iter().take(3).map(|p| (p.column, p.width, p.text.trim_end().to_string())).collect();
+        assert_eq!(places, [(0, 1, "a".into()), (1, 2, "\u{754c}".into()), (3, 77, "b".into())]);
+    }
+    #[test]
+    fn colours() {
+        assert_eq!((indexed(16), indexed(231), indexed(232), indexed(255)), (number(0), number(0xffffff), number(0x080808), number(0xeeeeee)));
+        assert_eq!(colour(Color::Named(NamedColor::Red), true), indexed(9));
+        assert_eq!((colour(Color::Named(NamedColor::Background), false), colour(Color::Named(NamedColor::Foreground), true)), (BACK, FRONT));
     }
 }

@@ -6,5 +6,5 @@ cd "$(dirname "$0")/.."
 docker image inspect sphyrna-gui-dev > /dev/null 2>&1 || docker build -t sphyrna-gui-dev - < gui/Dockerfile
 cargo=${CARGO_HOME:-$HOME/.cargo} rustup=${RUSTUP_HOME:-$HOME/.rustup}
 exec docker run --rm --init --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD/gui" -v "$cargo:$cargo" -v "$rustup:$rustup:ro" \
-    -e HOME=/tmp -e "CARGO_HOME=$cargo" -e "RUSTUP_HOME=$rustup" -e "PATH=$cargo/bin:/usr/local/bin:/usr/bin:/bin" \
+    -e HOME=/tmp -e RUSTFLAGS -e "CARGO_HOME=$cargo" -e "RUSTUP_HOME=$rustup" -e "PATH=$cargo/bin:/usr/local/bin:/usr/bin:/bin" \
     ${GUI_OPTIONS:-} sphyrna-gui-dev "$@"
