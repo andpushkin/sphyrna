@@ -34,7 +34,7 @@ done
 logs=$(mktemp -d); trap 'rm -rf "$logs"' EXIT
 declare -A jobs
 for image in "${images[@]}"; do
-    timeout -k 10 300 docker run --rm --init "${kvm[@]}" -v "$PWD/dist:/dist:ro" -v "$files:/files:ro" -v "$PWD/packaging/use.sh:/use.sh:ro" \
+    timeout -k 10 600 docker run --rm --init "${kvm[@]}" -v "$PWD/dist:/dist:ro" -v "$files:/files:ro" -v "$PWD/packaging/use.sh:/use.sh:ro" \
         "$image" sh -x /use.sh "${packages[$image]}" >"$logs/${image//[:\/]/-}" 2>&1 &
     jobs[$image]=$!
 done

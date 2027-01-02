@@ -3,7 +3,7 @@
 set -eu
 case $1 in
     deb) export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -qy --no-install-recommends /dist/*.deb ;;
-    rpm) if command -v dnf; then dnf install -y --setopt=install_weak_deps=False /dist/*.rpm
+    rpm) if command -v dnf; then dnf install -y --setopt=install_weak_deps=False --setopt=fastestmirror=True --setopt=minrate=100k --setopt=timeout=15 /dist/*.rpm
          else zypper -n --no-gpg-checks install --no-recommends /dist/*.rpm; fi ;;
     pkg.tar.zst) pacman -Sy; pacman -U --noconfirm /dist/*.pkg.tar.zst ;;
     apk) apk add --allow-untrusted /dist/*.apk ;;

@@ -11,11 +11,12 @@ images=("$@"); [ ${#images[@]} -gt 0 ] || images=("${!packages[@]}")
 logs=$(mktemp -d); trap 'rm -rf "$logs"' EXIT
 declare -A jobs
 for image in "${images[@]}"; do
-    timeout -k 10 400 docker run --rm -i --init -v "$PWD/dist:/dist:ro" -v "$PWD/dist-gui:/dist-gui:ro" "$image" sh -eux >"$logs/${image//[:\/]/-}" 2>&1 <<'X' &
+    timeout -k 10 900 docker run --rm -i --init -v "$PWD/dist:/dist:ro" -v "$PWD/dist-gui:/dist-gui:ro" "$image" sh -eux >"$logs/${image//[:\/]/-}" 2>&1 <<'X' &
 if command -v apt-get; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -q; apt-get install -qy --no-install-recommends /dist/*.deb /dist-gui/*.deb mesa-vulkan-drivers xvfb x11-utils </dev/null
-else dnf install -y --setopt=install_weak_deps=False /dist/*.rpm /dist-gui/*.rpm mesa-vulkan-drivers xorg-x11-server-Xvfb xwininfo </dev/null; fi
+# Some of Fedora's mirrors are very slow: another one, then.
+else dnf install -y --setopt=install_weak_deps=False --setopt=fastestmirror=True --setopt=minrate=100k --setopt=timeout=15 /dist/*.rpm /dist-gui/*.rpm mesa-vulkan-drivers xorg-x11-server-Xvfb xwininfo </dev/null; fi
 version=$(sphyrna-gui --version)
 ! ldd /usr/bin/sphyrna-gui | grep "not found"
 export XDG_RUNTIME_DIR=/tmp DISPLAY=:7
