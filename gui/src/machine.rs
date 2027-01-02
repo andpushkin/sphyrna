@@ -65,6 +65,9 @@ pub struct Machine {
     /// More words for the command line of Linux.
     pub append: String,
     pub network: bool,
+    /// The network of this computer that the machine is on itself. Empty for NAT.
+    pub bridge: String,
+    /// Only for NAT.
     pub forwards: Vec<Forward>,
     pub shares: Vec<Share>,
     /// Which x86-64 the guest finds: v1, v2 or v3. Empty for the usual one.
@@ -76,7 +79,7 @@ impl Default for Machine {
     fn default() -> Machine {
         Machine {
             name: String::new(), notes: String::new(), memory: 2048, processors: 1, disks: vec![], kernel: None, initrd: None, append: String::new(),
-            network: true, forwards: vec![], shares: vec![], level: String::new(), quick_x87: false,
+            network: true, bridge: String::new(), forwards: vec![], shares: vec![], level: String::new(), quick_x87: false,
         }
     }
 }
@@ -133,14 +136,16 @@ impl Machine {
             if !self.level.is_empty() { add("--cpu", self.level.clone()) }
             if self.quick_x87 { add("--x87", "f64".into()) }
         }
-        if self.network {
+        if self.network && !self.bridge.is_empty() { add("--bridge", self.bridge.clone()) }
+        let nat = self.network && self.bridge.is_empty();
+        if nat {
             for f in &self.forwards {
                 let address = if f.address.is_empty() { String::new() } else { format!("{}:", f.address) };
                 add("--forward", format!("{address}{}={}", f.host, f.guest))
             }
         }
         for s in &self.shares { add("--share", format!("{}={}", s.name, s.folder.display())) }
-        if self.network { a.push("--net".into()) }
+        if nat { a.push("--net".into()) }
         a
     }
 
@@ -330,9 +335,12 @@ mod tests {
         m.shares.push(Share { name: "home".into(), folder: "/home/me".into() });
         let want = "boot --disk /m/disk.raw --disk /cd/debian.iso,ro --memory 2048 --cpus 4 --forward 2222=22 --forward 0.0.0.0:8080=80 --share home=/home/me --net";
         assert_eq!(m.arguments(Path::new("/m")).join(" "), want);
+        // On a network of its own it is reached without ports of this computer.
+        m.bridge = "br0".into();
+        assert!(m.arguments(Path::new("/m")).join(" ").ends_with("--cpus 4 --bridge br0 --share home=/home/me"));
         // Without a network there is nothing to forward to.
         m.network = false;
-        assert!(!m.arguments(Path::new("/m")).iter().any(|a| a == "--forward" || a == "--net"));
+        assert!(!m.arguments(Path::new("/m")).iter().any(|a| a == "--forward" || a == "--net" || a == "--bridge"));
     }
     #[test]
     fn a_kernel() {
@@ -387,7 +395,7 @@ mod tests {
     #[test]
     fn old_settings_can_be_read() {
         let m: Machine = serde_json::from_str(r#"{"name":"a","disks":[{"file":"d"}],"something":1}"#).unwrap();
-        assert_eq!((m.memory, m.disks[0].access, m.network), (2048, Access::Write, true));
+        assert_eq!((m.memory, m.disks[0].access, m.network, m.bridge.as_str()), (2048, Access::Write, true, ""));
     }
     #[test]
     fn what_files_are() {

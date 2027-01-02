@@ -6824,6 +6824,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sphyrna-bridge"
+version = "0.6.0"
+dependencies = [
+ "libc",
+ "rustix",
+]
+
+[[package]]
 name = "sphyrna-gui"
 version = "0.6.0"
 dependencies = [
@@ -6833,6 +6841,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sphyrna-bridge",
  "sphyrna-machine",
 ]
 
