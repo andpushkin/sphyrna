@@ -1,0 +1,53 @@
+# For nfpm, see build-gui.sh
+name: sphyrna-gui
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: otherosfs
+maintainer: Andrei Pushkin <andpushkin@users.noreply.github.com>
+description: |
+  Window program for the machines of sphyrna
+  Makes, changes, starts and shows machines for x86-64 and arm64: a list of
+  them, a dialog for a new one and for the settings, and a window with the
+  console of each. Machines go on when the windows are closed.
+homepage: https://andpushkin.github.io/sphyrna/
+license: MIT
+contents:
+  - src: ${FOLDER}/sphyrna-gui
+    dst: /usr/bin/sphyrna-gui
+    expand: true
+    file_info: { mode: 0755 }
+  - src: gui/assets/sphyrna-gui.desktop
+    dst: /usr/share/applications/sphyrna-gui.desktop
+    file_info: { mode: 0644 }
+  - src: gui/assets/logo.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/sphyrna-gui.svg
+    file_info: { mode: 0644 }
+  # Named, so that rpm removes the directory too.
+  - dst: /usr/share/doc/sphyrna-gui
+    type: dir
+    file_info: { mode: 0755 }
+  - src: docs/GUI.md
+    dst: /usr/share/doc/sphyrna-gui/GUI.md
+    file_info: { mode: 0644 }
+  - src: docs/gui.png
+    dst: /usr/share/doc/sphyrna-gui/gui.png
+    file_info: { mode: 0644 }
+  - src: LICENSE
+    dst: /usr/share/doc/sphyrna-gui/copyright
+    file_info: { mode: 0644 }
+# It draws with Vulkan, or with OpenGL if there is none. Without a font that it knows it does not start at all.
+overrides:
+  deb:
+    depends: [sphyrna (>= 0.5.0), libc6 (>= 2.35), libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libvulkan1 | libegl1, fonts-dejavu-core]
+    recommends: [mesa-vulkan-drivers, libwayland-client0, xdg-desktop-portal]
+  rpm:
+    # By the names of the libraries, as the packages have other names in each distribution.
+    depends: [sphyrna >= 0.5.0, glibc >= 2.35, "libgcc_s.so.1()(64bit)", "libxkbcommon.so.0()(64bit)", "libxkbcommon-x11.so.0()(64bit)", "libxcb.so.1()(64bit)", "libvulkan.so.1()(64bit)", font(dejavusans), font(dejavusansmono)]
+    recommends: [xdg-desktop-portal]
+  archlinux:
+    depends: [sphyrna, glibc, gcc-libs, libxkbcommon, libxkbcommon-x11, libxcb, vulkan-icd-loader, ttf-dejavu]
+    suggests: ["xdg-desktop-portal: to choose files"]
+rpm:
+  # Old versions of rpm have no zstd
+  compression: gzip
